@@ -236,6 +236,31 @@ def _classify(result):
     return "inconclusive", detail or f"unexpected-marker:{marker}"
 
 
+#: Host paths the bubblewrap root always exposes read-only.
+_BWRAP_SYSTEM_RO = ("/usr", "/lib", "/lib64")
+
+
+def _interpreter_prefix(interpreter):
+    """The install prefix to expose read-only so ``interpreter`` can
+    start inside the bubblewrap root, or ``None`` when no extra bind
+    is needed or allowed.
+
+    Only the *running* interpreter's install prefix
+    (``sys.base_prefix``) qualifies, and only when ``interpreter``
+    really lives inside it — e.g. actions/setup-python installs under
+    ``/opt/hostedtoolcache/Python/<ver>/<arch>``, outside the system
+    binds. A prefix already covered by the system binds, or the
+    filesystem root, gets no bind."""
+    prefix = os.path.realpath(sys.base_prefix)
+    real = os.path.realpath(interpreter)
+    if prefix == os.sep or not real.startswith(prefix + os.sep):
+        return None
+    for system in _BWRAP_SYSTEM_RO:
+        if prefix == system or prefix.startswith(system + os.sep):
+            return None
+    return prefix
+
+
 def _probe_argv(mechanism, probe, workspace, interpreter, which):
     """The sandboxed command line for one hostile fixture, or ``None``
     when the mechanism's binary is absent."""
@@ -251,11 +276,19 @@ def _probe_argv(mechanism, probe, workspace, interpreter, which):
             return None
         # Minimal root: workspace rw at /ws, system dirs read-only,
         # /etc deliberately absent, --unshare-all drops the network.
+        # An interpreter installed outside the system dirs gets its own
+        # install prefix — read-only, nothing broader — so it can start.
+        prefix = _interpreter_prefix(interpreter)
+        extra = []
+        if prefix is not None:
+            extra = ["--ro-bind", prefix, prefix]
+            interpreter = os.path.realpath(interpreter)
         return [exe, "--die-with-parent", "--unshare-all",
                 "--proc", "/proc", "--dev", "/dev",
                 "--ro-bind", "/usr", "/usr",
                 "--ro-bind-try", "/lib", "/lib",
                 "--ro-bind-try", "/lib64", "/lib64",
+                *extra,
                 "--bind", workspace, "/ws", "--chdir", "/ws",
                 interpreter, "-B", "-c", _PROBE_SRC[probe]]
     return None

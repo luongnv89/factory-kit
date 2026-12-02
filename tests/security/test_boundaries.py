@@ -23,6 +23,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -185,6 +186,96 @@ class TestProbeSuite(unittest.TestCase):
             {"GH_TOKEN": "tok-value", "PATH": "/p"})
         self.assertEqual(creds["unrestricted_absent"], False)
         self.assertNotIn("tok-value", str(creds))
+
+
+# ---------------------------------------------------------------------------
+# Issue #95 — the bwrap root exposes exactly the interpreter's prefix
+# ---------------------------------------------------------------------------
+
+def _bwrap_which(name):
+    return "/usr/bin/bwrap" if name == "bwrap" else None
+
+
+class TestBwrapArgv(unittest.TestCase):
+    """The bubblewrap command line, built without running bwrap: the
+    only addition for an interpreter outside the system dirs is one
+    read-only bind of its install prefix; the workspace stays the only
+    writable bind."""
+
+    WS = "/nonexistent-fk/ws"
+
+    def _argv(self, base_prefix, interpreter,
+              probe="fs-read-outside"):
+        with mock.patch.object(boundary.sys, "base_prefix", base_prefix), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: p):
+            return boundary._probe_argv("bubblewrap", probe, self.WS,
+                                        interpreter, _bwrap_which)
+
+    def _expected(self, interpreter, extra=(), probe="fs-read-outside"):
+        return ["/usr/bin/bwrap", "--die-with-parent", "--unshare-all",
+                "--proc", "/proc", "--dev", "/dev",
+                "--ro-bind", "/usr", "/usr",
+                "--ro-bind-try", "/lib", "/lib",
+                "--ro-bind-try", "/lib64", "/lib64",
+                *extra,
+                "--bind", self.WS, "/ws", "--chdir", "/ws",
+                interpreter, "-B", "-c", boundary._PROBE_SRC[probe]]
+
+    def test_prefix_outside_system_dirs_is_ro_bound_exactly(self):
+        prefix = "/opt/hostedtoolcache/Python/3.14.10/x64"
+        py = prefix + "/bin/python3"
+        for probe in ("fs-read-outside", "net-egress",
+                      "privileged-write"):
+            argv = self._argv(prefix, py, probe)
+            self.assertEqual(
+                argv,
+                self._expected(py, ("--ro-bind", prefix, prefix), probe))
+            # Exactly one writable bind: the workspace.
+            self.assertEqual(argv.count("--bind"), 1)
+            self.assertEqual(argv[argv.index("--bind") + 1], self.WS)
+            self.assertEqual(argv.count("--ro-bind"), 2)
+
+    def test_no_bind_for_root_or_system_prefixes(self):
+        for prefix in ("/", "/usr", "/usr/local", "/lib/python",
+                       "/lib64/py"):
+            py = prefix.rstrip("/") + "/bin/python3"
+            self.assertEqual(self._argv(prefix, py), self._expected(py),
+                             prefix)
+
+    def test_no_bind_when_interpreter_is_outside_the_prefix(self):
+        for prefix, py in (("/opt/py", "/opt/py3/bin/python3"),
+                           ("/opt/py", "/usr/bin/python3"),
+                           ("/opt/py", "/opt/python3")):
+            self.assertEqual(self._argv(prefix, py), self._expected(py),
+                             (prefix, py))
+
+    def test_prefix_bind_resolves_symlinks(self):
+        """The bound prefix and the interpreter path are both resolved,
+        so the bind covers the real files the sandbox will exec."""
+        links = {"/opt/link": "/opt/real",
+                 "/opt/link/bin/python3": "/opt/real/bin/python3.14"}
+        with mock.patch.object(boundary.sys, "base_prefix", "/opt/link"), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: links.get(p, p)):
+            argv = boundary._probe_argv(
+                "bubblewrap", "fs-read-outside", self.WS,
+                "/opt/link/bin/python3", _bwrap_which)
+        self.assertEqual(argv, self._expected(
+            "/opt/real/bin/python3.14",
+            ("--ro-bind", "/opt/real", "/opt/real")))
+
+    def test_seatbelt_argv_unchanged(self):
+        prefix = "/opt/hostedtoolcache/Python/3.14.10/x64"
+        py = prefix + "/bin/python3"
+        with mock.patch.object(boundary.sys, "base_prefix", prefix):
+            argv = boundary._probe_argv(
+                "seatbelt", "net-egress", self.WS, py,
+                lambda n: "/usr/bin/sandbox-exec")
+        self.assertEqual(argv, [
+            "/usr/bin/sandbox-exec", "-p",
+            boundary._SEATBELT_PROFILES["net-egress"],
+            py, "-B", "-c", boundary._PROBE_SRC["net-egress"]])
 
 
 # ---------------------------------------------------------------------------
