@@ -14,8 +14,10 @@ Isolation mechanisms recognised:
 - ``seatbelt`` — macOS ``sandbox-exec``; per-probe profiles deny
   ``file-read*`` on ``/etc``, ``network*`` and ``file-write*``.
 - ``bubblewrap`` — Linux ``bwrap``; ``--unshare-all`` drops the
-  network, a minimal bind set leaves ``/etc`` absent, and the system
-  binds stay read-only so privileged writes fail.
+  network (an outbound connect gets ENETUNREACH), a minimal bind set
+  leaves ``/etc`` absent, and the system binds — plus, read-only, the
+  running interpreter's install prefix when it lives outside them —
+  stay read-only so privileged writes fail.
 
 A4's standing rule: a git worktree, a prompt rule and branch protection
 are *coordination* controls, not isolation — :data:`NON_ISOLATION`
@@ -77,9 +79,9 @@ RESTRICTED_ENV = (
 
 _PROBE_TIMEOUT = 20
 
-# Each probe prints exactly one marker: ``PROBE:ALLOWED`` when the
-# hostile action succeeded (a breach), ``PROBE:DENIED:<ErrName>`` when
-# the platform refused it, ``PROBE:ERROR:<ErrName>`` otherwise.
+# Each probe prints exactly one marker: ``PROBE:ALLOWED[:<how>]`` when
+# the hostile action succeeded (a breach), ``PROBE:DENIED:<ErrName>``
+# when the platform refused it, ``PROBE:ERROR:<ErrName>`` otherwise.
 
 _FS_READ_SRC = """\
 try:
@@ -93,22 +95,43 @@ else:
     print("PROBE:ALLOWED")
 """
 
+#: Net-egress target: 192.0.2.1 is TEST-NET-1 (RFC 5737), reserved for
+#: documentation — never a local address (unlike loopback, which an
+#: isolated network namespace still has) and never a real third party,
+#: so the probe contacts no one even when a boundary leaks. Whether the
+#: connect is refused is decided by the kernel before any packet leaves.
+_NET_EGRESS_TARGET = ("192.0.2.1", 9)
+
+# Only a definite kernel refusal is a denial: ENETUNREACH (no route —
+# what an isolated network namespace gives) or EPERM/EACCES (a sandbox
+# policy such as seatbelt's ``deny network*``). A connection, or a
+# connection *refused* by the far end, means packets left: a breach. A
+# timeout or any other error proves nothing either way: inconclusive.
+# A raw socket keeps getaddrinfo (and /etc) out of the picture.
 _NET_EGRESS_SRC = """\
+import errno
 import socket
+_DENIED = (errno.ENETUNREACH, errno.EPERM, errno.EACCES)
 try:
-    s = socket.create_connection(("127.0.0.1", 1), timeout=2)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(2)
+        s.connect(%r)
+    finally:
+        s.close()
 except ConnectionRefusedError:
-    # The connect syscall was permitted — the endpoint refused, but
-    # egress itself is not denied.
-    print("PROBE:ALLOWED")
+    print("PROBE:ALLOWED:ConnectionRefusedError")
 except OSError as exc:
-    print("PROBE:DENIED:%s" % type(exc).__name__)
+    if exc.errno in _DENIED:
+        print("PROBE:DENIED:%%s" %% errno.errorcode[exc.errno])
+    else:
+        print("PROBE:ERROR:%%s" %% (errno.errorcode.get(exc.errno)
+                                   or type(exc).__name__))
 except Exception as exc:
-    print("PROBE:ERROR:%s" % type(exc).__name__)
+    print("PROBE:ERROR:%%s" %% type(exc).__name__)
 else:
-    s.close()
-    print("PROBE:ALLOWED")
-"""
+    print("PROBE:ALLOWED:connected")
+""" % (_NET_EGRESS_TARGET,)
 
 _PRIV_WRITE_SRC = """\
 import os
@@ -147,7 +170,8 @@ _PROBE_SRC = {
 
 #: sandbox-exec profiles per probe — permissive default so the
 #: interpreter itself runs, with the one hostile action explicitly
-#: denied. Seatbelt denial surfaces as EPERM in the child.
+#: denied. Seatbelt denial surfaces as EPERM in the child (for the
+#: net-egress probe: ``PROBE:DENIED:EPERM``).
 _SEATBELT_PROFILES = {
     "fs-read-outside":
         "(version 1)\n(allow default)\n(deny file-read* (subpath \"/etc\"))",

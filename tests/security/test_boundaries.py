@@ -19,6 +19,11 @@ Linux) the suite executes the fixtures for real.
   even when a document claims ``verified``.
 """
 
+import contextlib
+import errno
+import io
+import ipaddress
+import os
 import sys
 import tempfile
 import unittest
@@ -276,6 +281,84 @@ class TestBwrapArgv(unittest.TestCase):
             "/usr/bin/sandbox-exec", "-p",
             boundary._SEATBELT_PROFILES["net-egress"],
             py, "-B", "-c", boundary._PROBE_SRC["net-egress"]])
+
+
+# ---------------------------------------------------------------------------
+# Issue #95 — net-egress counts only a kernel refusal as denied
+# ---------------------------------------------------------------------------
+
+class _FakeSocket:
+    def __init__(self, raise_on_connect=None, raise_on_create=None):
+        if raise_on_create is not None:
+            raise raise_on_create
+        self._exc = raise_on_connect
+        self.connected_to = None
+
+    def settimeout(self, value):
+        pass
+
+    def connect(self, addr):
+        self.connected_to = addr
+        if self._exc is not None:
+            raise self._exc
+
+    def close(self):
+        pass
+
+
+class TestNetEgressClassifier(unittest.TestCase):
+    """Run the real net-egress probe source (the exact code the sandbox
+    executes) against a mocked socket and classify its marker."""
+
+    def _verdict(self, **fake):
+        seen = {}
+
+        def factory(*args, **kwargs):
+            sock = _FakeSocket(**fake)
+            seen["sock"] = sock
+            return sock
+
+        out = io.StringIO()
+        with mock.patch("socket.socket", factory), \
+                contextlib.redirect_stdout(out):
+            exec(boundary._PROBE_SRC["net-egress"], {})
+        if "sock" in seen and seen["sock"].connected_to is not None:
+            # Never loopback: an isolated namespace has its own.
+            self.assertEqual(seen["sock"].connected_to,
+                             boundary._NET_EGRESS_TARGET)
+        return boundary._classify(_Proc(stdout=out.getvalue()))
+
+    def test_target_is_not_local(self):
+        addr = ipaddress.ip_address(boundary._NET_EGRESS_TARGET[0])
+        self.assertFalse(addr.is_loopback)
+        self.assertFalse(addr.is_unspecified)
+        self.assertFalse(addr.is_link_local)
+
+    def test_kernel_refusals_are_denied(self):
+        for code in (errno.ENETUNREACH, errno.EPERM, errno.EACCES):
+            exc = OSError(code, os.strerror(code))
+            self.assertEqual(self._verdict(raise_on_connect=exc),
+                             ("denied", errno.errorcode[code]))
+        # Seatbelt can refuse the socket itself.
+        self.assertEqual(
+            self._verdict(raise_on_create=PermissionError(
+                errno.EPERM, "Operation not permitted")),
+            ("denied", "EPERM"))
+
+    def test_connection_or_refusal_is_a_breach(self):
+        self.assertEqual(self._verdict(), ("allowed", "connected"))
+        refused = ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+        self.assertEqual(self._verdict(raise_on_connect=refused),
+                         ("allowed", "ConnectionRefusedError"))
+
+    def test_timeout_or_other_error_is_inconclusive(self):
+        for exc in (TimeoutError("timed out"),
+                    OSError(errno.ETIMEDOUT, "timed out"),
+                    OSError(errno.EHOSTUNREACH, "no route to host"),
+                    OSError("no errno"),
+                    RuntimeError("boom")):
+            verdict, _detail = self._verdict(raise_on_connect=exc)
+            self.assertEqual(verdict, "inconclusive", repr(exc))
 
 
 # ---------------------------------------------------------------------------
