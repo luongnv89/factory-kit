@@ -5,6 +5,15 @@ All notable changes to factory-kit are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The scripted dogfood cohort probe (`tools/probes/dogfood_cohort.py`) now
+  runs on a clock anchored to the fixture's declared observation-window
+  start, so `human_approved_merged_30d` no longer flips to `fail` once the
+  real date passes the window (#93).
+
 ## [0.2.0b1] - 2026-10-06
 
 First beta-testing version, covering the user-visible work since 0.1.0.

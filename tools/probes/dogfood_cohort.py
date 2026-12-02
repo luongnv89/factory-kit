@@ -24,6 +24,11 @@ separation, missing/unknown handling, secret-free reproducible export)
 and reports each proposed §1.4 target's verdict *over the recorded
 fixture*.
 
+Clock. Each registration's scripted world starts its clock at the
+fixture's ``protocol.observation_window.declared_start``, and a merged
+issue's ``merged_at`` is stamped on that simulated clock. The in-window
+verdict therefore does not depend on the date the probe runs.
+
 What it is not. Not a live 30-day dogfood: no real second project, no
 live Hermes runtime, no maintainer judgments on real diffs. Those are
 named live-run prerequisites in the report's ``live_prerequisites``
@@ -66,7 +71,7 @@ import statistics
 import sys
 import tempfile
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -180,6 +185,26 @@ def _iso_to_epoch(ts):
         return datetime.fromisoformat(str(ts).replace("Z", "+00:00")).timestamp()
     except (ValueError, TypeError):
         return None
+
+
+def _epoch_to_iso(epoch):
+    return datetime.fromtimestamp(epoch, timezone.utc).isoformat(
+        timespec="milliseconds"
+    )
+
+
+def _simulated_clock_start(protocol):
+    """The scripted run's clock origin: the fixture's declared
+    observation-window start, so in-window merge stamps never depend
+    on the date the probe runs (issue #93)."""
+    declared = (protocol.get("observation_window") or {}).get("declared_start")
+    epoch = _iso_to_epoch(declared) if declared else None
+    if epoch is None:
+        raise CohortError(
+            "protocol.observation_window.declared_start is missing or "
+            f"unparseable: {declared!r}"
+        )
+    return epoch
 
 
 def _load_json(path):
@@ -409,7 +434,10 @@ def _run_issue(world, spec, audit):
                 rec["merge_sha"] = out["merge_sha"]
                 obs = world.store.event_rows("merge_observed")
                 mine = [e for e in obs if e["work_key"] == work_key]
-                rec["merged_at"] = mine[-1]["ts"] if mine else None
+                # Stamped on the run's simulated clock, not the event
+                # row's wall-clock ``ts``: the window check must not
+                # depend on the date the probe runs.
+                rec["merged_at"] = _epoch_to_iso(world.clock[0]) if mine else None
                 # The lane's bookkeeping role for the terminal
                 # transition (fixture pattern — no dispatch tick runs).
                 world.store.set_work_state(work_key, "completed")
@@ -886,6 +914,7 @@ def run(*, fixture_dir=FIXTURES):
     if bad:
         raise CohortError(f"unknown scripted paths: {bad}")
 
+    clock_start = _simulated_clock_start(cohort.get("protocol") or {})
     records = []
     audit = {"active_samples": []}
     project_reports = []
@@ -902,7 +931,7 @@ def run(*, fixture_dir=FIXTURES):
             )
             wroot = Path(tmp) / slot
             wroot.mkdir(parents=True, exist_ok=True)
-            world = World(wroot, eff_overrides=overrides)
+            world = World(wroot, eff_overrides=overrides, now0=clock_start)
             assert world.repo_id == project["repo_id"], (slot, world.repo_id)
             reg = world.registrations.get(world.repo_id)
             for spec in [i for i in issues if i["project"] == slot]:
@@ -956,6 +985,7 @@ def run(*, fixture_dir=FIXTURES):
                 "worker": "ScriptedWorker — no model network",
                 "stores": "IntakeStore SQLite — BEGIN IMMEDIATE",
             },
+            "simulated_clock_start": _epoch_to_iso(clock_start),
             "reproduce": "python3 tools/probes/dogfood_cohort.py "
             "--write docs/measurements/"
             "dogfood-comparison-$(date +%F).json",
