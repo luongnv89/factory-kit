@@ -15,8 +15,11 @@ this module is what the driver reads from it:
   A ``when:`` rule is a closed yes/no question for a classifier port;
   its answer is recorded as a typed ``flow_transition_decided`` event
   and only *routes*. The target stage then checks its own
-  deterministic preconditions and refuses — parking the work with a
-  named reason before any attempt starts — when they fail. A
+  deterministic preconditions and refuses before any attempt starts
+  when they fail: live work parks with a named reason; work that is
+  missing or no longer live (blocked, parked, quarantined, canceled,
+  completed) is refused without being re-parked, so a terminal or
+  contained state is never overwritten. A
   classifier error, timeout or unparseable answer takes the full,
   non-skipping path.
 
@@ -33,6 +36,7 @@ __all__ = [
     "LANE_STAGES",
     "DRIVER_STAGES",
     "HANDOFF_STATES",
+    "LIVE_STATES",
     "ANSWERS",
     "TransitionRouter",
     "driver_stages",
@@ -54,6 +58,9 @@ HANDOFF_STATES = {"review": "reviewed", "approve": "awaiting-approval"}
 
 #: The closed answers a ``when:`` decision can record.
 ANSWERS = ("yes", "no", "unknown")
+
+#: Work states a stage may start from; every other state is not live.
+LIVE_STATES = ("pending", "active")
 
 #: Longest classifier reference recorded on an event.
 _REF_MAX = 120
@@ -122,9 +129,10 @@ class TransitionRouter:
         the typed verdict a triage stage produced, if any.
 
         Returns ``{"outcome": "routed", "target", "route", "rule_id"}``
-        or ``{"outcome": "parked", "target", "reason", ...}`` when the
-        target stage refuses; ``target`` is ``None`` past the end of
-        the flow.
+        or, when the target stage refuses, ``{"outcome": "parked",
+        "target", "reason", ...}`` for live work and ``{"outcome":
+        "refused", ...}`` (no state change) for work that is missing or
+        not live; ``target`` is ``None`` past the end of the flow.
         """
         seq = _flow.sequence(self.effective)
         if from_stage not in seq:
@@ -152,10 +160,16 @@ class TransitionRouter:
             ok, reason = self.preconditions(
                 work_key, target, triage_verdict=triage_verdict)
             if not ok:
-                park_reason = f"flow-refused:{target}:{reason}"
-                self._park_fn(work_key, park_reason,
+                refused = f"flow-refused:{target}:{reason}"
+                work = self.store.get_work(work_key)
+                if work is None or work.get("state") not in LIVE_STATES:
+                    # Never overwrite a terminal/contained state.
+                    self._log(f"{work_key}: {refused} (not re-parked)")
+                    return {"outcome": "refused", "reason": refused,
+                            **result}
+                self._park_fn(work_key, refused,
                               f"the {target!r} stage refused: {reason}")
-                return {"outcome": "parked", "reason": park_reason,
+                return {"outcome": "parked", "reason": refused,
                         **result}
         return {"outcome": "routed", **result}
 
@@ -213,9 +227,8 @@ class TransitionRouter:
         work = self.store.get_work(work_key)
         if work is None:
             return False, "work-missing"
-        if work.get("state") in ("parked", "quarantined", "canceled",
-                                 "completed"):
-            return False, f"work-{work['state']}"
+        if work.get("state") not in LIVE_STATES:
+            return False, f"work-{work.get('state')}"
         authz = (self.effective or {}).get("authorization") or {}
         if authz.get("execution_opt_in") is not True or \
                 not work.get("authorization_evidence"):

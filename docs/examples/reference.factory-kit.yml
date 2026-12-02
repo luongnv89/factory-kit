@@ -137,7 +137,7 @@ endpoint:
 #     skipped, and they stay disabled until their implementation lands.
 #   - A transition's "when" is a closed yes/no question. It only routes:
 #     the target stage still checks authorization, the generation fence
-#     and the triage verdict, and parks the work if they fail. A
+#     and the triage verdict, and parks live work if they fail. A
 #     classifier error or unclear answer takes the full path.
 #   - yamlmini has no lists of mappings, so stages/transitions/gates are
 #     named maps plus an order list; "gates: {}" is the empty map (#89).

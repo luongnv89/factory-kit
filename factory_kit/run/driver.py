@@ -261,7 +261,8 @@ class Driver:
 
         The classifier answer only chooses the path; the target stage's
         deterministic preconditions are checked against the durable
-        rows, and a refusal parks the work before any attempt starts."""
+        rows, and a refusal parks live work before any attempt starts
+        (missing or non-live work is refused without being re-parked)."""
         router = _run_flow.TransitionRouter(
             self.store, self.registrations, self.effective,
             classifier=self.classifier, park=self._park, log=self._log)

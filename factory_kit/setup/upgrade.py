@@ -686,8 +686,9 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
         # same-schema re-pin, so those plans are unchanged).
         *({"stage": "schema-migrated",
            "hop": [src, dst],
-           "detail": f"manifest schema {src} → {dst} through the "
-                     f"recorded MIGRATIONS[({src}, {dst})] transform"}
+           "detail": f"manifest schema {src} → {dst} — the recorded "
+                     f"MIGRATIONS[({src}, {dst})] hop; the reviewed "
+                     f"candidate manifest is already schema {dst}"}
           for src, dst in (hops or [])),
         {"stage": "files-migrated",
          "detail": "owned files written to the reviewed bytes; the "

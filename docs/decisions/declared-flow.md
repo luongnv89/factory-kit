@@ -108,8 +108,12 @@ port. `run.flow.TransitionRouter`:
 4. checks the target stage's deterministic preconditions from durable
    rows and typed values — execution opted in and authorization
    evidence on the work, its generation active and not fenced, a triage
-   verdict that is not `needs-human` — and on failure parks the work
-   with `flow-refused:<stage>:<reason>` before any attempt starts.
+   verdict that is not `needs-human`, and the work live (`pending` or
+   `active`) — and on failure refuses with
+   `flow-refused:<stage>:<reason>` before any attempt starts. Live work
+   is parked with that reason; work that is missing or not live
+   (blocked, parked, quarantined, canceled, completed) is refused
+   without being re-parked, so its state and queue row are unchanged.
 
 The `when:` text is configuration, not instructions; the classifier's
 input is untrusted issue text and gets the same handling as #81.

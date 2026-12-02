@@ -303,6 +303,44 @@ class TargetPreconditions(RouterWorld):
                     [w["work_key"]
                      for w in self.services.lane.eligible_work()])
 
+    def _set_state(self, state):
+        def setup(work_key):
+            with self.store.transact() as tx:
+                tx.set_work_state(work_key, state, reason="prior")
+            return work_key
+        return setup
+
+    def test_non_live_work_is_refused_without_reparking(self):
+        cases = [(s, self._set_state(s), f"work-{s}")
+                 for s in ("canceled", "completed", "quarantined",
+                           "blocked", "parked")]
+        cases.append(("missing", lambda wk: "repo:missing#999",
+                      "work-missing"))
+        for issue, (label, setup, cause) in enumerate(cases, start=80):
+            with self.subTest(case=label):
+                work_key = setup(self._accept(issue))
+                before = self.store.get_work(work_key)
+                queue_before = self.store.queue_rows()
+                calls_before = self.worker.calls
+                drv = self._router_driver(ScriptedClassifier("yes"))
+                out = drv.route(work_key, "triage", subject="s")
+                reason = f"flow-refused:implement:{cause}"
+                self.assertEqual(out["outcome"], "refused")
+                self.assertEqual(out["reason"], reason)
+                self.assertEqual(out["target"], "implement")
+                self.assertEqual(out["route"], "skip")
+                self.assertEqual(out["rule_id"], RULE)
+                after = self.store.get_work(work_key)
+                if before is None:
+                    self.assertIsNone(after)
+                else:
+                    self.assertEqual(after["state"], before["state"])
+                    self.assertEqual(after["parked_reason"],
+                                     before["parked_reason"])
+                self.assertEqual(self.store.queue_rows(), queue_before)
+                self.assertEqual(self.store.count_attempts(work_key), 0)
+                self.assertEqual(self.worker.calls, calls_before)
+
     def test_preconditions_hold_for_a_live_authorized_work(self):
         work_key = self._accept(42)
         drv = self._router_driver(ScriptedClassifier("yes"))
