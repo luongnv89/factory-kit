@@ -151,9 +151,10 @@ effective flow; `_POST_LANE_STATES` and the inline (a)–(g) sequence are
 gone. Each stage is a handler (`_stage_review`, `_stage_publish`, …)
 that stays idempotent and driven by durable rows. The head read is a
 preamble, not a stage; `triage`, `plan` and `implement` stay with the
-lane. Under the default flow the stage records are byte-for-byte what
-the previous driver produced across the driver, no-preview and endpoint
-walkthroughs.
+lane. Under the default flow the driver, no-preview and endpoint
+walkthroughs produce the same stage records as the previous driver:
+the same stage, outcome, status and reason sequence across 295 records
+in 53 ticks (identifiers, SHAs and URLs not compared).
 
 ## yamlmini
 
