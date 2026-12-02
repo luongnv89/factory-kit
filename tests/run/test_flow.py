@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""The driver reads the declared flow (issue #88).
+
+- AC5 — the driver's stage sequence and hand-off queue states come from
+  ``effective["flow"]``; ``_POST_LANE_STATES`` is gone; the default flow
+  runs today's stages.
+- AC6/AC7 — a ``when:`` answer is recorded as a typed
+  ``flow_transition_decided`` event and only routes: a target stage
+  whose deterministic preconditions fail (not authorized, triage
+  ``needs-human``, fenced or superseded generation) refuses, the work
+  parks with a named reason, and no attempt starts.
+- AC8 — a classifier error, timeout or unparseable answer takes the
+  full, non-skipping path.
+
+The router runs over the same wired driver world as
+``tests/run/test_driver.py``, with a scripted classifier port. The
+optional stages it routes out of (triage, plan) have no implementation
+yet (#81/#82), so the tests register a stub for the validation step.
+"""
+
+import copy
+import json
+import sys
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from factory_kit.config import flow, schema, yamlmini  # noqa: E402
+from factory_kit.run import driver as driver_mod  # noqa: E402
+from factory_kit.run import flow as run_flow  # noqa: E402
+from factory_kit.run.driver import Driver  # noqa: E402
+
+from tests.run.test_driver import MANIFEST, DriverWorld  # noqa: E402
+
+RULE = "skip-plan-when-small"
+QUESTION = ("Is the issue small, unambiguous and limited to one "
+            "module? (yes/no)")
+
+
+def flow_effective(base_raw=None):
+    """A v2 effective config: triage + plan enabled (stubs registered),
+    one transition from triage over plan to implement."""
+    raw = copy.deepcopy(base_raw) if base_raw is not None \
+        else yamlmini.load_file(MANIFEST)
+    raw["factory_kit"] = 2
+    raw["flow"] = {
+        "stages": {
+            "triage": {"enabled": True, "role": "review"},
+            "plan": {"enabled": True, "role": "implementation"},
+        },
+        "transitions": {RULE: {"from": "triage", "to": "implement",
+                               "when": QUESTION}},
+    }
+    with flow.registered_stage("triage", "test-stub"), \
+            flow.registered_stage("plan", "test-stub"):
+        return schema.validate(raw)
+
+
+class ScriptedClassifier:
+    """The classifier port: one scripted outcome per call — a string
+    answer, or an exception instance to raise."""
+
+    ref = "scripted-classifier:v1"
+
+    def __init__(self, *outcomes):
+        self.outcomes = list(outcomes)
+        self.calls = []
+
+    def classify(self, question, subject):
+        self.calls.append((question, subject))
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+
+class DefaultFlowSequence(unittest.TestCase):
+    """AC5 — the driver derives its stages from the effective flow."""
+
+    def test_post_lane_constant_is_gone(self):
+        self.assertFalse(hasattr(driver_mod, "_POST_LANE_STATES"))
+
+    def test_default_flow_derives_todays_sequence(self):
+        eff = schema.load_manifest_file(MANIFEST)
+        self.assertEqual(run_flow.driver_stages(eff),
+                         ("review", "publish", "verify", "preview",
+                          "approve", "merge"))
+        self.assertEqual(run_flow.post_lane_states(eff),
+                         ("reviewed", "awaiting-approval"))
+        # A pre-v2 effective map (no flow key) derives the same.
+        legacy = {k: v for k, v in eff.items() if k != "flow"}
+        self.assertEqual(run_flow.driver_stages(legacy),
+                         run_flow.driver_stages(eff))
+
+    def test_optional_stages_stay_with_the_lane(self):
+        eff = flow_effective()
+        self.assertEqual(flow.sequence(eff)[:3],
+                         ("triage", "plan", "implement"))
+        self.assertEqual(run_flow.driver_stages(eff),
+                         ("review", "publish", "verify", "preview",
+                          "approve", "merge"))
+
+
+class DriverReadsTheFlow(DriverWorld):
+
+    def test_driver_binds_the_effective_flow(self):
+        self.assertEqual(self.driver._driver_stages,
+                         run_flow.driver_stages(self.eff))
+        self.assertEqual(self.driver._post_lane_states,
+                         ("reviewed", "awaiting-approval"))
+
+    def test_stage_handlers_run_in_flow_order(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        calls = []
+        for name in self.driver._driver_stages:
+            original = getattr(self.driver, f"_stage_{name}")
+
+            def wrapped(ctx, stages, _name=name, _orig=original):
+                calls.append(_name)
+                return _orig(ctx, stages)
+            setattr(self.driver, f"_stage_{name}", wrapped)
+        self.remote.checks[self._head(work_key)] = [
+            {"id": "1", "name": "Code Quality & Build",
+             "status": "completed", "conclusion": "success",
+             "app": "github-actions", "details_url": "https://ci/1"},
+            {"id": "2", "name": "Security Scan",
+             "status": "completed", "conclusion": "success",
+             "app": "github-actions", "details_url": "https://ci/2"}]
+        report = self.driver.tick()
+        self.assertEqual(calls, ["review", "publish", "verify",
+                                 "preview", "approve"])
+        names = [s["stage"] for s in report["stages"][work_key]]
+        self.assertEqual(names, ["head", "review", "publish", "verify",
+                                 "preview", "approval", "approval"])
+
+
+class RouterWorld(DriverWorld):
+    """A driver bound to a v2 flow with a scripted classifier."""
+
+    def _router_driver(self, classifier):
+        self.flow_eff = flow_effective()
+        return Driver(str(self.repo), store=self.store,
+                      registrations=self.registrations,
+                      effective=self.flow_eff, services=self.services,
+                      worker=self.worker, remote=self.remote,
+                      now=self._now, log=self.logs.append,
+                      classifier=classifier)
+
+    def _decisions(self, work_key):
+        out = []
+        for row in self.store.event_rows("flow_transition_decided"):
+            if row["work_key"] == work_key:
+                out.append(json.loads(row["detail"]))
+        return out
+
+
+class TransitionRouting(RouterWorld):
+    """AC6 — the decision is a typed event; a yes skips the plan."""
+
+    def test_yes_skips_plan_and_records_closed_values(self):
+        work_key = self._accept(42)
+        classifier = ScriptedClassifier("Yes")
+        drv = self._router_driver(classifier)
+        out = drv.route(work_key, "triage",
+                        subject="untrusted issue text")
+        self.assertEqual(out["outcome"], "routed")
+        self.assertEqual(out["route"], "skip")
+        self.assertEqual(out["target"], "implement")
+        self.assertEqual(out["rule_id"], RULE)
+        self.assertEqual(classifier.calls,
+                         [(QUESTION, "untrusted issue text")])
+        [event] = self._decisions(work_key)
+        self.assertEqual(event, {
+            "stage": "triage", "rule_id": RULE, "answer": "yes",
+            "cause": None, "classifier_ref": "scripted-classifier:v1",
+            "route": "skip", "target_stage": "implement"})
+        rows = self.store.event_rows("flow_transition_decided")
+        self.assertNotIn("untrusted issue text", rows[-1]["detail"])
+        self.assertNotIn(QUESTION, rows[-1]["detail"])
+
+    def test_no_takes_the_full_path(self):
+        work_key = self._accept(42)
+        drv = self._router_driver(ScriptedClassifier("no"))
+        out = drv.route(work_key, "triage", subject="s")
+        self.assertEqual((out["outcome"], out["route"], out["target"]),
+                         ("routed", "full", "plan"))
+        [event] = self._decisions(work_key)
+        self.assertEqual((event["answer"], event["route"],
+                          event["target_stage"]),
+                         ("no", "full", "plan"))
+
+
+class ClassifierFailures(RouterWorld):
+    """AC8 — error, timeout or unparseable → the non-skipping path."""
+
+    CASES = [
+        ("error", RuntimeError("model unavailable"),
+         "classifier-error"),
+        ("timeout", TimeoutError("deadline"), "classifier-timeout"),
+        ("sentence", "Yes, it looks small to me", "classifier-unparseable"),
+        ("hedge", "probably", "classifier-unparseable"),
+        ("non-string", {"answer": "yes"}, "classifier-unparseable"),
+        ("empty", "", "classifier-unparseable"),
+    ]
+
+    def test_each_failure_takes_the_full_path(self):
+        for issue, (label, outcome, cause) in enumerate(self.CASES,
+                                                        start=50):
+            with self.subTest(case=label):
+                work_key = self._accept(issue)
+                drv = self._router_driver(ScriptedClassifier(outcome))
+                out = drv.route(work_key, "triage", subject="s")
+                self.assertEqual(out["outcome"], "routed")
+                self.assertEqual(out["route"], "full")
+                self.assertEqual(out["target"], "plan")
+                [event] = self._decisions(work_key)
+                self.assertEqual(event["answer"], "unknown")
+                self.assertEqual(event["cause"], cause)
+                self.assertEqual(event["route"], "full")
+
+    def test_no_classifier_takes_the_full_path(self):
+        work_key = self._accept(42)
+        out = self._router_driver(None).route(work_key, "triage")
+        self.assertEqual((out["route"], out["target"]), ("full", "plan"))
+        [event] = self._decisions(work_key)
+        self.assertEqual(event["cause"], "classifier-unavailable")
+
+
+class TargetPreconditions(RouterWorld):
+    """AC7 — a routed-to stage refuses on failed preconditions: the
+    work parks with a named reason and no attempt starts."""
+
+    def _not_authorized(self, work_key, drv):
+        drv.effective["authorization"]["execution_opt_in"] = False
+        return {}
+
+    def _needs_human(self, work_key, drv):
+        return {"triage_verdict": "needs-human"}
+
+    def _fenced(self, work_key, drv):
+        work = self.store.get_work(work_key)
+        self.store.fence_work(work_key, "operator-cancel",
+                              work["generation"])
+        return {}
+
+    def _missing_evidence(self, work_key, drv):
+        with self.store.transact() as tx:
+            tx._q("UPDATE work SET authorization_evidence=NULL "
+                  "WHERE work_key=?", (work_key,))
+        return {}
+
+    def _superseded(self, work_key, drv):
+        reg = self.registrations.get(self.repo_id)
+        reg["active_generation"] = reg["active_generation"] + 1
+        drv.registrations = type("Regs", (), {
+            "get": staticmethod(lambda repo_id: reg)})()
+        return {}
+
+    CASES = [
+        ("not authorized", "_not_authorized",
+         "flow-refused:implement:not-authorized"),
+        ("no authorization evidence", "_missing_evidence",
+         "flow-refused:implement:not-authorized"),
+        ("triage needs-human", "_needs_human",
+         "flow-refused:implement:triage-needs-human"),
+        ("fenced generation", "_fenced",
+         "flow-refused:implement:generation-fenced"),
+        ("superseded generation", "_superseded",
+         "flow-refused:implement:generation-superseded"),
+    ]
+
+    def test_each_failed_precondition_parks_without_an_attempt(self):
+        for issue, (label, setup, reason) in enumerate(self.CASES,
+                                                       start=60):
+            with self.subTest(case=label):
+                work_key = self._accept(issue)
+                drv = self._router_driver(ScriptedClassifier("yes"))
+                kwargs = getattr(self, setup)(work_key, drv)
+                calls_before = self.worker.calls
+                out = drv.route(work_key, "triage", subject="s",
+                                **kwargs)
+                self.assertEqual(out["outcome"], "parked")
+                self.assertEqual(out["reason"], reason)
+                self.assertEqual(out["target"], "implement")
+                work = self.store.get_work(work_key)
+                self.assertEqual(work["state"], "parked")
+                self.assertEqual(work["parked_reason"], reason)
+                self.assertEqual(
+                    self.store.queue_entry(work_key)["state"], "parked")
+                self.assertEqual(self.store.count_attempts(work_key), 0)
+                self.assertEqual(self.worker.calls, calls_before)
+                # The decision itself is still on record as a routing.
+                [event] = self._decisions(work_key)
+                self.assertEqual((event["answer"], event["route"]),
+                                 ("yes", "skip"))
+                # A parked row is never eligible for the lane.
+                self.assertNotIn(
+                    work_key,
+                    [w["work_key"]
+                     for w in self.services.lane.eligible_work()])
+
+    def test_preconditions_hold_for_a_live_authorized_work(self):
+        work_key = self._accept(42)
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="ready")
+        self.assertEqual(out["outcome"], "routed")
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "pending")
+
+
+if __name__ == "__main__":
+    unittest.main()

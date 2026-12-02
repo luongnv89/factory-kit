@@ -7,7 +7,8 @@ schema deliberately lives inside a restricted YAML subset:
 
 - nested string-keyed mappings, indentation-based (2 spaces recommended)
 - block lists of scalars (``- item``) — never lists of mappings
-- inline lists (``key: [a, b]``)
+- inline lists (``key: [a, b]``) and the empty inline map ``{}``
+  (``gates: {}`` — non-empty flow mappings stay unsupported)
 - scalars: double/single-quoted strings, ``true``/``false``/``null``,
   integers (including negative Telegram chat IDs), floats, bare strings
 - ``#`` full-line and trailing comments
@@ -74,6 +75,8 @@ def _scalar(value: str, line_no: int):
         return False
     if value in ("null", "~"):
         return None
+    if value == "{}":
+        return {}
     if _INT_RE.fullmatch(value):
         return int(value)
     if _FLOAT_RE.fullmatch(value):

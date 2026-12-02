@@ -31,6 +31,7 @@ import json
 import re
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS
+from . import flow as _flow
 from . import yamlmini
 
 __all__ = [
@@ -50,6 +51,8 @@ __all__ = [
     "LIMIT_BOUNDS",
     "PREVIEW_VISIBILITIES",
     "DEFAULT_PREVIEW",
+    "DEFAULT_FLOW",
+    "FLOW_SCHEMA_VERSION",
     "authority_key",
     "effective_digest",
     "policy_digest",
@@ -60,6 +63,16 @@ __all__ = [
 ]
 
 SCHEMA_VERSION = 1
+
+#: The first manifest schema that may declare a ``flow:`` group (#88).
+#: Setup still writes schema 1 manifests; ``factory-setup upgrade``
+#: moves one to 2 through ``migrations.MIGRATIONS[(1, 2)]``.
+FLOW_SCHEMA_VERSION = 2
+
+#: The flow a manifest without ``flow:`` runs — today's lane
+#: (implement → review → publish → verify → preview → approve → merge).
+#: See :mod:`factory_kit.config.flow`.
+DEFAULT_FLOW = _flow.DEFAULT_FLOW
 
 #: The single supported worker runtime (spike boundary map: the Kanban
 #: profile worker is the only paved path; external CLI lanes are no-go).
@@ -206,6 +219,7 @@ _TOP_LEVEL_KEYS = {
     "evidence",
     "secrets",
     "endpoint",
+    "flow",
 }
 _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
@@ -757,6 +771,7 @@ def validate(raw):
                 _err(problems, group, "required configuration group")
                 continue
         validator(problems, node)
+    _v_flow(problems, raw, version)
     if problems:
         raise ConfigError(problems)
     effective = {
@@ -780,8 +795,33 @@ def validate(raw):
         "evidence": _eff_evidence(raw["evidence"]),
         "secrets": dict(raw.get("secrets") or {}),
         "endpoint": _eff_endpoint(raw["endpoint"]),
+        "flow": _flow.effective_flow(raw.get("flow")),
     }
     return effective
+
+
+def _v_flow(problems, raw, version):
+    """The schema-v2 ``flow:`` group. A v1 manifest may not declare
+    one (it runs the default flow); bindings are checked against the
+    manifest's own declared roles and approved skills."""
+    if "flow" not in raw:
+        return
+    if not (_is_int(version) and version >= FLOW_SCHEMA_VERSION):
+        _err(problems, "flow",
+             f"the flow group needs 'factory_kit: {FLOW_SCHEMA_VERSION}' "
+             f"(got {version!r}) — run factory-setup upgrade, or remove "
+             "flow to keep the default flow")
+        return
+    runtime = raw.get("runtime") if isinstance(raw.get("runtime"),
+                                               dict) else {}
+    roles = runtime.get("roles") if isinstance(runtime.get("roles"),
+                                               dict) else {}
+    skills_group = raw.get("skills") if isinstance(raw.get("skills"),
+                                                   dict) else {}
+    approved = skills_group.get("approved") \
+        if isinstance(skills_group.get("approved"), dict) else {}
+    _flow.validate_flow(problems, raw["flow"], roles=set(roles),
+                        skills=set(approved))
 
 
 def _eff_authorization(node):
@@ -910,13 +950,30 @@ def preview_required(effective) -> bool:
     return preview.get("provider") != PREVIEW_PROVIDER_NONE
 
 
+def _digest_surface(effective):
+    """The effective map the digests cover.
+
+    ``flow`` is policy and sits inside both digests — except when it
+    equals :data:`DEFAULT_FLOW`, which is the flow every config ran
+    before schema v2 made it explicit. Dropping the default keeps the
+    digests of every existing manifest, registration and approval
+    unchanged (the same digest-stability rule as
+    ``merge.approval_channels``), while any declared change to the flow
+    rekeys them like any other policy change.
+    """
+    if "flow" in effective and effective["flow"] == DEFAULT_FLOW:
+        return {k: v for k, v in effective.items() if k != "flow"}
+    return effective
+
+
 def effective_digest(effective) -> str:
     """Immutable digest of the validated effective configuration.
 
     Attached to every attempt (CFG-C02): two identical manifests digest
     identically, and any contract change — however small — rekeys it.
     """
-    return hashlib.sha256(_canonical(effective).encode()).hexdigest()
+    return hashlib.sha256(
+        _canonical(_digest_surface(effective)).encode()).hexdigest()
 
 
 def policy_digest(effective) -> str:
@@ -925,9 +982,10 @@ def policy_digest(effective) -> str:
     Display fields (``identity.owner``/``identity.name``) are excluded so a
     repository rename never reparks work; every policy-relevant byte —
     authorization, runtime, skills, verification, limits, evidence,
-    secrets, endpoint — is inside.
+    secrets, endpoint and a non-default flow — is inside.
     """
-    surface = {k: v for k, v in effective.items() if k != "identity"}
+    surface = {k: v for k, v in _digest_surface(effective).items()
+               if k != "identity"}
     surface["identity"] = {"repo_id": effective["identity"]["repo_id"]}
     return hashlib.sha256(_canonical(surface).encode()).hexdigest()
 

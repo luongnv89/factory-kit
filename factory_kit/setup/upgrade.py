@@ -682,6 +682,13 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
         {"stage": "checkpointed",
          "detail": "owned bytes + registration digests/effective "
                    "committed as the restore anchor"},
+        # One reviewable entry per recorded schema hop (none for a
+        # same-schema re-pin, so those plans are unchanged).
+        *({"stage": "schema-migrated",
+           "hop": [src, dst],
+           "detail": f"manifest schema {src} → {dst} through the "
+                     f"recorded MIGRATIONS[({src}, {dst})] transform"}
+          for src, dst in (hops or [])),
         {"stage": "files-migrated",
          "detail": "owned files written to the reviewed bytes; the "
                    "ownership ledger re-checksums them"},

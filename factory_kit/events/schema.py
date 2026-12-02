@@ -274,6 +274,16 @@ EVENT_SCHEMAS = {
         "nullable": ("merge_sha", "merged_by", "merge_actor_kind",
                      "read_back_at", "request_id", "pr_number"),
     },
+    # Issue #88 — a declared flow transition's ``when:`` decision.
+    # Closed values only: ``answer`` is yes/no/unknown, ``route``
+    # skip/full, ``cause`` names why an answer was unknown
+    # (classifier-error/-timeout/-unparseable). The question text, the
+    # classifier input and any model free text are never recorded.
+    "flow_transition_decided": {
+        "required": ("stage", "rule_id", "answer", "classifier_ref",
+                     "route", "target_stage"),
+        "nullable": ("cause",),
+    },
 }
 
 

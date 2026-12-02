@@ -1,0 +1,165 @@
+# Decision record: declared flow in `.factory-kit.yml` (issue #88, epic #87)
+
+- **Status:** Accepted — implemented on `feat/88-flow-declared-stages-transitions-and`
+- **Scope:** manifest schema v2 `flow:` group (stages, order,
+  transitions, gates), the 1 → 2 migration, the driver's stage sequence
+  and transition routing.
+- **Evidence:** `tests/test_config_flow.py` (v1 compatibility, migration,
+  the invalid-flow table, policy digest, the event kind);
+  `tests/run/test_flow.py` (driver sequence, routing, classifier
+  failures, target-stage preconditions); the existing driver walkthroughs
+  unchanged.
+
+## Problem
+
+The factory's flow was fixed in Python. `ExecutionLane` ran
+implementation then review and handed off at the `reviewed` queue state;
+`Driver._stages` then ran head → review record → publish → verify →
+preview → approval → merge, and `_POST_LANE_STATES` hard-coded the
+hand-off states. The flow could not be reviewed as policy, every new
+stage (#81 triage, #82 plan) meant another driver branch, and there was
+no place to declare a transition rule or a gate other than the merge
+approval.
+
+## Decision: an optional `flow:` group in schema v2
+
+`factory_kit: 2` manifests may declare `flow:`. An absent `flow:` —
+and every v1 manifest — runs `schema.DEFAULT_FLOW`, which is exactly
+today's lane:
+
+```yaml
+factory_kit: 2
+flow:
+  order: [triage, plan, implement, review, publish, verify, preview, approve, merge]
+  stages:
+    triage:
+      enabled: false          # #81
+      role: triage
+      skill: issue-triage
+    plan:
+      enabled: false          # #82
+      role: implementation
+      skill: issue-analysis
+    implement:
+      role: implementation
+      skill: issue-resolver
+    review:
+      role: review
+      skill: issue-pr-review
+  transitions:
+    skip-plan-when-small:
+      from: triage
+      to: implement
+      when: "Is the issue small, unambiguous and limited to one module? (yes/no)"
+  gates: {}                   # declared gates: #89
+```
+
+### Two kinds of stage
+
+| Stage | Kind | Can be disabled | Can be skipped |
+|-------|------|-----------------|----------------|
+| `triage` | agent | yes (default: disabled, #81) | yes |
+| `plan` | agent | yes (default: disabled, #82) | yes |
+| `implement` | agent | no (mandatory) | no |
+| `review` | agent | no (mandatory) | no |
+| `publish` | kit | no | no |
+| `verify` | kit | no (mandatory) | no |
+| `preview` | kit | no — use `endpoint.preview.provider: none` | no |
+| `approve` | kit | no (mandatory) | no |
+| `merge` | kit | no (mandatory) | no |
+
+- **Agent stages** bind a role from `runtime.roles` and may name an entry
+  skill from `skills.approved`. `implement` runs under the
+  `implementation` role and `review` under `review`: the lane, the
+  attempt records and the driver's independent-review lookup key on
+  those names, and rebinding them would let one model review its own
+  work. Bindings are checked for *enabled* stages only, so a disabled
+  optional stage may already name the role its implementation will use.
+  The lane still pins every approved skill for its attempts; a stage's
+  `skill` is reviewed, validated policy that #81/#82 consume.
+- **Kit stages** are deterministic kit code. They keep their fixed
+  relative order, take no role or skill, and cannot be disabled.
+- **Order.** `order` must list every non-optional stage once, in the
+  prerequisite order above; optional stages may be left out (= disabled)
+  and must come before `implement`.
+- **Optional-stage implementations.** Enabling `triage` or `plan` fails
+  while its implementation is absent. #81/#82 register theirs through
+  `config.flow.registered_stage`, which is also how tests stub one.
+
+### Transitions route; they never authorize
+
+A transition is `{from, to, when}` under a rule id. It may only jump
+over optional stages: a rule whose span contains any other stage fails
+validation, so authorization, verification, approval binding and merge
+are never expressible as skippable.
+
+`when:` is a closed yes/no question (≤ 300 characters) for a classifier
+port. `run.flow.TransitionRouter`:
+
+1. asks the classifier and parses the answer strictly — `yes`/`no`,
+   case and one trailing period forgiven;
+2. records a typed `flow_transition_decided` event with the stage, the
+   rule id, the closed answer (`yes`/`no`/`unknown`), the route
+   (`skip`/`full`), the target stage, the classifier reference and,
+   for `unknown`, the cause — never the question, the issue text or any
+   model free text;
+3. on a classifier error, timeout or unparseable answer takes the full,
+   non-skipping path;
+4. checks the target stage's deterministic preconditions from durable
+   rows and typed values — execution opted in and authorization
+   evidence on the work, its generation active and not fenced, a triage
+   verdict that is not `needs-human` — and on failure parks the work
+   with `flow-refused:<stage>:<reason>` before any attempt starts.
+
+The `when:` text is configuration, not instructions; the classifier's
+input is untrusted issue text and gets the same handling as #81.
+
+### Flow is policy
+
+`flow` is in `precedence.FACTORY_OWNED` and in the effective config, so
+it is inside `policy_digest`/`effective_digest`: changing a stage, the
+order, a transition or its question rekeys contracts like any other
+policy change.
+
+**Digest stability.** A flow equal to `DEFAULT_FLOW` is left out of the
+digests. It is the flow every config ran before schema v2 made it
+explicit, so existing registrations, bound work and approvals keep their
+digests across this kit upgrade (the same rule as
+`endpoint.merge.approval_channels`). Any declared deviation from the
+default is inside both digests.
+
+### Migration through the existing contract
+
+`SUPPORTED_SCHEMA_VERSIONS` is `(1, 2)` and `migrations.MIGRATIONS[(1, 2)]`
+is a pure transform that only bumps `factory_kit` — a v2 manifest
+without `flow:` runs the default flow, so behaviour and effective flow
+are unchanged. `factory-setup upgrade` lists each recorded hop as a
+`schema-migrated` entry in the plan's `migration_steps`; a same-schema
+re-pin has none, so those plans are unchanged. `factory-setup` still
+writes schema 1 manifests. A v1 manifest that declares `flow:` fails
+with the path named.
+
+### Driver reads the flow
+
+The driver derives its stage sequence (`run.flow.driver_stages`) and
+its hand-off queue states (`run.flow.post_lane_states`) from the
+effective flow; `_POST_LANE_STATES` and the inline (a)–(g) sequence are
+gone. Each stage is a handler (`_stage_review`, `_stage_publish`, …)
+that stays idempotent and driven by durable rows. The head read is a
+preamble, not a stage; `triage`, `plan` and `implement` stay with the
+lane. Under the default flow the stage records are byte-for-byte what
+the previous driver produced across the driver, no-preview and endpoint
+walkthroughs.
+
+## yamlmini
+
+`factory_kit/config/yamlmini.py` forbids lists of mappings, so stages,
+transitions and gates are named maps plus an `order` list. The one
+extension this group needed is the empty inline map `{}` (`gates: {}`);
+non-empty inline maps stay unsupported. No dependency was added — the
+kit stays stdlib-only.
+
+## Not in this change
+
+- Declared gates (`flow.gates` must be empty) — #89.
+- The triage and plan stages themselves — #81, #82.

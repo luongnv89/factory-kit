@@ -4,7 +4,9 @@
 The kit's services (intake → lane → publication broker → verification →
 preview → approval → merge → recovery) were composed only inside tests;
 this module wires them over the real ports and drives the post-lane
-stages the lane deliberately does not own. The lane hands off at the
+stages the lane deliberately does not own. The stage sequence is the
+effective config's declared flow (``effective["flow"]``, #88 — the
+default flow is the sequence below). The lane hands off at the
 ``reviewed`` queue boundary with the work still ``active``; from there
 every stage is idempotent and driven by durable rows, so a crashed
 driver resumes exactly where the durable state says it stopped:
@@ -46,12 +48,9 @@ from factory_kit.publication import (
     OPERATION_BRANCH_PUBLISH, OPERATION_PR_PUBLISH, PublicationBroker)
 from factory_kit.publication.remote import RemoteError
 from factory_kit.recovery import RecoveryService
+from factory_kit.run import flow as _run_flow
 from factory_kit.verification import VerificationService
 from factory_kit.verification.contract import contract_from_effective
-
-#: Queue states the lane hands to the driver — ``reviewed`` (the
-#: stage-pair boundary) and ``awaiting-approval`` (the human gate).
-_POST_LANE_STATES = ("reviewed", "awaiting-approval")
 
 #: Merge-gate denials whose cause is stale preview evidence — the
 #: documented F12 recovery is re-observe the smoke, invalidate the
@@ -145,12 +144,17 @@ class Driver:
     - ``remote`` — the remote port for verification reads and the
       publish actor identity.
     - ``git_bin``/``runner`` — the read-only worktree probes.
+    - ``classifier`` — the optional classifier port that answers a
+      declared transition's ``when:`` question (:meth:`route`).
+
+    The stage sequence and the hand-off queue states come from the
+    effective flow (:mod:`factory_kit.run.flow`), read once here.
     """
 
     def __init__(self, repo, *, store, registrations, effective,
                  services, worker, remote, base_branch="main",
                  git_bin="git", check_grace_s=900.0, now=None,
-                 log=None):
+                 log=None, classifier=None):
         self.repo = os.path.abspath(repo)
         self.store = store
         self.registrations = registrations
@@ -163,6 +167,11 @@ class Driver:
         self.check_grace_s = check_grace_s
         self._now = now or time.time
         self._log = log or (lambda msg: None)
+        self.classifier = classifier
+        # The declared flow: the driver's stages in order and the queue
+        # states that hand work to it.
+        self._driver_stages = _run_flow.driver_stages(effective)
+        self._post_lane_states = _run_flow.post_lane_states(effective)
         # Lane progress rides the driver's logger when the worker port
         # exposes the ``log`` seam (HermesKanbanWorker does; fixture
         # ports may not).
@@ -226,7 +235,7 @@ class Driver:
                                                       []):
                 queued = self.store.queue_entry(work_key)
                 if queued is not None and \
-                        queued["state"] in _POST_LANE_STATES:
+                        queued["state"] in self._post_lane_states:
                     self._drive(work_key, report)
         return report
 
@@ -234,7 +243,7 @@ class Driver:
         """Active work parked at a post-lane durable boundary."""
         out = []
         for row in self.store.queue_rows():
-            if row["state"] not in _POST_LANE_STATES:
+            if row["state"] not in self._post_lane_states:
                 continue
             work = self.store.get_work(row["work_key"])
             if work is not None and work["state"] == "active":
@@ -244,6 +253,20 @@ class Driver:
     # ------------------------------------------------------------------ #
     # the post-lane stages — idempotent, durable-row driven
     # ------------------------------------------------------------------ #
+
+    def route(self, work_key, from_stage, subject=None, *,
+              triage_verdict=None):
+        """Route work out of ``from_stage`` through the flow's declared
+        transitions (:class:`factory_kit.run.flow.TransitionRouter`).
+
+        The classifier answer only chooses the path; the target stage's
+        deterministic preconditions are checked against the durable
+        rows, and a refusal parks the work before any attempt starts."""
+        router = _run_flow.TransitionRouter(
+            self.store, self.registrations, self.effective,
+            classifier=self.classifier, park=self._park, log=self._log)
+        return router.route(work_key, from_stage, subject,
+                            triage_verdict=triage_verdict)
 
     def _drive(self, work_key, report):
         work = self.store.get_work(work_key)
@@ -266,15 +289,20 @@ class Driver:
                       f"{type(exc).__name__}: {tail}")
 
     def _stages(self, work, stages):
+        """Run the driver's stages of the effective flow, in order.
+
+        The head read is a preamble, not a flow stage. Each stage
+        handler appends its records and returns ``True`` to continue
+        or ``False`` when the work waits or parked; the durable rows
+        decide where the next pass resumes."""
         work_key = work["work_key"]
-        issue = work.get("issue")
 
         # (a) — the bound workspace + its exact head.
         records = self.store.attempt_record_rows(work_key)
         workspace = records[-1].get("workspace") if records else None
         head = self._git(workspace, "rev-parse", "HEAD")
         branch = self._git(workspace, "rev-parse", "--abbrev-ref",
-                         "HEAD")
+                           "HEAD")
         if not head:
             self._park(work_key, "head-unreadable",
                        "no readable head in the bound workspace")
@@ -283,102 +311,114 @@ class Driver:
             return
         stages.append({"stage": "head", "head_sha": head,
                        "branch": branch})
+        ctx = {"work_key": work_key, "work": work, "records": records,
+               "workspace": workspace, "head": head, "branch": branch,
+               "live": None}
+        for name in self._driver_stages:
+            if not getattr(self, f"_stage_{name}")(ctx, stages):
+                return
 
-        # (b) — the independent review record bound to this head.
-        if self.store.latest_review(work_key, head) is None:
-            review_rows = [r for r in records
-                           if r["role"] == "review" and
-                           r.get("ended")]
-            if not review_rows:
-                self._park(work_key, "review-attempt-missing",
-                           "queue says reviewed but no finished "
-                           "review attempt exists")
-                stages.append({"stage": "review",
-                               "outcome": "parked"})
-                return
-            row = review_rows[-1]
-            info = self.worker.result_for(row["attempt_id"])
-            if info is None:
-                # The runtime could not resolve the task — transient
-                # unavailability waits for the next tick; durable
-                # state is untouched.
-                stages.append({"stage": "review",
-                               "outcome": "waiting",
-                               "reason": "result-unresolved"})
-                return
-            metadata = info.get("metadata") or {}
-            reviewed_sha = metadata.get("reviewed_sha") or \
-                info.get("observed_head")
-            if reviewed_sha and str(reviewed_sha) != head:
-                self._park(work_key, "review-head-mismatch",
-                           f"reviewed {reviewed_sha} but workspace "
-                           f"head is {head}")
-                stages.append({"stage": "review",
-                               "outcome": "parked",
-                               "reason": "review-head-mismatch"})
-                return
-            result = info.get("result")
-            verdict = metadata.get("verdict") or \
-                getattr(result, "verdict", None)
-            if verdict not in ("approved", "changes-requested",
-                               "rejected"):
-                # A review result without a verdict is not evidence —
-                # park rather than guess approval.
-                self._park(work_key, "review-verdict-missing",
-                           "the review attempt ended without a "
-                           "metadata verdict")
-                stages.append({"stage": "review",
-                               "outcome": "parked",
-                               "reason": "review-verdict-missing"})
-                return
-            findings = [str(f)[:300]
-                        for f in (metadata.get("findings") or [])][:20]
-            artifacts = []
-            if info.get("kanban_task_id"):
-                artifacts.append({"kind": "kanban-task",
-                                  "ref": info["kanban_task_id"]})
-            out = self.services.verifier.record_review(
-                work_key, attempt_id=row["attempt_id"],
-                session_id=row["session_id"], sha=head,
-                verdict=verdict, model=row.get("model"),
-                findings=findings, artifacts=artifacts or None)
-            if out.get("outcome") != "recorded":
-                self._park(work_key,
-                           f"review-record:{out.get('reason')}",
-                           "independent review could not be recorded")
-                stages.append({"stage": "review",
-                               "outcome": "parked",
-                               "reason": out.get("reason")})
-                return
-            stages.append({"stage": "review", "outcome": "recorded",
-                           "review_id": out.get("review_id")})
-            self._log(f"review recorded for {work_key} "
-                      f"(verdict {verdict})")
-        else:
+    def _stage_review(self, ctx, stages):
+        """(b) — the independent review record bound to this head."""
+        work_key, head = ctx["work_key"], ctx["head"]
+        if self.store.latest_review(work_key, head) is not None:
             stages.append({"stage": "review", "outcome": "current"})
+            return True
+        review_rows = [r for r in ctx["records"]
+                       if r["role"] == "review" and
+                       r.get("ended")]
+        if not review_rows:
+            self._park(work_key, "review-attempt-missing",
+                       "queue says reviewed but no finished "
+                       "review attempt exists")
+            stages.append({"stage": "review",
+                           "outcome": "parked"})
+            return False
+        row = review_rows[-1]
+        info = self.worker.result_for(row["attempt_id"])
+        if info is None:
+            # The runtime could not resolve the task — transient
+            # unavailability waits for the next tick; durable
+            # state is untouched.
+            stages.append({"stage": "review",
+                           "outcome": "waiting",
+                           "reason": "result-unresolved"})
+            return False
+        metadata = info.get("metadata") or {}
+        reviewed_sha = metadata.get("reviewed_sha") or \
+            info.get("observed_head")
+        if reviewed_sha and str(reviewed_sha) != head:
+            self._park(work_key, "review-head-mismatch",
+                       f"reviewed {reviewed_sha} but workspace "
+                       f"head is {head}")
+            stages.append({"stage": "review",
+                           "outcome": "parked",
+                           "reason": "review-head-mismatch"})
+            return False
+        result = info.get("result")
+        verdict = metadata.get("verdict") or \
+            getattr(result, "verdict", None)
+        if verdict not in ("approved", "changes-requested",
+                           "rejected"):
+            # A review result without a verdict is not evidence —
+            # park rather than guess approval.
+            self._park(work_key, "review-verdict-missing",
+                       "the review attempt ended without a "
+                       "metadata verdict")
+            stages.append({"stage": "review",
+                           "outcome": "parked",
+                           "reason": "review-verdict-missing"})
+            return False
+        findings = [str(f)[:300]
+                    for f in (metadata.get("findings") or [])][:20]
+        artifacts = []
+        if info.get("kanban_task_id"):
+            artifacts.append({"kind": "kanban-task",
+                              "ref": info["kanban_task_id"]})
+        out = self.services.verifier.record_review(
+            work_key, attempt_id=row["attempt_id"],
+            session_id=row["session_id"], sha=head,
+            verdict=verdict, model=row.get("model"),
+            findings=findings, artifacts=artifacts or None)
+        if out.get("outcome") != "recorded":
+            self._park(work_key,
+                       f"review-record:{out.get('reason')}",
+                       "independent review could not be recorded")
+            stages.append({"stage": "review",
+                           "outcome": "parked",
+                           "reason": out.get("reason")})
+            return False
+        stages.append({"stage": "review", "outcome": "recorded",
+                       "review_id": out.get("review_id")})
+        self._log(f"review recorded for {work_key} "
+                  f"(verdict {verdict})")
+        return True
 
-        # (c) — publish branch + PR through the serialized broker.
-        work = self.store.get_work(work_key)
+    def _stage_publish(self, ctx, stages):
+        """(c) — publish branch + PR through the serialized broker."""
+        work = self.store.get_work(ctx["work_key"])
+        ctx["work"] = work
         if not work.get("linked_pr"):
-            published = self._publish(work, head, branch, stages)
-            if not published:
-                return
-        else:
-            stages.append({"stage": "publish", "outcome": "linked",
-                           "pr": work["linked_pr"]})
+            return self._publish(work, ctx["head"], ctx["branch"],
+                                 stages)
+        stages.append({"stage": "publish", "outcome": "linked",
+                       "pr": work["linked_pr"]})
+        return True
 
-        # (d) — verify the linked PR's exact head + checks.
-        #
-        # Race guard: GitHub registers check-runs asynchronously after
-        # the push — a ``required-check-missing`` seconds after publish
-        # is CI that has not started yet, not a failure. Verify only
-        # once every required context has a completed run, any required
-        # context completed with a disallowed conclusion, or the
-        # ``check_grace_s`` window since the pr-publish intent elapsed;
-        # otherwise wait without writing an evidence row (a premature
-        # ``failed`` row would park the work on a lie).
+    def _stage_verify(self, ctx, stages):
+        """(d) — verify the linked PR's exact head + checks.
+
+        Race guard: GitHub registers check-runs asynchronously after
+        the push — a ``required-check-missing`` seconds after publish
+        is CI that has not started yet, not a failure. Verify only
+        once every required context has a completed run, any required
+        context completed with a disallowed conclusion, or the
+        ``check_grace_s`` window since the pr-publish intent elapsed;
+        otherwise wait without writing an evidence row (a premature
+        ``failed`` row would park the work on a lie)."""
+        work_key, head = ctx["work_key"], ctx["head"]
         if not self._checks_ready(work_key, head, stages):
-            return
+            return False
         ev = self.services.verifier.verify(
             work_key, head, remote=self.remote,
             effective=self.effective)
@@ -386,8 +426,8 @@ class Driver:
         stages.append({"stage": "verify", "status": status,
                        "reason": ev.get("reason")})
         if status == "verified":
-            pass
-        elif status in _WAIT_STATUSES:
+            return True
+        if status in _WAIT_STATUSES:
             reason = str(ev.get("reason") or "")
             if status == "blocked" and \
                     reason.startswith("pr-not-open"):
@@ -395,26 +435,27 @@ class Driver:
                 self._park(work_key,
                            f"verification-failed:{reason}",
                            "the linked PR left the open state")
-                return
+                return False
             # Pending checks / unreachable remote — wait, never park.
             self._log(f"{work_key}: verification {status} "
                       f"({ev.get('reason')}) — waiting")
-            return
-        else:
-            self._park(work_key,
-                       f"verification-failed:{ev.get('reason')}",
-                       "the verification gate failed closed")
-            return
+            return False
+        self._park(work_key,
+                   f"verification-failed:{ev.get('reason')}",
+                   "the verification gate failed closed")
+        return False
 
-        # (e) — the immutable preview behind the verified head; a
-        # declared ``provider: none`` contract has nothing to deploy.
+    def _stage_preview(self, ctx, stages):
+        """(e) — the immutable preview behind the verified head; a
+        declared ``provider: none`` contract has nothing to deploy."""
+        work_key, head = ctx["work_key"], ctx["head"]
         preview_status = self.services.preview.status(work_key)
         if not schema.preview_required(self.effective):
             stages.append({"stage": "preview",
                            "outcome": "not-applicable",
                            "reason": "provider-none"})
         elif not (preview_status.get("approval_ready") and
-                preview_status.get("head_sha") == head):
+                  preview_status.get("head_sha") == head):
             dep = self.services.preview.deploy_preview(
                 work_key, head_sha=head)
             stages.append({"stage": "preview",
@@ -422,14 +463,17 @@ class Driver:
                            "reason": dep.get("reason"),
                            "url": dep.get("url")})
             if dep.get("outcome") not in ("verified", "converged"):
-                return
+                return False
             if dep.get("url"):
                 self._log(f"{work_key}: preview {dep['url']}")
         else:
             stages.append({"stage": "preview", "outcome": "verified",
                            "url": preview_status.get("url")})
+        return True
 
-        # (f) — the one-use human approval request.
+    def _stage_approve(self, ctx, stages):
+        """(f) — the one-use human approval request."""
+        work_key, work = ctx["work_key"], ctx["work"]
         approval_status = self.services.approval.status(work_key)
         live = approval_status.get("live_request")
         if live is None or live["state"] not in ("awaiting",
@@ -439,12 +483,12 @@ class Driver:
                            "outcome": req.get("outcome"),
                            "request_id": req.get("request_id")})
             if req.get("outcome") not in ("requested", "converged"):
-                return
+                return False
             self._present_approval(work, req)
             live = self.store.get_approval_request(
                 req["request_id"])
             if live is None:
-                return
+                return False
         if live["state"] == "awaiting":
             stages.append({"stage": "approval", "outcome": "awaiting",
                            "request_id": live["request_id"]})
@@ -479,9 +523,19 @@ class Driver:
                                   f"expiring — re-smoked the preview "
                                   f"and requested a fresh approval")
                         self._present_approval(work, req)
-            return
+            return False
+        ctx["live"] = live
+        return True
 
-        # (g) — the guarded merge owner.
+    def _stage_merge(self, ctx, stages):
+        """(g) — the guarded merge owner; a smoke-age denial re-smokes
+        the deployment and requires a *fresh* approval (F12)."""
+        work_key, work = ctx["work_key"], ctx["work"]
+        workspace, live = ctx["workspace"], ctx["live"]
+        if live is None:
+            # The approve stage always runs first in a valid flow; a
+            # merge with no approved request is never attempted.
+            return False
         out = self.services.merge.merge(work_key,
                                         request_id=live["request_id"])
         stages.append({"stage": "merge", "outcome": out.get("outcome"),
@@ -495,7 +549,7 @@ class Driver:
                 except Exception:
                     pass          # cleanup best-effort post-merge
             self._log(f"{work_key}: merged {out.get('merge_sha')}")
-            return
+            return True
         if out.get("outcome") == "denied" and \
                 out.get("reason") in _RESMOKE_REASONS:
             # F12: the smoke evidence aged out — re-observe the live
@@ -520,7 +574,7 @@ class Driver:
         elif out.get("outcome") == "parked":
             self._log(f"{work_key}: merge outcome parked — "
                       f"{out.get('reason')}")
-
+        return False
 
     def _checks_ready(self, work_key, head, stages):
         """Whether verify() may run now. Required contexts are the
