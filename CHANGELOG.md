@@ -11,11 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
-  (empty until #89) gates. Without it, and for every v1 manifest, the
+  gates. Without it, and for every v1 manifest, the
   factory runs the default flow, which is today's lane. See
   `docs/decisions/declared-flow.md`.
 - `flow_transition_decided` event kind recording a transition decision as
   closed values only.
+- Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
+  `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
+  `before` and `require`, and declared gates are in the effective flow and
+  `policy_digest`; a manifest without gates keeps its digest. New pure
+  modules `factory_kit.policy.globs` (the shared `**`-aware glob matcher)
+  and `factory_kit.policy.gates` (`required_gates`, which can only add a
+  gate). Enforcement lands in later parts of #89.
 - Stage view (#90): `diagnostics.views.stage_view` groups work by flow stage
   with age in stage, attempts against `limits.implementation_attempts`, the
   last event and the state reason, and flags stuck items (parked or
