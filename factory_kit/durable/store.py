@@ -120,6 +120,15 @@ Tables:
   and one *live* intent per work (recorded/parked) serializes
   concurrent merges; unknown outcomes park until reconciliation
   resolves them.
+- ``triage_verdicts`` — the durable triage verdict (#102, part 1 of
+  #81): one row per (``repo_id``, ``issue``), bound to the title/body
+  digest (``issue_digest``, :func:`factory_kit.triage.routing.content_digest`),
+  never to ``context_fingerprint`` — the kit's own triage label or comment
+  must not make its verdict stale. It holds only closed values: the
+  answers as JSON, the verdict, the engine name, the triage comment id
+  and timestamps. Verdicts exist before opt-in, so they have no
+  ``work_key``; history export and delete scope them by
+  ``authority_key``.
 
 The ``events`` table also carries ``supersedes`` (Task 2.9 / A1): a
 correction appends a new event pointing at the earlier row's seq —
@@ -147,6 +156,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 
 from factory_kit.events import schema as _events_schema
+from factory_kit.triage import questions as _triage_questions
+from factory_kit.triage import routing as _triage_routing
 
 __all__ = ["IntakeStore", "IntakeStoreError", "work_key_for"]
 
@@ -763,6 +774,24 @@ CREATE INDEX IF NOT EXISTS notifications_by_work
     ON notification_outbox(work_key, state);
 CREATE INDEX IF NOT EXISTS notifications_due
     ON notification_outbox(state, next_attempt_epoch);
+
+-- #102 — the durable triage verdict: one row per issue, re-recorded
+-- in place. Closed values only; no issue text, no model free text.
+CREATE TABLE IF NOT EXISTS triage_verdicts(
+    repo_id TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    authority_key TEXT NOT NULL,
+    issue_digest TEXT NOT NULL,
+    answers TEXT NOT NULL,
+    verdict TEXT NOT NULL,
+    engine_ref TEXT NOT NULL,
+    comment_id TEXT,
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(repo_id, issue));
+CREATE INDEX IF NOT EXISTS triage_verdicts_by_authority
+    ON triage_verdicts(authority_key);
 """
 
 
@@ -3415,6 +3444,132 @@ class IntakeStore:
             return None
         return dict(zip(cls._MERGE_INTENT_COLS, row))
 
+    # -- triage verdicts (#102) ---------------------------------------------
+
+    #: Longest engine reference a verdict records.
+    _ENGINE_REF_MAX = 120
+
+    def record_triage_verdict(self, *, authority_key, repo_id, issue,
+                              issue_digest, answers, verdict,
+                              engine_ref, comment_id=None):
+        """Record the triage verdict for one issue, in place.
+
+        One row per (``repo_id``, ``issue``): re-recording — for the same
+        digest or a new one after an edit — updates that row, keeps its
+        ``created_at`` and keeps the stored ``comment_id`` unless a new
+        one is given (the triage comment is edited in place, #103).
+
+        ``answers`` must be :class:`~factory_kit.triage.routing.TriageAnswers`
+        or a mapping it accepts; anything else — free text included —
+        raises :class:`IntakeStoreError`, so only closed values are
+        ever stored. Returns the stored row."""
+        if type(issue) is not int or issue < 1:
+            raise IntakeStoreError("triage verdict needs a positive "
+                                   "integer issue number")
+        for name, value in (("authority_key", authority_key),
+                            ("repo_id", repo_id)):
+            if not isinstance(value, str) or not value:
+                raise IntakeStoreError(
+                    f"triage verdict needs a non-empty {name}")
+        if not isinstance(issue_digest, str) or \
+                len(issue_digest) != 64 or \
+                any(c not in "0123456789abcdef" for c in issue_digest):
+            raise IntakeStoreError("triage verdict needs a sha256 "
+                                   "issue_digest (content_digest)")
+        if verdict not in _triage_questions.VERDICTS:
+            raise IntakeStoreError(
+                "triage verdict must be one of "
+                f"{', '.join(_triage_questions.VERDICTS)}")
+        if not isinstance(engine_ref, str) or not engine_ref or \
+                len(engine_ref) > self._ENGINE_REF_MAX:
+            raise IntakeStoreError(
+                "triage verdict needs an engine_ref of at most "
+                f"{self._ENGINE_REF_MAX} characters")
+        if comment_id is not None and \
+                (type(comment_id) not in (int, str) or
+                 str(comment_id) == ""):
+            raise IntakeStoreError("triage comment_id must be an id")
+        if not isinstance(answers, _triage_routing.TriageAnswers):
+            try:
+                answers = _triage_routing.TriageAnswers.parse(answers)
+            except _triage_routing.AnswerError as exc:
+                raise IntakeStoreError(
+                    f"triage verdict answers rejected: {exc}") from exc
+        payload = _json.dumps(answers.as_dict(), sort_keys=True,
+                              separators=(",", ":"))
+        now = _utcnow()
+        with self.transact() as tx:
+            seq = tx.next_seq()
+            tx._q(
+                "INSERT INTO triage_verdicts(repo_id,issue,authority_key,"
+                "issue_digest,answers,verdict,engine_ref,comment_id,seq,"
+                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+                " ON CONFLICT(repo_id,issue) DO UPDATE SET"
+                " authority_key=excluded.authority_key,"
+                " issue_digest=excluded.issue_digest,"
+                " answers=excluded.answers, verdict=excluded.verdict,"
+                " engine_ref=excluded.engine_ref,"
+                " comment_id=COALESCE(excluded.comment_id,"
+                " triage_verdicts.comment_id),"
+                " seq=excluded.seq, updated_at=excluded.updated_at",
+                (repo_id, issue, authority_key, issue_digest, payload,
+                 verdict, engine_ref,
+                 None if comment_id is None else str(comment_id), seq,
+                 now, now))
+        return self.triage_verdict(repo_id, issue)
+
+    def set_triage_comment(self, repo_id, issue, comment_id):
+        """Bind the triage comment's id to an existing verdict row.
+        Returns whether a row was updated."""
+        if comment_id is None or type(comment_id) not in (int, str) or \
+                str(comment_id) == "":
+            raise IntakeStoreError("triage comment_id must be an id")
+        with self.transact() as tx:
+            cur = tx._q(
+                "UPDATE triage_verdicts SET comment_id=?, updated_at=?"
+                " WHERE repo_id=? AND issue=?",
+                (str(comment_id), _utcnow(), repo_id, int(issue)))
+            return cur.rowcount == 1
+
+    _TRIAGE_COLS = ("repo_id", "issue", "authority_key", "issue_digest",
+                    "answers", "verdict", "engine_ref", "comment_id",
+                    "seq", "created_at", "updated_at")
+
+    @classmethod
+    def _triage_row(cls, row):
+        if row is None:
+            return None
+        out = dict(zip(cls._TRIAGE_COLS, row))
+        out["answers"] = _json.loads(out["answers"])
+        return out
+
+    def triage_verdict(self, repo_id, issue):
+        """The stored verdict row for an issue (answers decoded), or
+        ``None``. It may be stale: see :meth:`current_triage_verdict`."""
+        return self._triage_row(self._q(
+            f"SELECT {','.join(self._TRIAGE_COLS)} FROM triage_verdicts"
+            " WHERE repo_id=? AND issue=?",
+            (repo_id, int(issue))).fetchone())
+
+    def current_triage_verdict(self, repo_id, issue, issue_digest):
+        """The stored verdict only when it was recorded for this exact
+        title/body digest — else ``None`` (no verdict, or a stale one).
+        Labels, comments and the revision never enter the digest, so
+        they never make a verdict stale."""
+        row = self.triage_verdict(repo_id, issue)
+        if row is None or row["issue_digest"] != issue_digest:
+            return None
+        return row
+
+    def triage_verdict_rows(self, authority_key=None):
+        """Every stored verdict row, or one repo identity's."""
+        rows = [self._triage_row(r) for r in self._q(
+            f"SELECT {','.join(self._TRIAGE_COLS)} FROM triage_verdicts"
+            " ORDER BY repo_id, issue")]
+        if authority_key is None:
+            return rows
+        return [r for r in rows if r["authority_key"] == authority_key]
+
     # -- read accessors (inspectability + tests) --------------------------------
 
     def _rows(self, table):
@@ -3457,7 +3612,10 @@ class IntakeStore:
     # so every dependent table scopes by its ``work_key`` column; the
     # exceptions below carry their own identity column
     # (``control_records.authority_key``, ``alerts.identity`` = work_key,
-    # ``publication_intents.authority_key``).
+    # ``publication_intents.authority_key``). ``triage_verdicts`` exist
+    # before any work row (triage runs before opt-in), so they scope by
+    # their own ``authority_key`` column — a repo with verdicts and no
+    # work still exports and deletes them.
     #
     # Deliberately out of scope — shared/global rows a single
     # registration never owned: ``meta`` (the sequence), ``lane_state``
@@ -3554,6 +3712,9 @@ class IntakeStore:
             r for r in self._rows("events")
             if r.get("work_key") in work_keys
             or r.get("delivery_id") in delivery_ids]
+        tables["triage_verdicts"] = [
+            r for r in self._rows("triage_verdicts")
+            if r.get("authority_key") == authority_key]
         return {"authority_key": authority_key,
                 "exported_at": _utcnow(),
                 "work_keys": sorted(work_keys),
@@ -3618,7 +3779,8 @@ class IntakeStore:
             # Identity-keyed tables — bound to a work_key or not, every
             # row naming this authority goes (the work-scoped halves
             # were already covered when work_keys was non-empty).
-            for table in ("publication_intents", "control_records"):
+            for table in ("publication_intents", "control_records",
+                          "triage_verdicts"):
                 cur = self._q(
                     f"DELETE FROM {table} WHERE authority_key=?",
                     (authority_key,))

@@ -16,6 +16,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `docs/decisions/declared-flow.md`.
 - `flow_transition_decided` event kind recording a transition decision as
   closed values only.
+- Triage verdict model (#102, part 1 of #81): `factory_kit.triage` holds the
+  six closed questions, a typed answer model that rejects anything but a
+  closed option, and a pure `route()` from answers to one of `agent-ready`,
+  `needs-human`, `needs-info` or `duplicate` (injection `yes` or `unknown`
+  always routes to `needs-human`). A durable `triage_verdicts` table keeps one
+  verdict per issue, bound to a title/body digest, and rides the repo's
+  history export and delete. `flow.stages.triage` takes `questions`, `labels`
+  and `engine`; `runtime.roles.triage` is an optional role. The stage stays
+  disabled, makes no model call and writes nothing to GitHub yet. Declaring
+  none of the new keys keeps every manifest's digests. Adds the
+  `triage_verdict_recorded` event kind.
 - Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
   `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
   `before` and `require`, and declared gates are in the effective flow and

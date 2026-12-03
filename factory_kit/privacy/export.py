@@ -28,6 +28,12 @@ it in the privacy boundary:
   export itself documents what pruning removes and why the identity
   tombstones survive until explicit registration removal.
 
+Triage verdict rows (``triage_verdicts``, #102) ride the same payload.
+They exist before opt-in, so the store scopes them by the repo's
+authority key rather than a work key; they carry closed values only
+(answers, verdict, engine name, title/body digest), so no column of
+theirs is detail-class.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """
