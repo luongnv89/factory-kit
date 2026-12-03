@@ -9,8 +9,9 @@
 # adding the gates changed this repo's policy_digest (#101): pending
 # approvals bound to the old digest lapse (policy-changed), and the
 # registration holds work until the new digest is authorized as its next
-# generation. See
-# docs/recipes/operations.md, "Flow gates".
+# generation. Run setup upgrade and setup migrate before setup readiness:
+# a pending policy recorded by setup apply or readiness first is not
+# cleared by migrate today. See docs/recipes/operations.md, "Flow gates".
 
 factory_kit: 2
 

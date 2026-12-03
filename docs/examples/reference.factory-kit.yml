@@ -179,8 +179,9 @@ endpoint:
 #         max_changed_lines and max_changed_files need before: implement
 #         with the plan stage enabled (#82), or a later stage.
 #       require — required: non-empty list of logins from
-#         authorization.github_actors; each must approve the gate's
-#         request (python3 -m factory_kit.run approve --request gate-…).
+#         authorization.github_actors. Any one of them may approve the
+#         gate's request; one approval clears the gate:
+#         python3 -m factory_kit.run approve --repo <path> --request gate-…
 #     A gate needs at least one of paths, labels, max_changed_lines,
 #     max_changed_files or when. The matchers are alternatives: one
 #     match applies the gate. Gates only add approvals: they stack on

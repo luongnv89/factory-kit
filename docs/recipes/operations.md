@@ -94,8 +94,8 @@ remote mutation, then converges on the identity-owned remote object:
 
 A manifest can declare gates under `flow.gates` (schema 2,
 `docs/decisions/declared-flow.md`). A gate holds a work in
-`awaiting-gate` before its stage until every login it `require`s has
-approved its request. factory-kit's own manifest gates changes under
+`awaiting-gate` before its stage until one login from its `require`
+list approves its request. factory-kit's own manifest gates changes under
 `factory_kit/approval/**`, `factory_kit/merge/**`,
 `factory_kit/intake/**` and `factory_kit/config/schema.py` before
 `merge`.
@@ -156,15 +156,27 @@ Editing them moves the digest, and no approval carries across.
   `test_reregister_with_policy_drift_is_not_silent`). While that is
   pending, no gate request is minted (`policy-changed`) and live gate
   and merge requests lapse.
-- The reviewed upgrade (`setup upgrade`, then `setup migrate
-  --accepted-by`, [upgrade-repair.md](upgrade-repair.md)) authorizes the
-  new digest as the next generation. Work bound to the old generation
-  must be re-bound, and its gates are requested again under the new
-  digest. Approve those new requests; the old ids stay lapsed.
+- Authorize the new digest with the reviewed upgrade, in this order
+  ([upgrade-repair.md](upgrade-repair.md)): `setup upgrade` with the
+  new manifest, then `setup migrate --accepted-by`, then
+  `setup readiness`. `migrate` binds the new digest as the next
+  generation, so the readiness run after it sees no drift and records
+  nothing pending. Work bound to the old generation must be re-bound,
+  and its gates are requested again under the new digest. Approve those
+  new requests; the old ids stay lapsed.
+- **Known limitation: do not run `setup apply` or `setup readiness`
+  with the changed manifest before `migrate`.** Either one records the
+  pending policy, and `migrate` does not clear it today: it mints the
+  generation through `RegistrationStore.authorize_generation`, which
+  leaves `pending_policy` in place, and no CLI command removes it.
+  While it stays, no gate request is minted (`policy-changed`) and live
+  gate and merge requests lapse, even after `migrate`. Clearing it
+  needs a follow-up fix in `RegistrationStore`.
 
 factory-kit's own move to schema 2 with gates (#101) is such a change:
 any approval pending when it lands lapses, and the registration's
-recorded digest moves at the next authorized generation.
+recorded digest moves at the next authorized generation. Run
+`setup upgrade` and `setup migrate` before `setup readiness`.
 
 ## Troubleshooting quick table
 
@@ -178,4 +190,4 @@ recorded digest moves at the next authorized generation.
 | Telegram silent | `notification_outbox` pending rows | outbox is durable; delivery retries are bounded |
 | Approval never consumed | `approval_requests.state` + `reason` | expired/invalidated rows stay auditable |
 | Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
-| Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | authorize the new policy, then approve the new gate request |
+| Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |

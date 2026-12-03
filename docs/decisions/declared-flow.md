@@ -234,7 +234,8 @@ each login in its `github_actors` spelling, the exact value
 `schema.is_execution_authorized` compares, and drops duplicates that
 differ only in case, so a spelling-only edit does not rekey the digest.
 A login that matches two `github_actors` entries differing only in
-case fails as ambiguous.
+case fails as ambiguous. Any one `require` login approves the gate's
+request; a gate needs one approval, not one from each login.
 
 ### Effective shape and digest
 
@@ -391,16 +392,17 @@ flow:
   approve one gate request. One gate keeps it to one request per change,
   however many of the four areas it touches. The gate is before `merge`
   because a `paths` gate before `implement` needs the plan stage (#82),
-  which does not exist yet and would fail validation. When #82 lands,
-  the same paths can also be gated before `implement`.
+  which does not exist yet and would fail validation.
 - **It is enforced as it lands.** The holds (#100) are on main, so the
   first change to these paths after this one waits in `awaiting-gate`
   before `merge`.
 - **The policy digest moved.** Going from schema 1 to 2 and adding the
   gate changed this repository's `policy_digest`. Approvals bound to the
   old digest lapse (`policy-changed`), and the registration holds work
-  until the new digest is authorized as its next generation. The operator
-  steps are in `docs/recipes/operations.md` (*Flow gates*).
+  until the new digest is authorized as its next generation. Run
+  `setup upgrade` and `setup migrate` before `setup readiness`; the
+  operator steps and a known limitation are in
+  `docs/recipes/operations.md` (*Flow gates*).
 - **The reference manifest documents every key.**
   `docs/examples/reference.factory-kit.yml` describes `paths`, `labels`,
   `max_changed_lines`, `max_changed_files`, `when`, `before` and

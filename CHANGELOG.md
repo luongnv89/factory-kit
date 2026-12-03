@@ -45,7 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   approve/reject and what a policy digest change does to pending approvals.
   **Operator note:** this changes the repository's `policy_digest`. Approvals
   pending under the old digest lapse (`policy-changed`), and the registration
-  holds work until the new digest is authorized as its next generation.
+  holds work until the new digest is authorized as its next generation. Run
+  `setup upgrade` and `setup migrate --accepted-by` before `setup readiness`:
+  a pending policy recorded by `setup apply` or `setup readiness` first is not
+  cleared by `migrate` today, and gate and merge requests keep lapsing.
 - Stage view (#90): `diagnostics.views.stage_view` groups work by flow stage
   with age in stage, attempts against `limits.implementation_attempts`, the
   last event and the state reason, and flags stuck items (parked or
