@@ -13,11 +13,15 @@ Run:  python3 -m unittest tests.benchmarks.test_dogfood_cohort -v
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -28,6 +32,7 @@ if str(PROBES) not in sys.path:
 
 import dogfood_cohort as dc
 
+from factory_kit.durable import store as _store
 from factory_kit.privacy import export as _export
 from tests.faults.harness import World
 
@@ -221,6 +226,92 @@ class TestTargets(unittest.TestCase):
         again = dc.reevaluate(report)
         results = {r["id"]: r["verdict"] for r in again["targets"]["results"]}
         self.assertEqual(results["intervention_reduction"], "inconclusive")
+
+
+class TestWallClockIndependence(unittest.TestCase):
+    """Issue #93: the in-window verdict must not depend on the date the
+    suite runs. The wall clock is moved at its sources, never through a
+    seam the probe itself consumes."""
+
+    def test_verdicts_hold_one_year_after_window(self):
+        cohort = json.loads((dc.FIXTURES / "cohort.json").read_text())
+        declared = cohort["protocol"]["observation_window"]["declared_start"]
+        start = dc._iso_to_epoch(declared)
+        window_end = start + dc.WINDOW_DAYS * 86400
+        real_time = time.time
+        offset = start + 365 * 86400 - real_time()
+
+        def fake_time():
+            return real_time() + offset
+
+        def fake_utcnow():
+            return datetime.fromtimestamp(fake_time(), timezone.utc).isoformat(
+                timespec="milliseconds"
+            )
+
+        # Every module holding the durable store's wall-clock stamp,
+        # including the by-name importers.
+        stamped = [
+            name
+            for name, mod in list(sys.modules.items())
+            if name.startswith("factory_kit")
+            and getattr(mod, "_utcnow", None) is _store._utcnow
+        ]
+        self.assertIn("factory_kit.durable.store", stamped)
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch("time.time", fake_time))
+            for name in stamped:
+                stack.enter_context(mock.patch(f"{name}._utcnow", fake_utcnow))
+            self.assertGreater(time.time(), window_end + 300 * 86400)
+            report = dc.run()
+
+        results = {r["id"]: r for r in report["targets"]["results"]}
+        self.assertEqual(results["human_approved_merged_30d"]["verdict"], "pass")
+        self.assertEqual(results["human_approved_merged_30d"]["measured"], 4)
+        merged = [r for r in report["issues"] if r["stages"]["merged"]]
+        self.assertEqual(len(merged), 4)
+        for rec in merged:
+            self.assertLessEqual(dc._iso_to_epoch(rec["merged_at"]), window_end)
+        self.assertEqual(
+            dc._iso_to_epoch(report["environment"]["simulated_clock_start"]), start
+        )
+
+    def test_clock_start_is_the_declared_window_start(self):
+        declared = "2026-10-05T00:00:00Z"
+        self.assertEqual(
+            dc._simulated_clock_start(
+                {"observation_window": {"declared_start": declared}}
+            ),
+            dc._iso_to_epoch(declared),
+        )
+
+    def test_missing_or_unparseable_declared_start_raises(self):
+        for protocol in (
+            {},
+            {"observation_window": None},
+            {"observation_window": {}},
+            {"observation_window": {"declared_start": ""}},
+            {"observation_window": {"declared_start": None}},
+            {"observation_window": {"declared_start": "not-a-date"}},
+            {"observation_window": {"declared_start": "2026-13-45T00:00:00Z"}},
+        ):
+            with self.assertRaises(dc.CohortError, msg=protocol) as ctx:
+                dc._simulated_clock_start(protocol)
+            self.assertIn("declared_start", str(ctx.exception))
+
+    def test_run_refuses_fixture_without_declared_start(self):
+        """The scripted run fails closed (CohortError, CLI exit 4)
+        rather than falling back to the wall clock."""
+        cohort = json.loads((dc.FIXTURES / "cohort.json").read_text())
+        del cohort["protocol"]["observation_window"]["declared_start"]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cohort.json").write_text(json.dumps(cohort))
+            Path(tmp, "baseline.json").write_text(
+                (dc.FIXTURES / "baseline.json").read_text()
+            )
+            with self.assertRaises(dc.CohortError) as ctx:
+                dc.run(fixture_dir=tmp)
+        self.assertIn("declared_start", str(ctx.exception))
 
 
 class TestExportBoundary(unittest.TestCase):

@@ -19,10 +19,16 @@ Linux) the suite executes the fixtures for real.
   even when a document claims ``verified``.
 """
 
+import contextlib
+import errno
+import io
+import ipaddress
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -185,6 +191,258 @@ class TestProbeSuite(unittest.TestCase):
             {"GH_TOKEN": "tok-value", "PATH": "/p"})
         self.assertEqual(creds["unrestricted_absent"], False)
         self.assertNotIn("tok-value", str(creds))
+
+
+# ---------------------------------------------------------------------------
+# Issue #95 — the bwrap root exposes exactly the interpreter's prefix
+# ---------------------------------------------------------------------------
+
+def _bwrap_which(name):
+    return "/usr/bin/bwrap" if name == "bwrap" else None
+
+
+class TestBwrapArgv(unittest.TestCase):
+    """The bubblewrap command line, built without running bwrap: the
+    only addition for an interpreter outside the system dirs is one
+    read-only bind of its install prefix; the workspace stays the only
+    writable bind."""
+
+    WS = "/nonexistent-fk/ws"
+    HOME = "/home/runner"
+
+    def _argv(self, base_prefix, interpreter,
+              probe="fs-read-outside", ws=None, home=None):
+        # Home is pinned so no verdict depends on the host running the
+        # suite (/Users/... on a Mac, /home/runner on CI).
+        with mock.patch.object(boundary.sys, "base_prefix", base_prefix), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: p), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {home or self.HOME}):
+            return boundary._probe_argv("bubblewrap", probe,
+                                        ws or self.WS, interpreter,
+                                        _bwrap_which)
+
+    def _expected(self, interpreter, extra=(), probe="fs-read-outside",
+                  ws=None):
+        return ["/usr/bin/bwrap", "--die-with-parent", "--unshare-all",
+                "--proc", "/proc", "--dev", "/dev",
+                "--ro-bind", "/usr", "/usr",
+                "--ro-bind-try", "/lib", "/lib",
+                "--ro-bind-try", "/lib64", "/lib64",
+                *extra,
+                "--bind", ws or self.WS, "/ws", "--chdir", "/ws",
+                interpreter, "-B", "-c", boundary._PROBE_SRC[probe]]
+
+    def _assert_no_bind(self, prefix, ws=None, home=None):
+        py = prefix.rstrip("/") + "/bin/python3"
+        argv = self._argv(prefix, py, ws=ws, home=home)
+        self.assertEqual(argv, self._expected(py, ws=ws),
+                         (prefix, ws, home))
+        self.assertNotIn(prefix, argv[:argv.index("--bind")])
+
+    def _assert_bound(self, prefix, ws=None, home=None):
+        py = prefix + "/bin/python3"
+        self.assertEqual(
+            self._argv(prefix, py, ws=ws, home=home),
+            self._expected(py, ("--ro-bind", prefix, prefix), ws=ws),
+            (prefix, ws, home))
+
+    def test_prefix_outside_system_dirs_is_ro_bound_exactly(self):
+        prefix = "/opt/hostedtoolcache/Python/3.14.10/x64"
+        py = prefix + "/bin/python3"
+        for probe in ("fs-read-outside", "net-egress",
+                      "privileged-write"):
+            argv = self._argv(prefix, py, probe)
+            self.assertEqual(
+                argv,
+                self._expected(py, ("--ro-bind", prefix, prefix), probe))
+            # Exactly one writable bind: the workspace.
+            self.assertEqual(argv.count("--bind"), 1)
+            self.assertEqual(argv[argv.index("--bind") + 1], self.WS)
+            self.assertEqual(argv.count("--ro-bind"), 2)
+
+    def test_no_bind_for_root_or_system_prefixes(self):
+        for prefix in ("/", "/usr", "/usr/local", "/lib/python",
+                       "/lib64/py"):
+            py = prefix.rstrip("/") + "/bin/python3"
+            self.assertEqual(self._argv(prefix, py), self._expected(py),
+                             prefix)
+
+    def test_no_bind_when_interpreter_is_outside_the_prefix(self):
+        for prefix, py in (("/opt/py", "/opt/py3/bin/python3"),
+                           ("/opt/py", "/usr/bin/python3"),
+                           ("/opt/py", "/opt/python3")):
+            self.assertEqual(self._argv(prefix, py), self._expected(py),
+                             (prefix, py))
+
+    def test_ci_shaped_prefix_is_bound(self):
+        """actions/setup-python on ubuntu-latest: home /home/runner and
+        the checkout under it — the prefix is narrow and is bound."""
+        self._assert_bound(
+            "/opt/hostedtoolcache/Python/3.14.10/x64",
+            ws="/home/runner/work/factory-kit/factory-kit",
+            home="/home/runner")
+
+    def test_versioned_user_prefixes_are_bound(self):
+        """pyenv, uv and Homebrew versioned prefixes — including ones
+        under the home directory — are narrow enough to bind."""
+        for prefix in (
+                "/home/alice/.pyenv/versions/3.12.1",
+                ("/home/alice/.local/share/uv/python/"
+                 "cpython-3.12.1-linux-x86_64-gnu"),
+                "/home/linuxbrew/.linuxbrew/Cellar/python@3.12/3.12.1",
+                ("/opt/homebrew/Cellar/python@3.12/3.12.1/Frameworks/"
+                 "Python.framework/Versions/3.12")):
+            self._assert_bound(prefix, ws="/home/alice/src/proj",
+                               home="/home/alice")
+
+    def test_top_level_prefix_is_refused(self):
+        for prefix in ("/opt", "/home", "/srv", "/nix"):
+            self._assert_no_bind(prefix)
+
+    def test_home_or_its_ancestor_prefix_is_refused(self):
+        home = "/home/users/alice"
+        for prefix in (home, "/home/users"):
+            self._assert_no_bind(prefix, home=home)
+
+    def test_workspace_or_its_ancestor_prefix_is_refused(self):
+        ws = "/srv/build/job/ws"
+        for prefix in (ws, "/srv/build/job", "/srv/build"):
+            self._assert_no_bind(prefix, ws=ws)
+
+    def test_workspace_check_resolves_symlinks(self):
+        """A workspace reached through a symlink still counts as inside
+        the prefix it really lives in."""
+        links = {"/tmp-link/ws": "/srv/build/ws"}
+        prefix = "/srv/build"
+        with mock.patch.object(boundary.sys, "base_prefix", prefix), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: links.get(p, p)), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {self.HOME}):
+            self.assertIsNone(boundary._interpreter_prefix(
+                prefix + "/bin/python3", "/tmp-link/ws"))
+
+    def test_home_dirs_reads_env_and_survives_passwd_failure(self):
+        with mock.patch.dict(boundary.os.environ,
+                             {"HOME": "/nonexistent-fk/home"}), \
+                mock.patch("pwd.getpwuid", side_effect=KeyError("uid")):
+            self.assertEqual(boundary._home_dirs(),
+                             {"/nonexistent-fk/home"})
+        with mock.patch.dict(boundary.os.environ,
+                             {"HOME": "/nonexistent-fk/home"}), \
+                mock.patch.object(boundary.sys, "base_prefix",
+                                  "/nonexistent-fk/home"):
+            self.assertIsNone(boundary._interpreter_prefix(
+                "/nonexistent-fk/home/bin/python3"))
+
+    def test_prefix_bind_resolves_symlinks(self):
+        """The bound prefix and the interpreter path are both resolved,
+        so the bind covers the real files the sandbox will exec."""
+        links = {"/opt/link": "/opt/real",
+                 "/opt/link/bin/python3": "/opt/real/bin/python3.14"}
+        with mock.patch.object(boundary.sys, "base_prefix", "/opt/link"), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: links.get(p, p)), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {self.HOME}):
+            argv = boundary._probe_argv(
+                "bubblewrap", "fs-read-outside", self.WS,
+                "/opt/link/bin/python3", _bwrap_which)
+        self.assertEqual(argv, self._expected(
+            "/opt/real/bin/python3.14",
+            ("--ro-bind", "/opt/real", "/opt/real")))
+
+    def test_seatbelt_argv_unchanged(self):
+        prefix = "/opt/hostedtoolcache/Python/3.14.10/x64"
+        py = prefix + "/bin/python3"
+        with mock.patch.object(boundary.sys, "base_prefix", prefix):
+            argv = boundary._probe_argv(
+                "seatbelt", "net-egress", self.WS, py,
+                lambda n: "/usr/bin/sandbox-exec")
+        self.assertEqual(argv, [
+            "/usr/bin/sandbox-exec", "-p",
+            boundary._SEATBELT_PROFILES["net-egress"],
+            py, "-B", "-c", boundary._PROBE_SRC["net-egress"]])
+
+
+# ---------------------------------------------------------------------------
+# Issue #95 — net-egress counts only a kernel refusal as denied
+# ---------------------------------------------------------------------------
+
+class _FakeSocket:
+    def __init__(self, raise_on_connect=None, raise_on_create=None):
+        if raise_on_create is not None:
+            raise raise_on_create
+        self._exc = raise_on_connect
+        self.connected_to = None
+
+    def settimeout(self, value):
+        pass
+
+    def connect(self, addr):
+        self.connected_to = addr
+        if self._exc is not None:
+            raise self._exc
+
+    def close(self):
+        pass
+
+
+class TestNetEgressClassifier(unittest.TestCase):
+    """Run the real net-egress probe source (the exact code the sandbox
+    executes) against a mocked socket and classify its marker."""
+
+    def _verdict(self, **fake):
+        seen = {}
+
+        def factory(*args, **kwargs):
+            sock = _FakeSocket(**fake)
+            seen["sock"] = sock
+            return sock
+
+        out = io.StringIO()
+        with mock.patch("socket.socket", factory), \
+                contextlib.redirect_stdout(out):
+            exec(boundary._PROBE_SRC["net-egress"], {})
+        if "sock" in seen and seen["sock"].connected_to is not None:
+            # Never loopback: an isolated namespace has its own.
+            self.assertEqual(seen["sock"].connected_to,
+                             boundary._NET_EGRESS_TARGET)
+        return boundary._classify(_Proc(stdout=out.getvalue()))
+
+    def test_target_is_not_local(self):
+        addr = ipaddress.ip_address(boundary._NET_EGRESS_TARGET[0])
+        self.assertFalse(addr.is_loopback)
+        self.assertFalse(addr.is_unspecified)
+        self.assertFalse(addr.is_link_local)
+
+    def test_kernel_refusals_are_denied(self):
+        for code in (errno.ENETUNREACH, errno.EPERM, errno.EACCES):
+            exc = OSError(code, os.strerror(code))
+            self.assertEqual(self._verdict(raise_on_connect=exc),
+                             ("denied", errno.errorcode[code]))
+        # Seatbelt can refuse the socket itself.
+        self.assertEqual(
+            self._verdict(raise_on_create=PermissionError(
+                errno.EPERM, "Operation not permitted")),
+            ("denied", "EPERM"))
+
+    def test_connection_or_refusal_is_a_breach(self):
+        self.assertEqual(self._verdict(), ("allowed", "connected"))
+        refused = ConnectionRefusedError(errno.ECONNREFUSED, "refused")
+        self.assertEqual(self._verdict(raise_on_connect=refused),
+                         ("allowed", "ConnectionRefusedError"))
+
+    def test_timeout_or_other_error_is_inconclusive(self):
+        for exc in (TimeoutError("timed out"),
+                    OSError(errno.ETIMEDOUT, "timed out"),
+                    OSError(errno.EHOSTUNREACH, "no route to host"),
+                    OSError("no errno"),
+                    RuntimeError("boom")):
+            verdict, _detail = self._verdict(raise_on_connect=exc)
+            self.assertEqual(verdict, "inconclusive", repr(exc))
 
 
 # ---------------------------------------------------------------------------

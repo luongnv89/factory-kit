@@ -5,6 +5,23 @@ All notable changes to factory-kit are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The scripted dogfood cohort probe (`tools/probes/dogfood_cohort.py`) now
+  runs on a clock anchored to the fixture's declared observation-window
+  start, so `human_approved_merged_30d` no longer flips to `fail` once the
+  real date passes the window (#93).
+- The bubblewrap boundary sandbox can start a Python installed outside the
+  system directories (e.g. actions/setup-python under
+  `/opt/hostedtoolcache`): it read-only binds the running interpreter's
+  install prefix, and refuses the bind (probes stay inconclusive) when that
+  prefix is a top-level directory, the home directory or one of its
+  ancestors, or the workspace or one of its ancestors. The net-egress probe
+  now targets `192.0.2.1:9` (TEST-NET-1) and counts only `ENETUNREACH`,
+  `EPERM` or `EACCES` as denied (#95).
+
 ## [0.2.0b1] - 2026-10-06
 
 First beta-testing version, covering the user-visible work since 0.1.0.

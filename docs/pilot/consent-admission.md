@@ -63,7 +63,10 @@ agreement (`participant-agreement-revoked`).
 
 `contributor-code` workloads run *hostile probes*, not checkboxes:
 `python3 -m factory_kit.privacy.boundary` executes filesystem-read
-(`/etc/passwd`), outbound-exfiltration (`127.0.0.1` connect) and
+(`/etc/passwd`), outbound-exfiltration (a connect to the TEST-NET-1
+address `192.0.2.1`: only a kernel refusal — `ENETUNREACH`, `EPERM`,
+`EACCES` — counts as denied; a connection or a refused connection is a
+breach; a timeout or any other error is inconclusive) and
 privileged-write fixtures under the host's real isolation mechanism —
 `sandbox-exec` (seatbelt) on macOS, `bwrap` (bubblewrap) on Linux —
 plus a credential-scope check that the workload environment carries no

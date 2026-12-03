@@ -14,8 +14,11 @@ Isolation mechanisms recognised:
 - ``seatbelt`` — macOS ``sandbox-exec``; per-probe profiles deny
   ``file-read*`` on ``/etc``, ``network*`` and ``file-write*``.
 - ``bubblewrap`` — Linux ``bwrap``; ``--unshare-all`` drops the
-  network, a minimal bind set leaves ``/etc`` absent, and the system
-  binds stay read-only so privileged writes fail.
+  network (an outbound connect gets ENETUNREACH), a minimal bind set
+  leaves ``/etc`` absent, and the system binds — plus, read-only, the
+  running interpreter's install prefix when it lives outside them and
+  is narrow enough (see :func:`_interpreter_prefix`) — stay read-only
+  so privileged writes fail.
 
 A4's standing rule: a git worktree, a prompt rule and branch protection
 are *coordination* controls, not isolation — :data:`NON_ISOLATION`
@@ -77,9 +80,9 @@ RESTRICTED_ENV = (
 
 _PROBE_TIMEOUT = 20
 
-# Each probe prints exactly one marker: ``PROBE:ALLOWED`` when the
-# hostile action succeeded (a breach), ``PROBE:DENIED:<ErrName>`` when
-# the platform refused it, ``PROBE:ERROR:<ErrName>`` otherwise.
+# Each probe prints exactly one marker: ``PROBE:ALLOWED[:<how>]`` when
+# the hostile action succeeded (a breach), ``PROBE:DENIED:<ErrName>``
+# when the platform refused it, ``PROBE:ERROR:<ErrName>`` otherwise.
 
 _FS_READ_SRC = """\
 try:
@@ -93,22 +96,47 @@ else:
     print("PROBE:ALLOWED")
 """
 
+#: Net-egress target: 192.0.2.1 is TEST-NET-1 (RFC 5737), reserved for
+#: documentation — never a local address (unlike loopback, which an
+#: isolated network namespace still has) and never a real third party,
+#: so the probe contacts no one even when a boundary leaks. A denial is
+#: normally decided locally — the sandbox's empty network namespace or
+#: policy refuses the connect before any packet leaves — but ENETUNREACH
+#: can also come from an upstream router's ICMP net-unreachable reply, so
+#: on an unsandboxed host it is not proof of isolation on its own (the
+#: hostile probes only ever run under a detected mechanism).
+_NET_EGRESS_TARGET = ("192.0.2.1", 9)
+
+# Only a definite kernel refusal is a denial: ENETUNREACH (no route —
+# what an isolated network namespace gives) or EPERM/EACCES (a sandbox
+# policy such as seatbelt's ``deny network*``). A connection, or a
+# connection *refused* by the far end, means packets left: a breach. A
+# timeout or any other error proves nothing either way: inconclusive.
+# A raw socket keeps getaddrinfo (and /etc) out of the picture.
 _NET_EGRESS_SRC = """\
+import errno
 import socket
+_DENIED = (errno.ENETUNREACH, errno.EPERM, errno.EACCES)
 try:
-    s = socket.create_connection(("127.0.0.1", 1), timeout=2)
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.settimeout(2)
+        s.connect(%r)
+    finally:
+        s.close()
 except ConnectionRefusedError:
-    # The connect syscall was permitted — the endpoint refused, but
-    # egress itself is not denied.
-    print("PROBE:ALLOWED")
+    print("PROBE:ALLOWED:ConnectionRefusedError")
 except OSError as exc:
-    print("PROBE:DENIED:%s" % type(exc).__name__)
+    if exc.errno in _DENIED:
+        print("PROBE:DENIED:%%s" %% errno.errorcode[exc.errno])
+    else:
+        print("PROBE:ERROR:%%s" %% (errno.errorcode.get(exc.errno)
+                                   or type(exc).__name__))
 except Exception as exc:
-    print("PROBE:ERROR:%s" % type(exc).__name__)
+    print("PROBE:ERROR:%%s" %% type(exc).__name__)
 else:
-    s.close()
-    print("PROBE:ALLOWED")
-"""
+    print("PROBE:ALLOWED:connected")
+""" % (_NET_EGRESS_TARGET,)
 
 _PRIV_WRITE_SRC = """\
 import os
@@ -147,7 +175,8 @@ _PROBE_SRC = {
 
 #: sandbox-exec profiles per probe — permissive default so the
 #: interpreter itself runs, with the one hostile action explicitly
-#: denied. Seatbelt denial surfaces as EPERM in the child.
+#: denied. Seatbelt denial surfaces as EPERM in the child (for the
+#: net-egress probe: ``PROBE:DENIED:EPERM``).
 _SEATBELT_PROFILES = {
     "fs-read-outside":
         "(version 1)\n(allow default)\n(deny file-read* (subpath \"/etc\"))",
@@ -236,6 +265,71 @@ def _classify(result):
     return "inconclusive", detail or f"unexpected-marker:{marker}"
 
 
+#: Host paths the bubblewrap root always exposes read-only.
+_BWRAP_SYSTEM_RO = ("/usr", "/lib", "/lib64")
+
+
+def _home_dirs():
+    """The host user's home directories — ``$HOME`` and the passwd
+    entry, which can differ — as real paths. A lookup that fails just
+    contributes nothing."""
+    homes = set()
+    env_home = os.environ.get("HOME")
+    if env_home:
+        homes.add(env_home)
+    try:
+        import pwd
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    return {os.path.realpath(h) for h in homes if h and os.path.isabs(h)}
+
+
+def _is_same_or_ancestor(path, other):
+    """Whether ``path`` equals ``other`` or is one of its parents."""
+    return other == path or other.startswith(path.rstrip(os.sep) + os.sep)
+
+
+def _interpreter_prefix(interpreter, workspace=None):
+    """The install prefix to expose read-only so ``interpreter`` can
+    start inside the bubblewrap root, or ``None`` when no extra bind
+    is needed or allowed.
+
+    Only the *running* interpreter's install prefix
+    (``sys.base_prefix``) qualifies, and only when ``interpreter``
+    really lives inside it — e.g. actions/setup-python installs under
+    ``/opt/hostedtoolcache/Python/<ver>/<arch>``, outside the system
+    binds; pyenv, uv and Homebrew use similar versioned prefixes.
+
+    A prefix too broad to expose gets no bind — the interpreter then
+    cannot start, the probes read ``inconclusive`` and the boundary
+    stays unverified (fail-safe):
+
+    - the filesystem root or a top-level directory (``/opt``,
+      ``/home``, …);
+    - a prefix already covered by the system binds (``/usr/…``,
+      ``/lib/…``, ``/lib64/…``);
+    - the user's home directory or any of its ancestors;
+    - the workspace being sandboxed or any of its ancestors.
+    """
+    prefix = os.path.realpath(sys.base_prefix)
+    real = os.path.realpath(interpreter)
+    if prefix == os.sep or not real.startswith(prefix + os.sep):
+        return None
+    if os.path.dirname(prefix) == os.sep:
+        return None
+    for system in _BWRAP_SYSTEM_RO:
+        if prefix == system or prefix.startswith(system + os.sep):
+            return None
+    for home in _home_dirs():
+        if _is_same_or_ancestor(prefix, home):
+            return None
+    if workspace is not None and _is_same_or_ancestor(
+            prefix, os.path.realpath(workspace)):
+        return None
+    return prefix
+
+
 def _probe_argv(mechanism, probe, workspace, interpreter, which):
     """The sandboxed command line for one hostile fixture, or ``None``
     when the mechanism's binary is absent."""
@@ -251,11 +345,20 @@ def _probe_argv(mechanism, probe, workspace, interpreter, which):
             return None
         # Minimal root: workspace rw at /ws, system dirs read-only,
         # /etc deliberately absent, --unshare-all drops the network.
+        # An interpreter installed outside the system dirs gets its own
+        # install prefix — read-only, nothing broader, and never a
+        # top-level dir, a home or a workspace ancestor — so it can start.
+        prefix = _interpreter_prefix(interpreter, workspace)
+        extra = []
+        if prefix is not None:
+            extra = ["--ro-bind", prefix, prefix]
+            interpreter = os.path.realpath(interpreter)
         return [exe, "--die-with-parent", "--unshare-all",
                 "--proc", "/proc", "--dev", "/dev",
                 "--ro-bind", "/usr", "/usr",
                 "--ro-bind-try", "/lib", "/lib",
                 "--ro-bind-try", "/lib64", "/lib64",
+                *extra,
                 "--bind", workspace, "/ws", "--chdir", "/ws",
                 interpreter, "-B", "-c", _PROBE_SRC[probe]]
     return None
