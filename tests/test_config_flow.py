@@ -319,6 +319,15 @@ class InvalidFlowTable(unittest.TestCase):
         with self.assertRaises(schema.ConfigError):
             schema.validate(v2(flow_group=group))
 
+    def test_enabled_optional_stage_needs_a_declared_role(self):
+        # plan has no pinned role, so only the runtime.roles membership
+        # rule can reject an undeclared one.
+        group = {"stages": {"plan": {"enabled": True,
+                                     "role": "undeclared-role"}}}
+        with flow.registered_stage("plan", "test-stub"):
+            found = {p["path"] for p in problems_for(group)}
+        self.assertIn("flow.stages.plan.role", found)
+
     def test_transition_from_a_disabled_stage_is_valid_but_inert(self):
         eff = schema.validate(v2(flow_group={"transitions": {
             "skip-plan": {"from": "triage", "to": "implement",
