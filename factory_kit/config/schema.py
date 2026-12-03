@@ -803,7 +803,9 @@ def validate(raw):
         "evidence": _eff_evidence(raw["evidence"]),
         "secrets": dict(raw.get("secrets") or {}),
         "endpoint": _eff_endpoint(raw["endpoint"]),
-        "flow": _flow.effective_flow(raw.get("flow")),
+        "flow": _flow.effective_flow(
+            raw.get("flow"),
+            github_actors=raw["authorization"].get("github_actors", [])),
     }
     return effective
 
@@ -811,7 +813,8 @@ def validate(raw):
 def _v_flow(problems, raw, version):
     """The schema-v2 ``flow:`` group. A v1 manifest may not declare
     one (it runs the default flow); bindings are checked against the
-    manifest's own declared roles and approved skills."""
+    manifest's own declared roles and approved skills, and gate
+    approvers against its ``authorization.github_actors``."""
     if "flow" not in raw:
         return
     if not (_is_int(version) and version >= FLOW_SCHEMA_VERSION):
@@ -828,8 +831,14 @@ def _v_flow(problems, raw, version):
                                                    dict) else {}
     approved = skills_group.get("approved") \
         if isinstance(skills_group.get("approved"), dict) else {}
+    authz = raw.get("authorization") \
+        if isinstance(raw.get("authorization"), dict) else {}
+    actors = authz.get("github_actors") \
+        if isinstance(authz.get("github_actors"), list) else []
     _flow.validate_flow(problems, raw["flow"], roles=set(roles),
-                        skills=set(approved))
+                        skills=set(approved),
+                        github_actors={a for a in actors
+                                       if isinstance(a, str) and a})
 
 
 def _eff_authorization(node):
