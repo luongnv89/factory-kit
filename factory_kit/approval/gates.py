@@ -133,9 +133,12 @@ class GateService:
         these facts and is returned, never a second grant) and
         ``denied`` (``unknown-work``, ``unregistered-authority``,
         ``unknown-gate``, ``head-required``, ``context-unknown``,
-        ``work-not-active``, ``fenced``, ``gate-rejected``: the
-        latest request for this binding was rejected, and nothing
-        re-prompts it)."""
+        ``work-not-active``, ``fenced``, ``stale-generation``: no
+        registration record, or its active generation is not the
+        work's, ``policy-changed``: the registration has a pending
+        policy, ``gate-rejected``: the latest request for this binding
+        was rejected, and nothing re-prompts it). A registration denial
+        mints nothing: a request it would mint would lapse at once."""
         work = self.store.get_work(work_key)
         if work is None:
             return {"outcome": "denied", "reason": "unknown-work"}
@@ -172,6 +175,15 @@ class GateService:
                 return {"outcome": "denied", "reason": "fenced"}
             if work.get("state") in TERMINAL_WORK_STATES:
                 return {"outcome": "denied", "reason": "work-not-active"}
+            if self.registrations is not None:
+                record = self.registrations.get(work["repo_id"])
+                if record is None or record.get("active_generation") \
+                        != work["generation"]:
+                    return {"outcome": "denied",
+                            "reason": "stale-generation"}
+                if record.get("pending_policy"):
+                    return {"outcome": "denied",
+                            "reason": "policy-changed"}
             context = work.get("context_fingerprint")
             if binding == "context" and not context:
                 return {"outcome": "denied", "reason": "context-unknown"}
@@ -251,13 +263,15 @@ class GateService:
                "detail": detail}
 
         with self.store.transact() as tx:
+            # Resolved first, so even a channel denial on a real request
+            # carries its work key and joins the repo's history.
+            req = tx.get_gate_request(request_id) if request_id else None
             if refs["reason"] is not None:
-                return self._deny_tx(tx, ctx, None, refs["reason"],
+                return self._deny_tx(tx, ctx, req, refs["reason"],
                                      presented=request_id)
             if verdict not in DECISION_VERDICTS:
-                return self._deny_tx(tx, ctx, None, "unknown-verdict",
+                return self._deny_tx(tx, ctx, req, "unknown-verdict",
                                      presented=request_id)
-            req = tx.get_gate_request(request_id) if request_id else None
             if req is None:
                 return self._deny_tx(tx, ctx, None, "unknown-request",
                                      presented=request_id)

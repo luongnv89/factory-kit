@@ -82,6 +82,16 @@ def gated_manifest_text(require="[luongnv89]"):
                                      f"require: {require}")
 
 
+class StubRegistrations:
+    """A registration store whose record for any repo is fixed."""
+
+    def __init__(self, record):
+        self.record = record
+
+    def get(self, repo_id):
+        return self.record
+
+
 class GateFixture(unittest.TestCase):
     """A registered gated repo, a store and the gate service."""
 
@@ -240,6 +250,34 @@ class TestMinting(GateFixture):
                 self.assertEqual(out, {"outcome": "denied",
                                        "reason": reason})
         self.assertEqual(self.store.gate_request_rows(), [])
+
+    def test_registration_denials_mint_nothing(self):
+        work_key = self._work()
+        record = dict(self.registrations.get(self.repo_id))
+        cases = [
+            ("pending policy", dict(record, pending_policy={"p": 1}),
+             "policy-changed"),
+            ("stale generation",
+             dict(record, active_generation=self.generation + 1),
+             "stale-generation"),
+            ("unregistered", None, "stale-generation"),
+        ]
+        for name, rec, reason in cases:
+            with self.subTest(name):
+                stub = StubRegistrations(rec)
+                gates = GateService(self.store, stub,
+                                    {self.repo_id: self.eff},
+                                    now=self._now)
+                for gate_id, kw in (
+                        (HEAD_GATE, {"head_sha": HEAD_A,
+                                     "changed_files": [APPROVAL_FILE],
+                                     "listing_complete": True}),
+                        (CONTEXT_GATE, {})):
+                    out = gates.request_gate(work_key, gate_id, **kw)
+                    self.assertEqual(out, {"outcome": "denied",
+                                           "reason": reason})
+        self.assertEqual(self.store.gate_request_rows(), [])
+        self.assertEqual(self._events("gate_required"), [])
 
     def test_a_rejected_gate_is_not_re_prompted(self):
         work_key = self._work()
@@ -654,6 +692,21 @@ class TestGateHistory(GateFixture):
                          ["matched_files"], [APPROVAL_FILE])
         self.assertEqual(out["tables"]["gate_decisions"][0]["detail"],
                          REJECT_TEXT)
+
+    def test_a_pre_lookup_denial_is_scoped_to_the_work(self):
+        out = self._decide(self.rid, "reject", login="", verified="",
+                           detail=REJECT_TEXT)
+        self.assertEqual(out["reason"], "no-actor")
+        raw = self.store.export_history(self.authority)
+        [row] = [r for r in raw["tables"]["gate_decisions"]
+                 if r["decision_id"] == out["decision_id"]]
+        self.assertEqual(row["work_key"], self.work_key)
+        self.assertEqual(row["gate_id"], HEAD_GATE)
+        self.assertEqual(row["detail"], REJECT_TEXT)
+        deleted = self.store.delete_repo_history(self.authority)
+        self.assertEqual(deleted["deleted"]["gate_decisions"], 2)
+        self.assertEqual(self.store.gate_decision_rows(
+            request_id=self.rid), [])
 
     def test_history_deletion_removes_only_this_repo_gates(self):
         out = self.store.delete_repo_history(self.authority)
