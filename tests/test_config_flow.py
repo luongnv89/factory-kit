@@ -39,6 +39,17 @@ Declared gates (#98, part 1 of #89):
   ``authorization.github_actors`` spelling, and an ambiguous login
   fails.
 
+The repo's own gates (#101, part 4 of #89):
+
+- AC1 — ``.factory-kit.yml`` is schema 2 and its ``security-areas`` gate
+  holds a change under ``factory_kit/approval/**``, ``merge/**``,
+  ``intake/**`` or ``config/schema.py`` before ``merge`` for
+  ``luongnv89``. The v1 tests below use :func:`own_v1`, the same file at
+  schema 1 without the flow group, so their pinned digests still
+  describe the manifest as it was before #101.
+- AC2 — the reference manifest's commented example documents and uses
+  every gate key, as comments only, so its pinned digests hold.
+
 Run:  python3 -m unittest discover -s tests -v
 """
 
@@ -79,6 +90,31 @@ def v2(raw=None, flow_group=None):
     return raw
 
 
+def own_v1():
+    """The repo's own manifest as it was before #101 added its gates:
+    the same file at schema 1, with no flow group."""
+    raw = yamlmini.load_file(OWN)
+    raw["factory_kit"] = 1
+    raw.pop("flow", None)
+    return raw
+
+
+def documented_example():
+    """The reference manifest's commented schema-2 example, uncommented
+    and loaded: every ``#`` line after ``# factory_kit: 2``."""
+    text = REFERENCE.read_text(encoding="utf-8")
+    lines = text.splitlines()
+    start = lines.index("# factory_kit: 2")
+    block = []
+    for line in lines[start + 1:]:
+        if not line.startswith("#"):
+            break
+        block.append(line[2:])
+    return schema.load_manifest(
+        text.replace("factory_kit: 1", "factory_kit: 2", 1)
+        + "\n" + "\n".join(block) + "\n")
+
+
 def problems_for(flow_group):
     with unittest.TestCase().assertRaises(schema.ConfigError) as ctx:
         schema.validate(v2(flow_group=flow_group))
@@ -91,7 +127,7 @@ class V1Compatibility(unittest.TestCase):
     def test_every_v1_manifest_gets_the_default_flow(self):
         sources = {
             "reference": yamlmini.load_file(REFERENCE),
-            "own": yamlmini.load_file(OWN),
+            "own before #101": own_v1(),
             "fixture": yamlmini.load(fx.manifest_text()),
         }
         for name, raw in sources.items():
@@ -148,9 +184,10 @@ class Migration(unittest.TestCase):
         self.assertEqual(raw, before)
 
     def test_shipped_manifests_migrate_to_the_default_flow(self):
-        for path in (REFERENCE, OWN):
-            with self.subTest(manifest=path.name):
-                raw = yamlmini.load_file(path)
+        sources = {"reference": yamlmini.load_file(REFERENCE),
+                   "own before #101": own_v1()}
+        for name, raw in sources.items():
+            with self.subTest(manifest=name):
                 v1_flow = schema.validate(raw)["flow"]
                 migrated, hops = migrations.migrate_manifest(raw, 2)
                 self.assertEqual(hops, [(1, 2)])
@@ -1067,7 +1104,7 @@ class TriageDigestStability(unittest.TestCase):
     def _manifests(self):
         return {
             "reference v1": yamlmini.load_file(REFERENCE),
-            "own v1": yamlmini.load_file(OWN),
+            "own v1": own_v1(),
             "reference v2, empty flow": v2(flow_group={}),
             "reference v2, one transition":
                 v2(flow_group=self.TRANSITION),
@@ -1180,22 +1217,145 @@ class TriageReferenceExample(unittest.TestCase):
     its triage keys — validates once uncommented."""
 
     def test_documented_example_validates(self):
-        text = REFERENCE.read_text(encoding="utf-8")
-        lines = text.splitlines()
-        start = lines.index("# factory_kit: 2")
-        block = []
-        for line in lines[start + 1:]:
-            if not line.startswith("#"):
-                break
-            block.append(line[2:])
-        self.assertTrue(any("questions:" in b for b in block))
-        eff = schema.load_manifest(
-            text.replace("factory_kit: 1", "factory_kit: 2", 1)
-            + "\n" + "\n".join(block) + "\n")
+        self.assertIn("#       questions:",
+                      REFERENCE.read_text(encoding="utf-8"))
+        eff = documented_example()
         t = eff["flow"]["stages"]["triage"]
         self.assertEqual(t["questions"], triage_q.DEFAULT_QUESTIONS)
         self.assertEqual(t["labels"], triage_q.DEFAULT_LABELS)
         self.assertEqual(t["engine"], triage_q.DEFAULT_ENGINE)
+
+
+class ReferenceGateKeys(unittest.TestCase):
+    """#101 AC2 — the reference manifest documents every gate key, and
+    its commented example uses each one and validates."""
+
+    def test_every_gate_key_is_documented(self):
+        text = REFERENCE.read_text(encoding="utf-8")
+        for key in sorted(flow._GATE_KEYS):
+            with self.subTest(key=key):
+                self.assertIn(f"#       {key} — ", text)
+
+    def test_example_gates_use_every_key_and_validate(self):
+        gates = documented_example()["flow"]["gates"]
+        self.assertTrue(gates)
+        used = set()
+        for gate in gates.values():
+            used |= {key for key, value in gate.items()
+                     if value not in (None, [])}
+        self.assertEqual(used, set(flow._GATE_KEYS))
+
+    def test_the_reference_stays_schema_one_without_a_flow(self):
+        # The gate documentation is comments only, so the pinned
+        # reference digests (TriageDigestStability, test_config_schema)
+        # do not move.
+        raw = yamlmini.load_file(REFERENCE)
+        self.assertEqual(raw["factory_kit"], 1)
+        self.assertNotIn("flow", raw)
+
+
+class OwnManifestGates(unittest.TestCase):
+    """#101 AC1 — the repo's own manifest is schema 2 and gates its
+    security-sensitive areas before merge."""
+
+    SENSITIVE = (
+        "factory_kit/approval/**",
+        "factory_kit/merge/**",
+        "factory_kit/intake/**",
+        "factory_kit/config/schema.py",
+    )
+
+    #: changed file -> the gates it must apply.
+    CASES = {
+        "factory_kit/approval/service.py": ("security-areas",),
+        "factory_kit/approval/gates.py": ("security-areas",),
+        "factory_kit/merge/service.py": ("security-areas",),
+        "factory_kit/intake/webhook.py": ("security-areas",),
+        "factory_kit/config/schema.py": ("security-areas",),
+        "README.md": (),
+        "factory_kit/config/flow.py": (),
+        "factory_kit/approvals.py": (),
+        "tests/approval/test_gates.py": (),
+        "docs/decisions/declared-flow.md": (),
+    }
+
+    def setUp(self):
+        self.eff = schema.load_manifest_file(OWN)
+        self.gates = self.eff["flow"]["gates"]
+
+    @staticmethod
+    def _facts(*files):
+        return gate_policy.GateFacts(
+            changed_files=files, listing_complete=True, labels=(),
+            changed_lines=10)
+
+    def test_schema_two_with_merge_gates_for_luongnv89(self):
+        self.assertEqual(yamlmini.load_file(OWN)["factory_kit"], 2)
+        self.assertEqual(self.eff["factory_kit"], 2)
+        self.assertEqual(sorted(self.gates), ["security-areas"])
+        covered = set()
+        for gate_id, gate in self.gates.items():
+            with self.subTest(gate=gate_id):
+                self.assertEqual(gate["before"], "merge")
+                self.assertEqual(gate["require"], ["luongnv89"])
+                covered |= set(gate["paths"])
+        self.assertEqual(covered, set(self.SENSITIVE))
+
+    def test_only_gates_are_declared(self):
+        # The stages, order and transitions stay the default lane.
+        self.assertEqual(
+            {k: v for k, v in self.eff["flow"].items() if k != "gates"},
+            {k: v for k, v in schema.DEFAULT_FLOW.items() if k != "gates"})
+
+    def test_a_change_under_each_path_requires_the_gate(self):
+        for changed, expected in self.CASES.items():
+            with self.subTest(changed=changed):
+                self.assertEqual(
+                    gate_policy.required_gates(
+                        self.gates, self._facts(changed), {}),
+                    expected)
+
+    def test_the_gate_binds_only_the_sensitive_files(self):
+        changed = ("README.md", "factory_kit/merge/service.py",
+                   "factory_kit/config/flow.py",
+                   "factory_kit/config/schema.py")
+        self.assertEqual(
+            gate_policy.required_gates(
+                self.gates, self._facts(*changed), {}),
+            ("security-areas",))
+        self.assertEqual(
+            gate_policy.matched_files(self.gates["security-areas"],
+                                      changed),
+            ("factory_kit/config/schema.py",
+             "factory_kit/merge/service.py"))
+
+    def test_an_empty_diff_requires_no_gate(self):
+        self.assertEqual(
+            gate_policy.required_gates(self.gates, self._facts(), {}), ())
+
+    def test_every_gated_path_exists(self):
+        # A renamed package would leave its gate matching nothing.
+        files = [p.relative_to(ROOT).as_posix()
+                 for p in (ROOT / "factory_kit").rglob("*.py")]
+        for pattern in self.SENSITIVE:
+            with self.subTest(pattern=pattern):
+                self.assertTrue(
+                    gate_policy.paths_match([pattern], files))
+
+    def test_the_gates_rekey_the_policy(self):
+        # Schema 2 plus the gate is a new policy digest: approvals bound
+        # to the pre-#101 digest lapse with policy-changed.
+        before = schema.validate(own_v1())
+        self.assertNotEqual(schema.policy_digest(self.eff),
+                            schema.policy_digest(before))
+        self.assertEqual(
+            schema.policy_digest(before),
+            TriageDigestStability.PINNED["own v1"][0])
+        gateless = yamlmini.load_file(OWN)
+        del gateless["flow"]
+        self.assertNotEqual(
+            schema.policy_digest(self.eff),
+            schema.policy_digest(schema.validate(gateless)))
 
 
 class YamlminiEmptyMap(unittest.TestCase):

@@ -1,10 +1,18 @@
-# .factory-kit.yml — factory-kit project manifest (schema v1)
+# .factory-kit.yml — factory-kit project manifest (schema v2)
 #
 # factory-kit developing itself. This file is repo-reviewed policy: it
 # names who may opt work in, which runtime and models run it, what counts
-# as verified, and how merges are approved.
+# as verified, how merges are approved, and which changes need a named
+# approver before they merge (flow.gates).
+#
+# Schema 2 because the flow group needs it (#88). Moving from 1 to 2 and
+# adding the gates changed this repo's policy_digest (#101): pending
+# approvals bound to the old digest lapse (policy-changed), and the
+# registration holds work until the new digest is authorized as its next
+# generation. See
+# docs/recipes/operations.md, "Flow gates".
 
-factory_kit: 1
+factory_kit: 2
 
 identity:
   repo_id: "R_kgDOU7xk2g"
@@ -85,3 +93,22 @@ endpoint:
     approval_expiry_minutes: 60
     approval_channels: [operator-cli]
   disabled: [production_deploy, package_publish, autonomous_merge]
+
+# Declared flow (#88, #89). No order, stages or transitions are declared,
+# so the flow is the default one: implement → review → publish → verify →
+# preview → approve → merge. Only gates are added.
+#
+# security-areas: a change under the approval, merge or intake packages,
+# or to the manifest schema, waits for luongnv89 to approve its gate
+# request before the merge stage. The gate stacks on the merge approval
+# and never replaces it. It is before merge, not implement, because a
+# paths gate before implement needs the plan stage (#82), which does not
+# exist yet. While the operator and the factory share one GitHub login
+# (#70), this is the operator approving their own factory's work; see
+# docs/decisions/declared-flow.md, "This repository's gates (#101)".
+flow:
+  gates:
+    security-areas:
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py"]
+      before: merge
+      require: [luongnv89]
