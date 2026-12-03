@@ -718,5 +718,83 @@ class TestGateHistory(GateFixture):
         self.assertIsNotNone(self.store.get_gate_request(self.other_rid))
 
 
+# ---------------------------------------------------------------------------
+# hold — the evaluate-and-mint helper the driver and lane call (#100)
+# ---------------------------------------------------------------------------
+
+class TestHold(GateFixture):
+
+    def test_held_then_consumed_then_satisfied(self):
+        work_key = self._work()
+        out = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(out["outcome"], "held")
+        self.assertEqual(out["stage"], "implement")
+        [waiting] = out["waiting"]
+        self.assertTrue(waiting["minted"])
+        # A repeat hold reuses the live request.
+        again = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(again["waiting"][0]["request_id"],
+                         waiting["request_id"])
+        self.assertFalse(again["waiting"][0]["minted"])
+        self.assertEqual(len(self._events("gate_required")), 1)
+        self._approve(waiting["request_id"])
+        out = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(out["outcome"], "clear")
+        self.assertEqual(out["consumed"], [waiting["request_id"]])
+        # A spent grant is satisfied, never re-prompted.
+        out = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(out["outcome"], "clear")
+        self.assertEqual(out["satisfied"], [CONTEXT_GATE])
+        self.assertEqual(len(self.store.gate_request_rows(work_key)), 1)
+
+    def test_known_facts_that_do_not_match_are_clear(self):
+        from factory_kit.policy.gates import GateFacts
+        work_key = self._work()
+        out = self.gates.hold(work_key, ("implement",),
+                              facts=GateFacts(labels=["factory-kit"]))
+        self.assertEqual(out["outcome"], "clear")
+        self.assertEqual(out["applying"], [])
+        self.assertEqual(self.store.gate_request_rows(work_key), [])
+
+    def test_no_gate_before_the_stage_is_clear(self):
+        work_key = self._work()
+        self.assertEqual(self.gates.hold(work_key, ("verify",))["outcome"],
+                         "clear")
+        self.assertEqual(self.store.gate_request_rows(work_key), [])
+
+    def test_a_live_request_past_expiry_parks_instead_of_reminting(self):
+        work_key = self._work()
+        rid = self.gates.hold(work_key, ("implement",))["waiting"][0][
+            "request_id"]
+        self.clock[0] += 61 * 60
+        out = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(out["outcome"], "parked")
+        self.assertEqual(out["reason"], f"gate-lapsed:{CONTEXT_GATE}:expired")
+        self.assertEqual(self.store.get_gate_request(rid)["state"],
+                         "expired")
+        self.assertEqual(len(self.store.gate_request_rows(work_key)), 1)
+
+    def test_a_rejected_request_parks(self):
+        work_key = self._work()
+        rid = self.gates.hold(work_key, ("implement",))["waiting"][0][
+            "request_id"]
+        self.assertEqual(self._decide(rid, "reject")["outcome"],
+                         "rejected")
+        out = self.gates.hold(work_key, ("implement",))
+        self.assertEqual(out, dict(out, outcome="parked",
+                                   reason=f"gate-rejected:{CONTEXT_GATE}"))
+
+    def test_a_head_gate_without_a_head_is_denied(self):
+        work_key = self._work()
+        out = self.gates.hold(work_key, ("merge",))
+        self.assertEqual(out["outcome"], "parked")
+        self.assertEqual(out["reason"],
+                         f"gate-denied:{HEAD_GATE}:head-required")
+
+    def test_unknown_work_is_refused(self):
+        self.assertEqual(self.gates.hold("nope", ("merge",))["outcome"],
+                         "refused")
+
+
 if __name__ == "__main__":
     unittest.main()

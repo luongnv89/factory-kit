@@ -163,8 +163,8 @@ in 53 ticks (identifiers, SHAs and URLs not compared).
 `flow.gates` is a named map of gates. #98 is part 1 of #89: it
 validates declared gates, puts them in the effective flow and decides
 which ones apply to a change. #99 (part 2) adds the durable approval
-track (*Gate approvals* below). The driver and lane hooks that enforce
-a gate come in part 3 of #89.
+track (*Gate approvals* below). #100 (part 3) adds the driver and lane
+hooks that enforce a gate (*Gate holds* below).
 
 ```yaml
   gates:
@@ -334,6 +334,42 @@ paths, as `git diff --name-only` prints them.
   empty, `.` or `..` segment, `**` inside a segment (`a**b`),
   character classes, braces and backslashes.
 
+## Gate holds (#100)
+
+Before a gated stage starts, `GateService.hold` evaluates the gates
+before it and either clears the stage, holds the work or parks it.
+
+- **Where.** The lane checks gates before `triage`, `plan` and
+  `implement` at dispatch, before the lane is acquired, and gates before
+  `review` at the session boundary, before the review session. The
+  driver checks gates before each of its stages. Gates before `merge`
+  are also checked before the approve stage, so the merge request is
+  minted only after every merge gate is consumed. The merge approval
+  stays the last human decision and is always required.
+- **Hold.** A waiting gate moves the queue row to `awaiting-gate`, with
+  reason `gate:<lane|driver>:<stage>` and the request ids as its detail.
+  The work state does not change (`pending` before dispatch, `active`
+  after). The lane skips held work until no request awaits a decision.
+  The driver drives only its own holds.
+- **Reuse.** A live request is reused, so a repeated pass or a restart
+  mints no second request and records no second `gate_required`. A grant
+  consumed under the same binding counts as satisfied and is never asked
+  for again. A gate with a live request stays applied whatever a later
+  classifier answer says.
+- **Park.** A rejected request parks the work with
+  `gate-rejected:<gate>`. A lapsed request (expired, issue edited, policy
+  changed, matched files changed) parks it with
+  `gate-lapsed:<gate>:<reason>`. A request that cannot be minted parks it
+  with `gate-denied:<gate>:<reason>`.
+- **Facts.** The driver reads the issue labels and the diff from the base
+  branch's merge base to the head. Any fact it cannot read stays unknown,
+  so its matcher matches. The live CLI builds the driver without a
+  classifier, so every `when:` gate applies.
+- **Restart and status.** Recovery resumes `awaiting-gate` work in place.
+  The stage view lists held work under the stage its gate is before, with
+  its live request ids. A gate request past its expiry is flagged
+  `gate-expired`.
+
 ## yamlmini
 
 `factory_kit/config/yamlmini.py` forbids lists of mappings, so stages,
@@ -345,5 +381,5 @@ kit stays stdlib-only.
 ## Not in this change
 
 - Enforcing declared gates — the driver and lane hooks that mint and
-  spend gate approvals (part 3 of #89).
+  spend gate approvals (part 3 of #89, #100: *Gate holds*).
 - The triage and plan stages themselves — #81, #82.

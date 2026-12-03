@@ -545,5 +545,97 @@ class TestRendererPrivacy(StageFixture):
         self.assertIsNone(EMOJI.search(text))
 
 
+# ---------------------------------------------------------------------------
+# #100 — work a declared gate holds (awaiting-gate)
+
+
+class TestGateHolds(StageFixture):
+    """Parent AC3 surfaced: ``awaiting-gate`` work sits under the stage
+    its gate is before, aged from its request, and a gate request past
+    its expiry is reported as stuck (``gate-expired``)."""
+
+    def gate_request(self, key, gate_id, before, at, expires,
+                     state="awaiting"):
+        self.at(at)
+        request_id = f"gate-{key[-6:]}-{gate_id}"
+        head = before not in ("triage", "plan", "implement")
+        self.store.insert_gate_request(
+            request_id, work_key=key, generation=1, gate_id=gate_id,
+            before_stage=before, binding="head" if head else "context",
+            policy_digest="pold", issued_at=_iso(at),
+            expires_epoch=expires, head_sha="a" * 40 if head else None,
+            context_fingerprint=None if head else "fp")
+        if state != "awaiting":
+            self.store.transition_gate_request(
+                request_id, expect=("awaiting",), state=state,
+                reason=state)
+        return request_id
+
+    def held_before_merge(self, issue, expires, state="awaiting"):
+        """Every evidence stage done; the merge gate waits."""
+        self.at(NOW - 3000)
+        key = self.work(issue, "active")
+        self.attempt(key, "review", NOW - 2900, NOW - 2800)
+        self.review_record(key, NOW - 2700)
+        self.published(key, NOW - 2600)
+        self.verified(key, NOW - 2500)
+        self.preview_ok(key, NOW - 2400)
+        rid = self.gate_request(key, "release-review", "merge",
+                                NOW - 500, expires, state=state)
+        self.store.enqueue_work(key, 1, state="awaiting-gate",
+                                reason="gate:driver:merge", detail=rid)
+        self.at(NOW - 30)
+        self.store.record_event("evidence_checked", work_key=key)
+        return key
+
+    def held_before_implement(self, issue, expires):
+        """Accepted, never dispatched: the implement gate waits."""
+        self.at(NOW - 3000)
+        key = self.work(issue)
+        rid = self.gate_request(key, "design-needed", "implement",
+                                NOW - 700, expires)
+        self.store.enqueue_work(key, 1, state="awaiting-gate",
+                                reason="gate:lane:implement", detail=rid)
+        return key
+
+    def test_held_work_sits_under_its_stage(self):
+        merge = self.held_before_merge(41, NOW + 3600)
+        implement = self.held_before_implement(42, NOW + 3600)
+        view = self.view()
+        item = self.item(view, merge)
+        self.assertEqual(item["stage"], "merge")
+        self.assertEqual(item["queue_state"], "awaiting-gate")
+        self.assertAlmostEqual(item["age_in_stage_s"], 500, delta=0.01)
+        self.assertEqual(item["stuck"], [])
+        item = self.item(view, implement)
+        self.assertEqual(item["stage"], "implement")
+        self.assertEqual(item["state"], "pending")
+        self.assertAlmostEqual(item["age_in_stage_s"], 700, delta=0.01)
+        self.assertEqual(item["stuck"], [])
+        merge_bucket = [g for g in view["stages"]
+                        if g["stage"] == "merge"][0]
+        self.assertEqual([i["work_key"] for i in merge_bucket["items"]],
+                         [merge])
+        # The operator decides by request id: the view carries it.
+        rid = self.store.queue_entry(merge)["detail"]
+        self.assertEqual(self.item(view, merge)["gate_requests"], [rid])
+        self.assertIn(rid, views.render_stage_text(view))
+
+    def test_gate_expired(self):
+        late = self.held_before_merge(43, NOW - 1)
+        swept = self.held_before_merge(44, NOW - 100, state="expired")
+        on_time = self.held_before_merge(45, NOW + 600)
+        lane_late = self.held_before_implement(46, NOW - 5)
+        view = self.view()
+        for key in (late, swept, lane_late):
+            with self.subTest(key=key):
+                self.assertEqual(self.item(view, key)["stuck"],
+                                 ["gate-expired"])
+        self.assertEqual(self.item(view, on_time)["stuck"], [])
+        self.assertIn("gate-expired", views.STUCK_RULES)
+        text = views.render_stage_text(view)
+        self.assertIn("gate-expired", text)
+
+
 if __name__ == "__main__":
     unittest.main()

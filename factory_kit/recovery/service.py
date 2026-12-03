@@ -474,6 +474,21 @@ class RecoveryService:
             return {"outcome": "deferred", "work_key": work_key,
                     "reason": "task-binding-unpublished"}
 
+        queued = self.store.queue_entry(work_key)
+        if queued is not None and queued["state"] == "awaiting-gate" and \
+                (work["state"] == "pending" or
+                 not self.store.has_active_attempt(work_key)):
+            # A declared gate holds the work (#100): the durable hold
+            # and its live request are already the truth. Resume it in
+            # place, never re-queued or re-dispatched, so the next pass
+            # finds the same request (no second one is minted).
+            self._recovered_event(work_key, source, "resumed",
+                                  reason="awaiting-gate",
+                                  task_id=work.get("task_id"))
+            return {"outcome": "resumed", "work_key": work_key,
+                    "reason": "awaiting-gate",
+                    "queue_state": queued["state"]}
+
         if work["state"] == "pending":
             # Acknowledged work is retained — the durable row re-enters
             # the queue for the next dispatch pass.
@@ -527,11 +542,13 @@ class RecoveryService:
         # for a committed post-lane boundary before declaring the run
         # interrupted: ``reviewed`` means the lane finished its stage
         # pair and the driver owns the rest; ``awaiting-approval``
-        # means the human gate already holds the work. Both resume in
-        # place — the durable state is already the truth (§6.4).
+        # means the human gate already holds the work, and an
+        # awaiting-gate row (#100) that a declared gate does. Each
+        # resumes in place — the durable state is already the truth
+        # (§6.4).
         queued = self.store.queue_entry(work_key)
         if queued is not None and queued["state"] in \
-                ("reviewed", "awaiting-approval"):
+                ("reviewed", "awaiting-approval", "awaiting-gate"):
             self._recovered_event(work_key, source, "resumed",
                                   reason="post-lane-boundary",
                                   task_id=work.get("task_id"))

@@ -540,5 +540,126 @@ class TestA3Fencing(RecoveryFixture):
                          "active")
 
 
+# ---------------------------------------------------------------------------
+# #100 — work held by a declared gate survives a restart in place
+# ---------------------------------------------------------------------------
+
+#: A labels gate before implement (lane side) and one before merge
+#: (driver side), both matching the opted-in issue's intake label.
+GATED_FLOW = """
+flow:
+  gates:
+    design-needed:
+      labels: [factory-kit]
+      before: implement
+      require: [luongnv89]
+    release-review:
+      labels: [factory-kit]
+      before: merge
+      require: [luongnv89]
+"""
+
+
+class TestGateHoldRestart(RecoveryFixture):
+    """Parent AC3: a crash with work in ``awaiting-gate`` and a live
+    request resumes it in ``awaiting-gate`` with the same request: no
+    second request, no second ``gate_required`` event."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        text = MANIFEST.read_text(encoding="utf-8").replace(
+            "factory_kit: 1", "factory_kit: 2", 1)
+        self.eff = schema.load_manifest(text + GATED_FLOW)
+        self.repo_id = self.eff["identity"]["repo_id"]
+        self.full_name = (f"{self.eff['identity']['owner']}/"
+                          f"{self.eff['identity']['name']}")
+        self.clock = [time.time()]
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration.json")
+        self.registrations.register(
+            self.eff, readiness=READY,
+            supported_versions=VERSIONS + ["manifest/2"])
+        self.store_path = Path(self.tmp.name) / "in.db"
+        self.alerts = []
+        self.associator = None
+        self.remote = CrashThenHealRemote(self.repo_id, self.full_name)
+        self._build()
+
+    def _gate_required(self, work_key):
+        return [e for e in self.store.event_rows("gate_required")
+                if e["work_key"] == work_key]
+
+    def _gate_ids(self, work_key):
+        return [r["request_id"]
+                for r in self.store.gate_request_rows(work_key)]
+
+    def test_lane_hold_before_implement_resumes_in_place(self):
+        work_key = self._accept(42)
+        report = self.lane.tick()
+        self.assertEqual([g["work_key"] for g in report["gated"]],
+                         [work_key])
+        [request_id] = self._gate_ids(work_key)
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-gate")
+
+        self._restart()
+        report = self.recovery.recover()
+        resumed = [r for r in report["resumed"]
+                   if r["work_key"] == work_key]
+        self.assertEqual(resumed[0]["reason"], "awaiting-gate")
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "pending")
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:implement")
+        self.assertEqual(queued["detail"], request_id)
+
+        # The next pass after the restart re-reads the same request.
+        report = self.lane.tick()
+        self.assertEqual(report["dispatched"], [])
+        self.assertEqual(self._gate_ids(work_key), [request_id])
+        self.assertEqual(
+            self.store.get_gate_request(request_id)["state"], "awaiting")
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+        self.assertEqual(self.worker.started, [])
+
+    def test_driver_hold_before_merge_resumes_in_place(self):
+        work_key = self._accept(43)
+        # The lane's gate was passed: the work ran and handed off.
+        attempt_id = self._live_attempt(work_key)
+        self.store.finish_execution_attempt(
+            attempt_id, verdict="completed", outcome="completed",
+            active_seconds=5, usage={"t": 1}, duration_s=5)
+        self.store.release_lane(expected_work=work_key)
+        out = self.lane.gates.request_gate(work_key, "release-review",
+                                           head_sha=SHA)
+        self.assertEqual(out["outcome"], "requested")
+        request_id = out["request_id"]
+        with self.store.transact() as tx:
+            tx.enqueue_work(work_key, tx.next_seq(),
+                            state="awaiting-gate",
+                            reason="gate:driver:merge", detail=request_id)
+
+        self._restart()
+        report = self.recovery.recover()
+        resumed = [r for r in report["resumed"]
+                   if r["work_key"] == work_key]
+        self.assertEqual(resumed[0]["reason"], "awaiting-gate")
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-gate")
+
+        # The driver's next hold converges on the live request.
+        hold = self.lane.gates.hold(work_key, ("approve", "merge"),
+                                    head_sha=SHA)
+        self.assertEqual(hold["outcome"], "held")
+        self.assertEqual([w["request_id"] for w in hold["waiting"]],
+                         [request_id])
+        self.assertFalse(hold["waiting"][0]["minted"])
+        self.assertEqual(self._gate_ids(work_key), [request_id])
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

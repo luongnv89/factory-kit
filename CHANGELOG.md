@@ -61,10 +61,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   login in the gate's `require` decides. `run approve`/`reject --request`
   sends a `gate-…` id to the gate track and every other id to the merge
   approval as before. Both tables export and delete with the repo's
-  history; matched files and rejection text are detail columns. No driver
-  or lane hook mints or spends a gate yet.
+  history; matched files and rejection text are detail columns. The
+  driver and lane hooks that mint and spend a gate are #100 (below).
 - `gate_required`, `gate_decided` and `gate_invalidated` event kinds, with
   enumerated reasons only.
+- Gate holds (#100, part 3 of #89): declared gates now hold work before
+  their stage. The lane checks gates before `triage`, `plan` and
+  `implement` at dispatch, and gates before `review` at the session
+  boundary. The driver checks gates before each of its stages, and checks
+  merge gates before the merge request is minted. The merge approval is
+  still required. A waiting gate puts the work in the new `awaiting-gate`
+  queue state, and no attempt of that stage starts. A rejected or lapsed
+  request parks the work with `gate-rejected:<gate>` or
+  `gate-lapsed:<gate>:<reason>`. Recovery resumes `awaiting-gate` work in
+  place, with the same request. `run status` lists held work under its
+  stage with its request ids, and flags an expired request with the new
+  `gate-expired` stuck rule. Without a classifier, as in the live CLI,
+  every `when:` gate applies.
 
 ### Changed
 

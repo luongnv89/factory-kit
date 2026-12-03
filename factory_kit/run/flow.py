@@ -10,7 +10,12 @@ this module is what the driver reads from it:
   and runs the kit stages.
 - :func:`post_lane_states` — the queue states that hand work to the
   driver, derived from the enabled stages (``reviewed`` after the
-  review stage, ``awaiting-approval`` at the approve gate).
+  review stage, ``awaiting-approval`` at the approve gate), plus
+  :data:`GATE_STATE` (``awaiting-gate``, #100) for work a declared
+  gate holds before a stage.
+- :func:`gate_hold_reason` / :func:`gate_hold` — the queue reason that
+  records which side holds ``awaiting-gate`` work (the lane or the
+  driver) and before which stage.
 - :class:`TransitionRouter` — evaluates a stage's declared transitions.
   A ``when:`` rule is a closed yes/no question for a classifier port;
   its answer is recorded as a typed ``flow_transition_decided`` event
@@ -36,10 +41,14 @@ __all__ = [
     "LANE_STAGES",
     "DRIVER_STAGES",
     "HANDOFF_STATES",
+    "GATE_STATE",
+    "GATE_OWNERS",
     "LIVE_STATES",
     "ANSWERS",
     "TransitionRouter",
     "driver_stages",
+    "gate_hold",
+    "gate_hold_reason",
     "parse_answer",
     "post_lane_states",
 ]
@@ -55,6 +64,18 @@ DRIVER_STAGES = ("review", "publish", "verify", "preview", "approve",
 
 #: Queue states at which a stage hands work to the driver.
 HANDOFF_STATES = {"review": "reviewed", "approve": "awaiting-approval"}
+
+#: The queue state of work a declared gate holds before a stage (#100).
+#: The work row keeps its state (``pending`` before dispatch, ``active``
+#: after), so a hold is never terminal. It is not keyed by a stage in
+#: :data:`HANDOFF_STATES` because any gated stage can hold; the queue
+#: reason (:func:`gate_hold_reason`) names which one.
+GATE_STATE = "awaiting-gate"
+
+#: Who re-admits held work: the lane (gates before ``triage``, ``plan``,
+#: ``implement`` and the review session) or the driver (gates before a
+#: driver stage).
+GATE_OWNERS = ("lane", "driver")
 
 #: The closed answers a ``when:`` decision can record.
 ANSWERS = ("yes", "no", "unknown")
@@ -73,9 +94,33 @@ def driver_stages(effective):
 
 
 def post_lane_states(effective):
-    """The queue states that hand work to the driver."""
+    """The queue states that hand work to the driver. ``awaiting-gate``
+    is always one, so held work is never stranded by a config edit that
+    removes its gate; the driver drives it only when :func:`gate_hold`
+    names the driver (the lane re-admits its own holds)."""
     return tuple(HANDOFF_STATES[s] for s in _flow.sequence(effective)
-                 if s in HANDOFF_STATES)
+                 if s in HANDOFF_STATES) + (GATE_STATE,)
+
+
+def gate_hold_reason(owner, stage):
+    """The queue reason of held work: ``gate:<owner>:<stage>``."""
+    if owner not in GATE_OWNERS:
+        raise ValueError(f"unknown gate owner {owner!r}")
+    return f"gate:{owner}:{stage}"
+
+
+def gate_hold(queue):
+    """``(owner, stage)`` for a queue row in :data:`GATE_STATE`, else
+    ``None``. A held row whose reason does not parse reads as
+    ``("driver", None)``: the driver re-evaluates it from scratch, the
+    fail-closed side, rather than the lane dispatching it."""
+    if not queue or queue.get("state") != GATE_STATE:
+        return None
+    parts = str(queue.get("reason") or "").split(":")
+    if len(parts) == 3 and parts[0] == "gate" and \
+            parts[1] in GATE_OWNERS and parts[2]:
+        return parts[1], parts[2]
+    return "driver", None
 
 
 def parse_answer(raw):

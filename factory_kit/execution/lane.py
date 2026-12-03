@@ -27,6 +27,14 @@ Boundaries (what this module deliberately never does):
   the trust boundary is the credential/fence contract from the spike,
   not the directory (implementation note in the issue body).
 
+Declared gates (#100): the gates before the lane's stages are checked
+at dispatch (``triage``, ``plan``, ``implement``: before the lane is
+acquired, so no attempt starts) and at the session boundary
+(``review``: before the review session starts). A waiting gate holds the
+work in the ``awaiting-gate`` queue state (``gate:lane:<stage>``) without
+changing its state, so it is skipped until every request is decided; a
+rejected or lapsed gate parks it (:meth:`GateService.hold`).
+
 All durable transitions go through :class:`IntakeStore` — one
 ``BEGIN IMMEDIATE`` commit per claim/fence/finish, so the
 acknowledgement ordering the spike proved holds here too.
@@ -40,8 +48,10 @@ import re
 import time
 from datetime import datetime
 
+from ..config import flow as _config_flow
 from ..config import schema as _schema
 from ..durable.store import work_key_for
+from ..run import flow as _run_flow
 from . import limits as _limits
 from .preflight import dispatch_gate
 from .worker import DispatchContext, WorkerError, new_session_id
@@ -80,11 +90,21 @@ class ExecutionLane:
       (:func:`dispatch_gate`); absent ⇒ the gate fails closed.
     - ``now`` — epoch-seconds clock, injectable so heartbeat/wall
       boundaries test deterministically.
+    - ``gates`` — the :class:`~factory_kit.approval.GateService` the
+      declared gates hold work through (#100); one over the same rows
+      is built when none is given, so a declared gate always holds.
+      ``gate_inputs`` (a seam the driver installs) supplies the gate
+      facts and classifier answers; without it every fact is unknown
+      and every gate applies.
     """
+
+    #: The stages whose gates hold a dispatch, before the lane is
+    #: acquired; ``review`` is held at the session boundary (#100).
+    DISPATCH_GATE_STAGES = ("triage", "plan", "implement")
 
     def __init__(self, store, registrations, configs, *, worker,
                  workspace_root, readings=None, lane_id="main",
-                 now=None):
+                 now=None, gates=None):
         self.store = store
         self.registrations = registrations
         self.configs = dict(configs)
@@ -93,6 +113,16 @@ class ExecutionLane:
         self.readings = readings
         self.lane_id = lane_id
         self._now = now or time.time
+        if gates is None:
+            # Lane-local: approval.gates imports execution.limits, so a
+            # module-level import would cycle through this package.
+            from ..approval.gates import GateService
+            gates = GateService(store, registrations, self.configs,
+                                now=self._now)
+        self.gates = gates
+        #: ``fn(work, stages, workspace) -> {facts, answers, head_sha,
+        #: changed_files, listing_complete}``, installed by the driver.
+        self.gate_inputs = None
         self._handles = {}            # attempt_id -> live SessionHandle
         self._first_dispatch = {}     # work_key -> epoch of first attempt
         # Optional post-apply hook for steering's service-level
@@ -118,12 +148,26 @@ class ExecutionLane:
         A row is eligible while ``pending``, or while ``active`` with
         zero attempt records — that is exactly the crash window between
         activation and the first durable claim, so re-dispatching it
-        can never resurrect a worker that ran."""
+        can never resurrect a worker that ran.
+
+        Work a declared gate holds (queue ``awaiting-gate``, #100) is
+        skipped while any of its gate requests awaits a decision, and
+        re-admitted once none does: the dispatch (or, for a review-
+        session hold, the session boundary) re-evaluates its gates,
+        spending approved grants or parking on a rejection or lapse. A
+        hold the driver owns is never the lane's to dispatch."""
         out = []
         for work in self.store.work_rows():
             if work["task_state"] != "bound":
                 continue
-            if work["state"] == "active" and \
+            hold = _run_flow.gate_hold(
+                self.store.queue_entry(work["work_key"]))
+            if hold is not None:
+                if hold[0] != "lane" or \
+                        work["state"] not in ("pending", "active") or \
+                        self._gate_waiting(work["work_key"]):
+                    continue
+            elif work["state"] == "active" and \
                     self.store.count_attempts(work["work_key"]) == 0:
                 pass                    # crashed pre-claim — safe to retry
             elif work["state"] == "active" and \
@@ -149,6 +193,56 @@ class ExecutionLane:
             out.append(work)
         return out
 
+    def _gate_waiting(self, work_key):
+        """Whether a gate request of ``work_key`` awaits a decision."""
+        return any(r["state"] == "awaiting"
+                   for r in self.store.live_gate_requests(work_key))
+
+    def _gate_hold(self, work, stages, workspace=None):
+        """Hold ``work`` before ``stages`` while a declared gate waits
+        (#100) and write the lane side of the outcome: ``held`` moves the
+        queue row to ``awaiting-gate`` (``gate:lane:<stage>``) and leaves
+        the work state alone; ``parked`` parks live work with the
+        enumerated gate reason. Returns :meth:`GateService.hold`'s
+        result (``clear`` when no gate is declared before ``stages``)."""
+        work_key = work["work_key"]
+        effective = self.configs.get(work["repo_id"])
+        declared = _config_flow.flow_of(effective).get("gates") or {} \
+            if effective is not None else {}
+        if not any(g.get("before") in stages for g in declared.values()):
+            return {"outcome": "clear", "applying": [], "waiting": []}
+        inputs = {}
+        if self.gate_inputs is not None:
+            try:
+                inputs = self.gate_inputs(work, tuple(stages),
+                                          workspace) or {}
+            except Exception:           # unknown facts: gates apply
+                inputs = {}
+        out = self.gates.hold(work_key, tuple(stages), **inputs)
+        if out["outcome"] == "held":
+            reason = _run_flow.gate_hold_reason("lane", out["stage"])
+            detail = ",".join(w["request_id"] for w in out["waiting"])
+            queued = self.store.queue_entry(work_key) or {}
+            if queued.get("state") != _run_flow.GATE_STATE or \
+                    queued.get("reason") != reason or \
+                    queued.get("detail") != detail:
+                self._mark_queued(work_key, _run_flow.GATE_STATE,
+                                  reason=reason, detail=detail)
+        elif out["outcome"] == "parked":
+            fresh = self.store.get_work(work_key)
+            if fresh is not None and \
+                    fresh["state"] in _run_flow.LIVE_STATES:
+                with self.store.transact() as tx:
+                    tx.set_work_state(work_key, "parked",
+                                      reason=out["reason"])
+                    tx.enqueue_work(work_key, tx.next_seq(),
+                                    state="parked", reason=out["reason"])
+                    tx.record_event("work_parked", work_key=work_key,
+                                    reason=out["reason"],
+                                    detail=f"gate before "
+                                           f"{','.join(stages)}")
+        return out
+
     def _mark_queued(self, work_key, state, reason=None, detail=None):
         with self.store.transact() as tx:
             tx.enqueue_work(work_key, tx.next_seq(), state=state,
@@ -169,13 +263,21 @@ class ExecutionLane:
         pass while eligible work remains the outcome is ``limited``
         (the leftover rows stay eligible, never consumed)."""
         report = {"dispatched": [], "queued": [], "blocked": [],
-                  "completed": [], "parked": [], "paused": []}
+                  "completed": [], "parked": [], "paused": [],
+                  "gated": []}
+        gated = set()       # held or parked by a gate in this pass
         while True:
-            eligible = self.eligible_work()
+            eligible = [w for w in self.eligible_work()
+                        if w["work_key"] not in gated]
             lane = self.store.lane(self.lane_id)
             occupied = lane["occupied_work"] if lane else None
             if occupied:
                 for work in eligible:
+                    if _run_flow.gate_hold(
+                            self.store.queue_entry(work["work_key"])):
+                        # A re-admitted gate hold keeps its row: the
+                        # review-session hold resumes from it (#100).
+                        continue
                     reason = f"lane-occupied:{occupied}"
                     self._mark_queued(work["work_key"], "queued",
                                       reason=reason)
@@ -192,12 +294,30 @@ class ExecutionLane:
                 report["outcome"] = "limited"
                 return report
             work = eligible[0]
+            if work["state"] == "pending" or \
+                    self.store.count_attempts(work["work_key"]) == 0:
+                # Gates before the lane's first stages hold the work
+                # before the lane is acquired: no attempt starts (#100).
+                gate = self._gate_hold(work, self.DISPATCH_GATE_STAGES)
+                if gate["outcome"] != "clear":
+                    gated.add(work["work_key"])
+                    bucket = "parked" if gate["outcome"] == "parked" \
+                        else "gated"
+                    report[bucket].append(
+                        {"work_key": work["work_key"],
+                         "outcome": gate["outcome"],
+                         "reason": gate.get("reason") or
+                         gate.get("stage"),
+                         "waiting": gate.get("waiting") or []})
+                    continue
             result = self._dispatch(work)
             report["dispatched"].append(work["work_key"])
-            report[result.get("final", "completed")].append(
-                {"work_key": work["work_key"],
-                 "outcome": result["outcome"],
-                 "reason": result.get("reason")})
+            entry = {"work_key": work["work_key"],
+                     "outcome": result["outcome"],
+                     "reason": result.get("reason")}
+            if result.get("final") == "gated":
+                entry["waiting"] = result.get("waiting") or []
+            report[result.get("final", "completed")].append(entry)
             # Sequential: the lane is free again (or the task
             # terminally blocked) → keep draining the queue.
 
@@ -258,6 +378,13 @@ class ExecutionLane:
             return {"outcome": "queued",
                     "reason": f"lane-occupied:{acq['occupied_by']}",
                     "final": "queued"}
+        # A review-session gate hold (#100) resumes at the review
+        # session: the implementation it held after already finished.
+        resume_stage = None
+        if _run_flow.gate_hold(self.store.queue_entry(work_key)) == \
+                ("lane", "review") and self.store.count_attempts(
+                    work_key, role="implementation") > 0:
+            resume_stage = "review"
         self._mark_queued(work_key, "dispatched")
 
         limits = _limits.LaneLimits.from_effective(effective)
@@ -299,7 +426,8 @@ class ExecutionLane:
                           "revision": applied_steer["revision"],
                           "remaining": budgets.get("remaining")}}
         try:
-            outcome = self._run_sessions(work, dispatch_base, limits)
+            outcome = self._run_sessions(work, dispatch_base, limits,
+                                         start_stage=resume_stage)
         except Exception as exc:
             # A failed/ambiguous durable write must raise (store
             # contract) — but the work is parked and the failure is
@@ -353,7 +481,7 @@ class ExecutionLane:
                                          "totals are a floor, not "
                                          "the whole spend")
 
-    def _run_sessions(self, work, base, limits):
+    def _run_sessions(self, work, base, limits, start_stage=None):
         """implementation → review, sequentially, with at most
         ``limits.implementation_attempts`` implementation attempts —
         the default 2 is *initial + one fix* (A2/A4). Every attempt is a
@@ -367,6 +495,8 @@ class ExecutionLane:
         pause = self.store.pause_info(work_key)
         stage = (pause["paused_stage"] or "implementation") \
             if pause["pause_state"] == "resumed" else "implementation"
+        if start_stage is not None:
+            stage = start_stage
         final = None
         fix_permitted = True
         while stage is not None:
@@ -448,6 +578,23 @@ class ExecutionLane:
                 return self._finish(work_key, "parked", reason,
                                     final="parked")
 
+            if stage == "review":
+                # The session boundary (#100): a declared gate before
+                # review holds the work before the review session starts.
+                # The work stays active and the lane is released; it is
+                # re-admitted at this stage once the gate is decided.
+                gate = self._gate_hold(work, ("review",),
+                                       workspace=base["workspace"])
+                if gate["outcome"] == "held":
+                    return {"outcome": "awaiting-gate",
+                            "reason": _run_flow.gate_hold_reason(
+                                "lane", gate["stage"]),
+                            "waiting": gate.get("waiting") or [],
+                            "final": "gated"}
+                if gate["outcome"] != "clear":
+                    return {"outcome": "parked",
+                            "reason": gate.get("reason"),
+                            "final": "parked"}
             result = self._run_attempt(work_key, base, stage, limits)
             if result["outcome"] == "blocked":
                 if str(result["reason"]).startswith("claim-work-") \

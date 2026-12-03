@@ -89,7 +89,8 @@ class DefaultFlowSequence(unittest.TestCase):
                          ("review", "publish", "verify", "preview",
                           "approve", "merge"))
         self.assertEqual(run_flow.post_lane_states(eff),
-                         ("reviewed", "awaiting-approval"))
+                         ("reviewed", "awaiting-approval",
+                          "awaiting-gate"))
         # A pre-v2 effective map (no flow key) derives the same.
         legacy = {k: v for k, v in eff.items() if k != "flow"}
         self.assertEqual(run_flow.driver_stages(legacy),
@@ -104,13 +105,43 @@ class DefaultFlowSequence(unittest.TestCase):
                           "approve", "merge"))
 
 
+class GateHoldReason(unittest.TestCase):
+    """#100 — the ``awaiting-gate`` queue reason names who holds the work
+    and before which stage."""
+
+    def test_round_trip(self):
+        for owner, stage in (("lane", "implement"), ("lane", "review"),
+                             ("driver", "merge")):
+            queue = {"state": run_flow.GATE_STATE,
+                     "reason": run_flow.gate_hold_reason(owner, stage)}
+            self.assertEqual(run_flow.gate_hold(queue), (owner, stage))
+
+    def test_only_the_gate_state_is_a_hold(self):
+        self.assertIsNone(run_flow.gate_hold(None))
+        self.assertIsNone(run_flow.gate_hold(
+            {"state": "reviewed", "reason": "gate:lane:implement"}))
+
+    def test_an_unreadable_reason_is_the_drivers(self):
+        for reason in (None, "", "gate", "gate:nobody:merge",
+                       "gate:lane:", "x:lane:merge"):
+            with self.subTest(reason=reason):
+                self.assertEqual(run_flow.gate_hold(
+                    {"state": run_flow.GATE_STATE, "reason": reason}),
+                    ("driver", None))
+
+    def test_unknown_owner_is_refused(self):
+        with self.assertRaises(ValueError):
+            run_flow.gate_hold_reason("operator", "merge")
+
+
 class DriverReadsTheFlow(DriverWorld):
 
     def test_driver_binds_the_effective_flow(self):
         self.assertEqual(self.driver._driver_stages,
                          run_flow.driver_stages(self.eff))
         self.assertEqual(self.driver._post_lane_states,
-                         ("reviewed", "awaiting-approval"))
+                         ("reviewed", "awaiting-approval",
+                          "awaiting-gate"))
 
     def test_stage_handlers_run_in_flow_order(self):
         work_key = self._accept(42)

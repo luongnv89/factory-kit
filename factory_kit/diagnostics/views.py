@@ -40,6 +40,7 @@ from datetime import datetime, timezone
 from factory_kit.config import flow as _flow
 from factory_kit.config import schema as _config_schema
 from factory_kit.diagnostics import report as _report
+from factory_kit.run import flow as _run_flow
 
 __all__ = [
     "HELD_BUCKETS",
@@ -149,7 +150,7 @@ DONE_BUCKETS = ("completed", "canceled")
 
 #: Every stuck rule, in the order an item lists them.
 STUCK_RULES = ("parked", "quarantined", "approval-expired",
-               "checks-overdue", "no-recent-event")
+               "gate-expired", "checks-overdue", "no-recent-event")
 
 #: The default check grace — ``Driver.check_grace_s`` defaults to it, and
 #: :func:`stage_view` uses it when the caller has no driver to ask.
@@ -164,8 +165,11 @@ _ROLE_STAGE = {role: stage for stage, role in _flow.STAGE_ROLES.items()}
 _DRIVER_STAGES = ("review", "publish", "verify", "preview", "approve",
                   "merge")
 
-#: Queue states at which the lane hands work to the driver.
-_POST_LANE_QUEUE = ("reviewed", "awaiting-approval")
+#: Queue states at which the lane hands work to the driver, and the
+#: state a declared gate holds work in (#100). Held work is placed by
+#: its hold (:func:`_gate_stage`), under the stage the gate is before.
+_POST_LANE_QUEUE = ("reviewed", "awaiting-approval",
+                    _run_flow.GATE_STATE)
 
 #: The pr-publish intent's operation name (the check-grace anchor).
 _PR_PUBLISH = "pr-publish"
@@ -276,6 +280,25 @@ def _post_lane_stage(store, effective, work, records, stages):
     return current, entered
 
 
+def _gate_stage(store, effective, work, queue, records, stages):
+    """``(stage, entered_epoch)`` for work a declared gate holds: the
+    stage the gate is before (from the queue reason), entered when its
+    earliest live request was issued. A hold whose stage cannot be read
+    is placed as the driver's other post-lane work is."""
+    owner, stage = _run_flow.gate_hold(queue)
+    rows = store.gate_request_rows(work["work_key"])
+    live = [r for r in rows if r["state"] in store.GATE_LIVE_STATES]
+    stamps = [_epoch(r.get("issued_at")) for r in (live or rows[-1:])]
+    stamps = [s for s in stamps if s is not None]
+    entered = min(stamps) if stamps else _epoch(queue.get("enqueued_at"))
+    if stage is None:
+        if owner == "driver":
+            return _post_lane_stage(store, effective, work, records,
+                                    stages)
+        stage = stages[0] if stages else None
+    return stage, entered
+
+
 def _locate(store, effective, work, queue, records, stages):
     """``(bucket, entered_epoch)`` — the stage (or held/done bucket)
     the work sits at and when it got there, from durable rows only."""
@@ -295,6 +318,8 @@ def _locate(store, effective, work, queue, records, stages):
         row = open_attempts[-1]
         return (_ROLE_STAGE.get(row["role"], first),
                 _epoch(row.get("started")))
+    if queue_state == _run_flow.GATE_STATE:
+        return _gate_stage(store, effective, work, queue, records, stages)
     if queue_state in _POST_LANE_QUEUE:
         return _post_lane_stage(store, effective, work, records, stages)
     ended = [r for r in records if r.get("ended")]
@@ -310,8 +335,25 @@ def _locate(store, effective, work, queue, records, stages):
     return first, _epoch(work.get("created_at"))
 
 
+def _gate_expired(store, work_key, now):
+    """Whether a gate holding the work has a request past its expiry:
+    the latest request of some gate expired, or is still live after
+    ``expires_epoch`` (before the sweep retires it)."""
+    latest = {}
+    for row in store.gate_request_rows(work_key):
+        latest[row["gate_id"]] = row
+    for row in latest.values():
+        if row["state"] == "expired":
+            return True
+        expires = row.get("expires_epoch")
+        if row["state"] in store.GATE_LIVE_STATES and \
+                expires is not None and now > float(expires):
+            return True
+    return False
+
+
 def _stuck(store, work, stage, last_event_age, *, now, check_grace_s,
-           freshness_s):
+           freshness_s, queue=None):
     """The stuck rules this work trips, in :data:`STUCK_RULES` order.
     A rule whose input was never measured does not fire — unknown is
     shown as unknown, never as stuck or as zero."""
@@ -330,6 +372,9 @@ def _stuck(store, work, stage, last_event_age, *, now, check_grace_s,
                     last.get("state") == "awaiting" and
                     expires is not None and now > float(expires)):
                 reasons.append("approval-expired")
+    if (queue or {}).get("state") == _run_flow.GATE_STATE and \
+            _gate_expired(store, work["work_key"], now):
+        reasons.append("gate-expired")
     if stage == "verify":
         since = _first_pr_publish(store, work["work_key"])
         if since is not None and now - since > check_grace_s:
@@ -356,6 +401,8 @@ def stage_view(store, effective, *, now,
     - ``parked`` / ``quarantined`` — the work state itself;
     - ``approval-expired`` — at the approve stage with its latest
       request expired, or awaiting past its expiry;
+    - ``gate-expired`` — held in ``awaiting-gate`` (#100) with a gate
+      request expired, or still live past its expiry;
     - ``checks-overdue`` — at the verify stage longer than
       ``check_grace_s`` since the pr-publish intent (the driver's
       grace clock);
@@ -406,7 +453,7 @@ def stage_view(store, effective, *, now,
             last_event = {"kind": last.get("kind"), "age_s": last_age}
         reasons = _stuck(store, work, stage, last_age, now=now,
                          check_grace_s=check_grace_s,
-                         freshness_s=freshness_s)
+                         freshness_s=freshness_s, queue=queue)
         item = {
             "issue": work.get("issue"),
             "work_key": work_key,
@@ -415,6 +462,11 @@ def stage_view(store, effective, *, now,
             "state_reason": redact(work.get("parked_reason") or
                                    (queue or {}).get("reason")),
             "queue_state": (queue or {}).get("state"),
+            "gate_requests": [
+                r["request_id"]
+                for r in store.live_gate_requests(work_key)]
+            if (queue or {}).get("state") == _run_flow.GATE_STATE
+            else [],
             "age_in_stage_s": _age(now, entered),
             "attempts": {
                 "implementation": {
@@ -535,6 +587,8 @@ def _fmt_item(item):
             f"{_fmt_age(item.get('age_in_stage_s'))}; attempts "
             f"{_fmt_attempts(item.get('attempts') or {})}; last event "
             f"{last_text}; reason {item.get('state_reason') or 'none'}")
+    if item.get("gate_requests"):
+        line += f"; gate requests {', '.join(item['gate_requests'])}"
     if item.get("stuck"):
         line += f"; STUCK: {', '.join(item['stuck'])}"
     return line + "."

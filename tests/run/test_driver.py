@@ -163,7 +163,7 @@ class DriverWorld(unittest.TestCase):
         self.repo.mkdir()
         self.clock = [time.time()]
         self.logs = []
-        self.eff = schema.load_manifest_file(MANIFEST)
+        self.eff = self._effective()
         self.eff["endpoint"]["merge"]["approval_channels"] = [
             "telegram", "operator-cli"]
         self.repo_id = self.eff["identity"]["repo_id"]
@@ -172,7 +172,7 @@ class DriverWorld(unittest.TestCase):
         self.registrations = registration.RegistrationStore(
             self.root / "registrations.json")
         self.registrations.register(self.eff, readiness=READY,
-                                    supported_versions=VERSIONS)
+                                    supported_versions=self.VERSIONS)
         self.store = durable.IntakeStore(self.root / "intake.db")
         self.remote = ScriptedRemote(self.repo_id, self.full_name)
         self.remote.actor_login = "luongnv89"
@@ -207,6 +207,11 @@ class DriverWorld(unittest.TestCase):
                              services=self.services,
                              worker=self.worker, remote=self.remote,
                              now=self._now, log=self.logs.append)
+
+    VERSIONS = VERSIONS
+
+    def _effective(self):
+        return schema.load_manifest_file(MANIFEST)
 
     def _now(self):
         return self.clock[0]
@@ -797,6 +802,297 @@ class TestSmokeAwareApproval(DriverWorld):
         self.assertEqual(len(self._smokes()), before)
         self.assertEqual(self.store.get_work(work_key)["state"],
                          "completed")
+
+
+# ---------------------------------------------------------------------------
+# Declared gates in the driver (#100, part 3 of #89)
+# ---------------------------------------------------------------------------
+
+def gated_manifest(gates_yaml):
+    """The reference manifest at schema 2 with ``gates_yaml`` under
+    ``flow.gates``."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    text = text.replace("factory_kit: 1", "factory_kit: 2", 1)
+    return text + "\nflow:\n  gates:\n" + gates_yaml
+
+
+#: Matches every opted-in issue (the intake label), before merge.
+MERGE_GATE = """\
+    release-review:
+      labels: [factory-kit]
+      before: merge
+      require: [luongnv89]
+"""
+
+#: A labels gate the opted-in issue does not carry.
+OTHER_LABEL_GATE = """\
+    design-needed:
+      labels: [needs-design]
+      before: merge
+      require: [luongnv89]
+"""
+
+#: A semantic-only gate: it applies unless a classifier says "no".
+WHEN_GATE = """\
+    billing:
+      when: "Does this change touch billing?"
+      before: merge
+      require: [luongnv89]
+"""
+
+
+class ScriptedAnswer:
+    """A classifier port that answers every question the same way, or
+    raises."""
+
+    ref = "scripted/1"
+
+    def __init__(self, answer):
+        self.answer = answer
+        self.calls = []
+
+    def classify(self, question, subject):
+        self.calls.append(question)
+        if isinstance(self.answer, BaseException):
+            raise self.answer
+        return self.answer
+
+
+class GatedDriverWorld(DriverWorld):
+    """The driver world over a schema-2 manifest declaring ``GATES``."""
+
+    GATES = MERGE_GATE
+    VERSIONS = VERSIONS + ["manifest/2"]
+
+    def _effective(self):
+        return schema.load_manifest(gated_manifest(self.GATES))
+
+    def _gate_rows(self, work_key):
+        return self.store.gate_request_rows(work_key)
+
+    def _gate_required(self, work_key):
+        return [e for e in self.store.event_rows("gate_required")
+                if e["work_key"] == work_key]
+
+    def _decide_gate(self, request_id, verdict="approve"):
+        return self.services.gates.decide_operator(
+            request_id=request_id, github_login="luongnv89",
+            verified_login="luongnv89", verdict=verdict, host="t")
+
+    def _through_preview(self, work_key):
+        """Lane + review + publish, then green checks: verify and
+        preview pass on the second pass."""
+        self.driver.tick()
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        self.driver.tick()
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "verified")
+        self.assertEqual(
+            self.services.preview.status(work_key)["status"], "verified")
+
+    def _assert_held_before_merge(self, work_key):
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:driver:merge")
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+        # No stage effect past the gate: no merge request, no merge.
+        self.assertEqual(self.store.approval_request_rows(work_key), [])
+        self.assertEqual(self.store.merge_intent_rows(work_key), [])
+        self.assertEqual(self.remote.mergers, {})
+        [row] = [r for r in self._gate_rows(work_key)
+                 if r["state"] == "awaiting"]
+        return row
+
+
+class TestMergeGate(GatedDriverWorld):
+    """Parent AC3 (driver side) and AC7."""
+
+    def test_gate_holds_before_merge_and_the_merge_approval_stays(self):
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        self.assertEqual(gate["gate_id"], "release-review")
+        self.assertEqual(gate["before_stage"], "merge")
+        self.assertEqual(gate["head_sha"], self._head(work_key))
+        self.assertTrue(any(gate["request_id"] in line
+                            for line in self.logs))
+
+        # Another pass reuses the live request: no second request, no
+        # second gate_required event.
+        self.driver.tick()
+        self._assert_held_before_merge(work_key)
+        self.assertEqual([r["request_id"] for r in
+                          self._gate_rows(work_key)],
+                         [gate["request_id"]])
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+
+        # The gate is approved and consumed: only now is the merge
+        # request minted, and the merge waits on its own approval.
+        self.assertEqual(self._decide_gate(gate["request_id"])["outcome"],
+                         "approved")
+        self.driver.tick()
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "consumed")
+        live = self.services.approval.status(work_key)["live_request"]
+        self.assertIsNotNone(live)
+        self.assertEqual(live["state"], "awaiting")
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-approval")
+        self.assertEqual(self.store.merge_intent_rows(work_key), [])
+
+        # A consumed gate grant is not merge authority: the merge does
+        # not run while the merge request awaits.
+        self.driver.tick()
+        self.assertEqual(self.store.merge_intent_rows(work_key), [])
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+
+        dec = self.services.approval.decide_operator(
+            request_id=live["request_id"], github_login="luongnv89",
+            verified_login="luongnv89", verdict="approve", host="t")
+        self.assertEqual(dec["outcome"], "approved")
+        self.driver.tick()
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "completed")
+        intent = self.store.merge_intent_for_request(live["request_id"])
+        self.assertEqual(intent["state"], "merged")
+        # The merge stage re-read the consumed grant: never re-prompted.
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+        self.assertEqual(len(self._gate_rows(work_key)), 1)
+
+    def test_rejected_gate_parks_with_its_reason(self):
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        self.assertEqual(
+            self._decide_gate(gate["request_id"], "reject")["outcome"],
+            "rejected")
+        self.driver.tick()
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "parked")
+        self.assertEqual(work["parked_reason"],
+                         "gate-rejected:release-review")
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "parked")
+        self.assertEqual(self.store.approval_request_rows(work_key), [])
+        self.assertEqual(self.store.merge_intent_rows(work_key), [])
+
+    def test_lapsed_gate_parks_with_its_reason(self):
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        self.clock[0] = gate["expires_epoch"] + 1
+        self.driver.tick()
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "expired")
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "parked")
+        self.assertEqual(work["parked_reason"],
+                         "gate-lapsed:release-review:expired")
+        self.assertEqual(self.store.approval_request_rows(work_key), [])
+
+
+class TestLaneGateThroughTheDriver(GatedDriverWorld):
+    """A gate before implement holds the dispatch in the composed
+    driver: no worker session starts, and the operator is shown the
+    request to decide."""
+
+    GATES = """\
+    design-needed:
+      labels: [factory-kit]
+      before: implement
+      require: [luongnv89]
+"""
+
+    def test_dispatch_is_held_and_the_request_presented(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [])
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(self.store.attempt_record_rows(work_key), [])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:implement")
+        [gate] = self._gate_rows(work_key)
+        self.assertTrue(any(f"--request {gate['request_id']}" in line
+                            for line in self.logs))
+        # A lane hold is the lane's: the driver never drives it.
+        self.assertEqual(self.driver._post_lane_rows(), [])
+
+        self._decide_gate(gate["request_id"])
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "consumed")
+
+
+class TestNonMatchingGate(GatedDriverWorld):
+    """A declared gate whose labels the issue lacks never holds."""
+
+    GATES = OTHER_LABEL_GATE
+
+    def test_gate_that_does_not_match_never_holds(self):
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        self.assertEqual(self._gate_rows(work_key), [])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-approval")
+        live = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(live["state"], "awaiting")
+
+
+class TestWhenGate(GatedDriverWorld):
+    """A ``when:`` gate fails closed without a classifier (the live CLI
+    composition builds the driver with none)."""
+
+    GATES = WHEN_GATE
+
+    def _driver_with(self, classifier):
+        self.driver = Driver(str(self.repo), store=self.store,
+                             registrations=self.registrations,
+                             effective=self.eff, services=self.services,
+                             worker=self.worker, remote=self.remote,
+                             now=self._now, log=self.logs.append,
+                             classifier=classifier)
+
+    def test_without_a_classifier_the_when_gate_applies(self):
+        self.assertIsNone(self.driver.classifier)
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        self.assertEqual(gate["gate_id"], "billing")
+
+    def test_a_classifier_error_applies_the_gate(self):
+        self._driver_with(ScriptedAnswer(TimeoutError("slow")))
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        self._assert_held_before_merge(work_key)
+
+    def test_a_later_no_never_lifts_an_undecided_request(self):
+        classifier = ScriptedAnswer("yes")
+        self._driver_with(classifier)
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        # Evaluation only adds gates: the live request stays required.
+        classifier.answer = "no"
+        self.driver.tick()
+        self.assertEqual(self._assert_held_before_merge(work_key)
+                         ["request_id"], gate["request_id"])
+
+    def test_an_explicit_no_lets_the_work_through(self):
+        classifier = ScriptedAnswer("No.")
+        self._driver_with(classifier)
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        self.assertEqual(self._gate_rows(work_key), [])
+        self.assertIn("Does this change touch billing?", classifier.calls)
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-approval")
 
 
 if __name__ == "__main__":
