@@ -45,6 +45,7 @@ __all__ = [
     "SUPPORTED_MERGE_METHODS",
     "APPROVAL_CHANNELS",
     "REQUIRED_ROLES",
+    "OPTIONAL_ROLES",
     "REQUIRED_DISABLED",
     "SECRET_REF_SCHEMES",
     "DEFAULT_LIMITS",
@@ -102,6 +103,11 @@ SUPPORTED_MERGE_METHODS = ("squash",)
 
 #: Roles that must each declare an available model (§6.3 Runtime and roles).
 REQUIRED_ROLES = ("implementation", "review")
+
+#: Roles a manifest may declare but need not (#102): ``triage`` is needed
+#: only when ``flow.stages.triage`` is enabled and binds it — the flow
+#: validation checks that binding. Each validates like a required role.
+OPTIONAL_ROLES = ("triage",)
 
 #: Capabilities permanently off for the MVP; the schema carries no key that
 #: can enable them, so worker input can never turn them on (A4).
@@ -399,12 +405,13 @@ def _v_runtime(problems, node):
              f"{', '.join(SUPPORTED_RUNTIMES)}")
     roles = _require_map(problems, node.get("roles"), "runtime.roles")
     if roles is not None:
-        for role in REQUIRED_ROLES:
+        for role in REQUIRED_ROLES + OPTIONAL_ROLES:
             spec = roles.get(role)
             if spec is None:
-                _err(problems, f"runtime.roles.{role}",
-                     "missing required role — declare an available model "
-                     "per implementation/review role")
+                if role in REQUIRED_ROLES:
+                    _err(problems, f"runtime.roles.{role}",
+                         "missing required role — declare an available "
+                         "model per implementation/review role")
                 continue
             spec = _require_map(problems, spec, f"runtime.roles.{role}")
             if spec is not None:
@@ -413,10 +420,10 @@ def _v_runtime(problems, node):
                 _require_str(problems, spec.get("model"),
                              f"runtime.roles.{role}.model")
         for role in roles:
-            if role not in REQUIRED_ROLES:
+            if role not in REQUIRED_ROLES + OPTIONAL_ROLES:
                 _err(problems, f"runtime.roles.{role}",
                      f"unknown role — supported roles: "
-                     f"{', '.join(REQUIRED_ROLES)}")
+                     f"{', '.join(REQUIRED_ROLES + OPTIONAL_ROLES)}")
     for group in ("tools", "capabilities"):
         policy = node.get(group)
         if policy is None:
@@ -960,10 +967,18 @@ def _digest_surface(effective):
     unchanged (the same digest-stability rule as
     ``merge.approval_channels``), while any declared change to the flow
     rekeys them like any other policy change.
+
+    Both sides are compared in :func:`flow.digest_form`, which leaves
+    out the triage stage's ``questions``/``labels``/``engine`` at their
+    defaults (#102): a manifest that declares none of them — and a
+    config stored before they existed — digests as before.
     """
-    if "flow" in effective and effective["flow"] == DEFAULT_FLOW:
+    if "flow" not in effective:
+        return effective
+    form = _flow.digest_form(effective["flow"])
+    if form == _flow.digest_form(DEFAULT_FLOW):
         return {k: v for k, v in effective.items() if k != "flow"}
-    return effective
+    return {**effective, "flow": form}
 
 
 def effective_digest(effective) -> str:

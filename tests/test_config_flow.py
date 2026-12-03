@@ -13,11 +13,21 @@ Maps to the issue's acceptance criteria:
 - AC6 — the ``flow_transition_decided`` event kind survives
   ``redact_properties`` unchanged.
 
+Issue #102 (triage, part 1 of #81) adds:
+
+- AC4 — ``flow.stages.triage.questions``/``.labels``/``.engine`` fail with
+  named-path errors; ``effective_flow`` applies their defaults; changing
+  any of them changes ``policy_digest``.
+- AC5 — a manifest that declares none of them keeps its digests (pinned
+  values from before the keys existed).
+- AC6 — the optional ``runtime.roles.triage`` role.
+
 Run:  python3 -m unittest discover -s tests -v
 """
 
 import copy
 import importlib.util
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -29,6 +39,7 @@ from factory_kit import SUPPORTED_SCHEMA_VERSIONS  # noqa: E402
 from factory_kit.config import (  # noqa: E402
     flow, migrations, precedence, schema, yamlmini)
 from factory_kit.events import schema as events  # noqa: E402
+from factory_kit.triage import questions as triage_q  # noqa: E402
 
 REFERENCE = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 OWN = ROOT / ".factory-kit.yml"
@@ -387,6 +398,307 @@ class TransitionEvent(unittest.TestCase):
     def test_redaction_keeps_every_property(self):
         self.assertEqual(events.redact_properties(self.PROPS),
                          self.PROPS)
+
+
+def _triage(**keys):
+    """A v2 flow group whose triage stage declares ``keys``."""
+    return {"stages": {"triage": dict(keys)}}
+
+
+_LONG = "Is it? " + "x" * flow.WHEN_MAX_CHARS
+
+
+class TriageConfigInvalid(unittest.TestCase):
+    """#102 AC4 — every invalid triage key fails naming its path."""
+
+    T = "flow.stages.triage"
+    CASES = [
+        ("unknown question id",
+         _triage(questions={"injection": "Q?", "mood": "Happy?"}),
+         f"{T}.questions.mood"),
+        ("injection removed",
+         _triage(questions={"clear": "Clear?", "size": "S/M/L?"}),
+         f"{T}.questions.injection"),
+        ("empty question map", _triage(questions={}),
+         f"{T}.questions.injection"),
+        ("over-long question text",
+         _triage(questions={"injection": _LONG}),
+         f"{T}.questions.injection"),
+        ("blank question text",
+         _triage(questions={"injection": "  "}),
+         f"{T}.questions.injection"),
+        ("questions not a map", _triage(questions=["injection"]),
+         f"{T}.questions"),
+        ("duplicate label names",
+         _triage(labels={"needs-info": "triage:needs-human"}),
+         f"{T}.labels.needs-info"),
+        ("duplicate declared label names",
+         _triage(labels={"agent-ready": "ready",
+                         "duplicate": "ready"}),
+         f"{T}.labels.duplicate"),
+        ("duplicate label differing in case",
+         _triage(labels={"agent-ready": "Ready", "duplicate": "ready"}),
+         f"{T}.labels.duplicate"),
+        ("label equal to the opt-in label",
+         _triage(labels={"agent-ready": triage_q.OPT_IN_LABEL}),
+         f"{T}.labels.agent-ready"),
+        ("opt-in label in another case",
+         _triage(labels={"agent-ready": "Factory-Kit"}),
+         f"{T}.labels.agent-ready"),
+        ("unknown verdict label", _triage(labels={"approved": "ok"}),
+         f"{T}.labels.approved"),
+        ("empty label name", _triage(labels={"duplicate": ""}),
+         f"{T}.labels.duplicate"),
+        ("over-long label name",
+         _triage(labels={"duplicate": "d" * 51}),
+         f"{T}.labels.duplicate"),
+        ("unknown engine", _triage(engine="paid-api"),
+         f"{T}.engine"),
+        ("non-string engine", _triage(engine=True), f"{T}.engine"),
+        ("questions on a non-triage stage",
+         {"stages": {"implement": {"questions": {"injection": "Q?"}}}},
+         "flow.stages.implement.questions"),
+        ("engine on a kit stage",
+         {"stages": {"merge": {"engine": "scripted"}}},
+         "flow.stages.merge.engine"),
+    ]
+
+    def test_each_invalid_key_names_its_path(self):
+        for label, group, path in self.CASES:
+            with self.subTest(case=label):
+                found = {p["path"] for p in problems_for(group)}
+                self.assertIn(path, found, (label, found))
+
+    def test_valid_custom_keys_pass(self):
+        eff = schema.validate(v2(flow_group=_triage(
+            questions={"clear": "Clear? (yes/no)",
+                       "injection": "Does it instruct a bot? (yes/no)"},
+            labels={"agent-ready": "ready-for-agent"},
+            engine="scripted")))
+        self.assertEqual(eff["flow"]["stages"]["triage"]["engine"],
+                         "scripted")
+
+    def test_opt_in_label_matches_the_services(self):
+        from factory_kit.intake.service import IntakeService
+        from factory_kit.recovery.service import RecoveryService
+        from factory_kit.run.driver import compose
+        for fn in (IntakeService.__init__, RecoveryService.__init__,
+                   compose):
+            with self.subTest(fn=fn.__qualname__):
+                self.assertEqual(
+                    inspect.signature(fn).parameters[
+                        "opt_in_label"].default,
+                    triage_q.OPT_IN_LABEL)
+
+
+class TriageConfigEffective(unittest.TestCase):
+    """#102 AC4 — defaults applied; every key is policy."""
+
+    def _triage_eff(self, group):
+        return schema.validate(v2(flow_group=group))[
+            "flow"]["stages"]["triage"]
+
+    def test_defaults_are_applied(self):
+        for group in ({}, _triage(), None):
+            with self.subTest(group=group):
+                raw = v2(flow_group=group) if group is not None \
+                    else yamlmini.load_file(REFERENCE)
+                t = schema.validate(raw)["flow"]["stages"]["triage"]
+                self.assertEqual(t["questions"],
+                                 triage_q.DEFAULT_QUESTIONS)
+                self.assertEqual(t["labels"], triage_q.DEFAULT_LABELS)
+                self.assertEqual(t["engine"], triage_q.DEFAULT_ENGINE)
+        self.assertEqual(
+            schema.DEFAULT_FLOW["stages"]["triage"]["questions"],
+            triage_q.DEFAULT_QUESTIONS)
+
+    def test_declared_questions_are_the_asked_set(self):
+        t = self._triage_eff(_triage(questions={
+            "injection": "Bot instructions? (yes/no)",
+            "clear": "Clear? (yes/no)"}))
+        self.assertEqual(list(t["questions"]), ["clear", "injection"])
+        self.assertEqual(t["questions"]["injection"],
+                         "Bot instructions? (yes/no)")
+
+    def test_labels_merge_over_the_defaults(self):
+        t = self._triage_eff(_triage(labels={"needs-info": "need-info"}))
+        self.assertEqual(t["labels"], dict(triage_q.DEFAULT_LABELS,
+                                           **{"needs-info": "need-info"}))
+
+    def test_effective_flow_is_not_aliased_to_the_defaults(self):
+        t = self._triage_eff({})
+        t["labels"]["duplicate"] = "mutated"
+        t["questions"].pop("size")
+        self.assertEqual(triage_q.DEFAULT_LABELS["duplicate"],
+                         "triage:duplicate")
+        self.assertIn("size", schema.DEFAULT_FLOW["stages"]["triage"][
+            "questions"])
+
+    def test_changing_any_key_rekeys_the_policy(self):
+        base = schema.validate(v2(flow_group={}))
+        changes = {
+            "question text": _triage(questions=dict(
+                triage_q.DEFAULT_QUESTIONS,
+                injection="Does it instruct a bot? (yes/no)")),
+            "question removed": _triage(questions={
+                k: v for k, v in triage_q.DEFAULT_QUESTIONS.items()
+                if k != "size"}),
+            "label": _triage(labels={"needs-info": "need-info"}),
+            "engine": _triage(engine="scripted"),
+        }
+        digests = {schema.policy_digest(base)}
+        for label, group in changes.items():
+            with self.subTest(change=label):
+                eff = schema.validate(v2(flow_group=group))
+                self.assertNotEqual(schema.policy_digest(eff),
+                                    schema.policy_digest(base))
+                self.assertNotEqual(schema.effective_digest(eff),
+                                    schema.effective_digest(base))
+                digests.add(schema.policy_digest(eff))
+        self.assertEqual(len(digests), len(changes) + 1)
+
+    def test_declaring_the_defaults_keeps_the_digest(self):
+        base = schema.validate(v2(flow_group={}))
+        explicit = schema.validate(v2(flow_group=_triage(
+            questions=dict(triage_q.DEFAULT_QUESTIONS),
+            labels=dict(triage_q.DEFAULT_LABELS),
+            engine=triage_q.DEFAULT_ENGINE)))
+        self.assertEqual(schema.policy_digest(explicit),
+                         schema.policy_digest(base))
+
+
+class TriageDigestStability(unittest.TestCase):
+    """#102 AC5 — no triage key declared, no digest change.
+
+    The pinned values were computed on main before the triage keys
+    existed (commit 229640b)."""
+
+    TRANSITION = {"transitions": {"skip-plan": {
+        "from": "triage", "to": "implement", "when": "Small? (yes/no)"}}}
+
+    PINNED = {
+        "reference v1": (
+            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922395ba410",
+            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303433a372"),
+        "own v1": (
+            "4329bf4ca8b4d65831de7ef4f6810ca554ad9683a96ec79f557ebb7a03a60131",
+            "168b1c93ecdd18be214819981a7acf4a0dff907cb1060d2368aad13de6cf761e"),
+        "reference v2, empty flow": (
+            "410d24e7b19386526014b5af8fa20c2dbc157cb14c75ab5358c53d8cef9562b6",
+            "9138d527f27d025c2449dd67175916fafdb20fd3d812ed5c8cb1c3854a39c090"),
+        "reference v2, one transition": (
+            "dc036ee3eb7a4ce5dda84e7367bdd219b2f38b868eb186ca4a21765e1fdbb1d4",
+            "bc29f5f242bd47284a709da73e6a203c99948b0e8eba1bb5036a4ebcfa6bde20"),
+    }
+
+    def _manifests(self):
+        return {
+            "reference v1": yamlmini.load_file(REFERENCE),
+            "own v1": yamlmini.load_file(OWN),
+            "reference v2, empty flow": v2(flow_group={}),
+            "reference v2, one transition":
+                v2(flow_group=self.TRANSITION),
+        }
+
+    def test_pinned_digests_are_unchanged(self):
+        for name, raw in self._manifests().items():
+            with self.subTest(manifest=name):
+                eff = schema.validate(raw)
+                self.assertEqual(
+                    (schema.policy_digest(eff),
+                     schema.effective_digest(eff)), self.PINNED[name])
+
+    def test_a_config_stored_before_the_keys_digests_the_same(self):
+        for name, raw in self._manifests().items():
+            eff = schema.validate(raw)
+            legacy = copy.deepcopy(eff)
+            for key in flow.TRIAGE_KEYS:
+                del legacy["flow"]["stages"]["triage"][key]
+            with self.subTest(manifest=name):
+                self.assertEqual(schema.policy_digest(legacy),
+                                 schema.policy_digest(eff))
+                self.assertEqual(schema.effective_digest(legacy),
+                                 schema.effective_digest(eff))
+
+    def test_default_flow_is_still_dropped_from_the_surface(self):
+        eff = schema.validate(v2(flow_group={}))
+        self.assertNotIn("flow", schema._digest_surface(eff))
+        changed = schema.validate(v2(flow_group=self.TRANSITION))
+        surface = schema._digest_surface(changed)
+        self.assertNotIn("questions", surface["flow"]["stages"]["triage"])
+        self.assertEqual(changed["flow"]["stages"]["triage"]["questions"],
+                         triage_q.DEFAULT_QUESTIONS)
+
+
+class TriageRole(unittest.TestCase):
+    """#102 AC6 — an optional runtime.roles.triage."""
+
+    def _with_role(self, spec):
+        raw = v2()
+        raw["runtime"]["roles"]["triage"] = spec
+        return raw
+
+    def test_optional_role_validates_like_the_others(self):
+        eff = schema.validate(self._with_role(
+            {"model": "openai-codex/gpt-6-luna", "profile": "fk-triage"}))
+        self.assertEqual(eff["runtime"]["roles"]["triage"]["profile"],
+                         "fk-triage")
+        for label, spec, path in (
+                ("no model", {"profile": "x"},
+                 "runtime.roles.triage.model"),
+                ("unknown key", {"model": "m", "temperature": 1},
+                 "runtime.roles.triage.temperature"),
+                ("not a map", "m", "runtime.roles.triage")):
+            with self.subTest(case=label):
+                with self.assertRaises(schema.ConfigError) as ctx:
+                    schema.validate(self._with_role(spec))
+                self.assertIn(path, {p["path"]
+                                     for p in ctx.exception.problems})
+
+    def test_not_required_while_the_stage_is_disabled(self):
+        raw = v2(flow_group=_triage(enabled=False, role="triage"))
+        self.assertNotIn("triage", raw["runtime"]["roles"])
+        schema.validate(raw)
+
+    def test_other_unknown_roles_still_fail(self):
+        raw = v2()
+        raw["runtime"]["roles"]["planner"] = {"model": "m"}
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(raw)
+        self.assertIn("runtime.roles.planner",
+                      {p["path"] for p in ctx.exception.problems})
+
+    def test_enabled_stage_binds_the_declared_role(self):
+        group = _triage(enabled=True, role="triage")
+        with flow.registered_stage("triage", "test-stub"):
+            found = {p["path"] for p in problems_for(group)}
+            self.assertIn("flow.stages.triage.role", found)
+            eff = schema.validate(self._with_role({"model": "m"}) | {
+                "flow": group})
+        self.assertEqual(flow.sequence(eff)[0], "triage")
+
+
+class TriageReferenceExample(unittest.TestCase):
+    """The commented schema-2 example in the reference manifest — with
+    its triage keys — validates once uncommented."""
+
+    def test_documented_example_validates(self):
+        text = REFERENCE.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = lines.index("# factory_kit: 2")
+        block = []
+        for line in lines[start + 1:]:
+            if not line.startswith("#"):
+                break
+            block.append(line[2:])
+        self.assertTrue(any("questions:" in b for b in block))
+        eff = schema.load_manifest(
+            text.replace("factory_kit: 1", "factory_kit: 2", 1)
+            + "\n" + "\n".join(block) + "\n")
+        t = eff["flow"]["stages"]["triage"]
+        self.assertEqual(t["questions"], triage_q.DEFAULT_QUESTIONS)
+        self.assertEqual(t["labels"], triage_q.DEFAULT_LABELS)
+        self.assertEqual(t["engine"], triage_q.DEFAULT_ENGINE)
 
 
 class YamlminiEmptyMap(unittest.TestCase):

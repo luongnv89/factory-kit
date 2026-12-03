@@ -30,6 +30,14 @@ stage still checks its own deterministic preconditions
 (:mod:`factory_kit.run.flow`). The question text is configuration, never
 instructions.
 
+The triage stage takes three more keys (#102): ``questions`` (closed
+question id → question text; ``injection`` cannot be removed),
+``labels`` (verdict → label name, never the opt-in label) and
+``engine`` (a name from a closed set). Their defaults come from
+:mod:`factory_kit.triage.questions` and are part of
+:data:`DEFAULT_FLOW`; :func:`digest_form` drops default values from the
+digest surface so declaring none of them never rekeys a manifest.
+
 The shape is named maps plus an ``order`` list because
 :mod:`factory_kit.config.yamlmini` forbids lists of mappings; the one
 yamlmini extension this group needed is the empty inline map ``{}``
@@ -43,6 +51,8 @@ import copy
 import itertools
 import re
 
+from factory_kit.triage import questions as _tq
+
 __all__ = [
     "AGENT_STAGES",
     "KIT_STAGES",
@@ -53,6 +63,8 @@ __all__ = [
     "STAGE_ROLES",
     "DEFAULT_FLOW",
     "WHEN_MAX_CHARS",
+    "TRIAGE_KEYS",
+    "digest_form",
     "effective_flow",
     "flow_of",
     "registered_stage",
@@ -100,16 +112,28 @@ _RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]*$")
 
 _FLOW_KEYS = {"order", "stages", "transitions", "gates"}
 _AGENT_STAGE_KEYS = {"enabled", "role", "skill"}
+
+#: The keys only the triage stage takes, on top of the agent-stage keys.
+TRIAGE_KEYS = ("questions", "labels", "engine")
 _KIT_STAGE_KEYS = {"enabled"}
 _TRANSITION_KEYS = {"from", "to", "when"}
 
 
+def _triage_defaults():
+    return {"questions": dict(_tq.DEFAULT_QUESTIONS),
+            "labels": dict(_tq.DEFAULT_LABELS),
+            "engine": _tq.DEFAULT_ENGINE}
+
+
 def _stage_default(name):
     if name in AGENT_STAGES:
-        return {"kind": "agent",
+        spec = {"kind": "agent",
                 "enabled": name not in OPTIONAL_STAGES,
                 "role": STAGE_ROLES.get(name),
                 "skill": None}
+        if name == "triage":
+            spec.update(_triage_defaults())
+        return spec
     return {"kind": "kit", "enabled": True}
 
 
@@ -228,6 +252,8 @@ def _v_stages(problems, node, *, roles, skills):
 def _v_stage(problems, name, spec, path, *, roles, skills):
     kit = name in KIT_STAGES
     known = _KIT_STAGE_KEYS if kit else _AGENT_STAGE_KEYS
+    if name == "triage":
+        known = known | set(TRIAGE_KEYS)
     for key in spec:
         if key in known:
             continue
@@ -257,6 +283,8 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
              f"({_OPTIONAL_OWNERS[name]}) — leave it disabled")
     if kit:
         return {"enabled": enabled}
+    if name == "triage":
+        _v_triage(problems, spec, path)
     role = spec.get("role", default["role"])
     skill = spec.get("skill")
     if role is not None and (not isinstance(role, str) or not role):
@@ -283,6 +311,85 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
                  f"skill {skill!r} is not in skills.approved "
                  f"({', '.join(sorted(skills)) or 'none'})")
     return {"enabled": enabled, "role": role, "skill": skill}
+
+
+def _v_triage(problems, spec, path):
+    """The triage-only keys: questions, labels and engine (#102)."""
+    if "questions" in spec:
+        _v_questions(problems, spec["questions"], f"{path}.questions")
+    if "labels" in spec:
+        _v_labels(problems, spec["labels"], f"{path}.labels")
+    if "engine" in spec:
+        engine = spec["engine"]
+        if not isinstance(engine, str) or engine not in _tq.ENGINES:
+            _err(problems, f"{path}.engine",
+                 f"unknown engine {engine!r} — engines are: "
+                 f"{', '.join(_tq.ENGINES)}")
+
+
+def _v_questions(problems, node, path):
+    if not isinstance(node, dict):
+        _err(problems, path,
+             "must be a mapping of question id to question text")
+        return
+    for qid, text in node.items():
+        if qid not in _tq.QUESTION_IDS:
+            _err(problems, f"{path}.{qid}",
+                 f"unknown question id — questions are: "
+                 f"{', '.join(_tq.QUESTION_IDS)}")
+            continue
+        if not isinstance(text, str) or not text.strip():
+            _err(problems, f"{path}.{qid}",
+                 "must be a non-empty closed question")
+        elif len(text) > WHEN_MAX_CHARS:
+            _err(problems, f"{path}.{qid}",
+                 f"must be at most {WHEN_MAX_CHARS} characters — a "
+                 "closed question, not a prompt")
+    for qid in _tq.REQUIRED_QUESTIONS:
+        if qid not in node:
+            _err(problems, f"{path}.{qid}",
+                 f"the {qid!r} question cannot be removed — it is the "
+                 "main prompt-injection defence; reword it instead")
+
+
+def _v_labels(problems, node, path):
+    if not isinstance(node, dict):
+        _err(problems, path, "must be a mapping of verdict to label name")
+        return
+    declared = {}
+    for verdict, label in node.items():
+        if verdict not in _tq.VERDICTS:
+            _err(problems, f"{path}.{verdict}",
+                 f"unknown verdict — verdicts are: "
+                 f"{', '.join(_tq.VERDICTS)}")
+        elif not isinstance(label, str) or not label.strip():
+            _err(problems, f"{path}.{verdict}",
+                 "must be a non-empty label name")
+        elif len(label) > _tq.LABEL_MAX_CHARS:
+            _err(problems, f"{path}.{verdict}",
+                 f"must be at most {_tq.LABEL_MAX_CHARS} characters "
+                 "(GitHub's label limit)")
+        else:
+            declared[verdict] = label
+    merged = {**_tq.DEFAULT_LABELS, **declared}
+    seen = {}
+    for verdict in _tq.VERDICTS:
+        key = merged[verdict].strip().casefold()
+        if key == _tq.OPT_IN_LABEL.casefold():
+            _err(problems, f"{path}.{verdict}",
+                 f"must not be the opt-in label {_tq.OPT_IN_LABEL!r} — "
+                 "triage only recommends; opting in stays a human "
+                 "decision")
+            continue
+        if key in seen:
+            first = seen[key]
+            at = verdict if verdict in declared else first
+            other = first if at == verdict else verdict
+            _err(problems, f"{path}.{at}",
+                 f"label {merged[verdict]!r} is already used by "
+                 f"{other!r} — each verdict needs its own label")
+            continue
+        seen[key] = verdict
 
 
 def _v_order(problems, node):
@@ -414,6 +521,15 @@ def effective_flow(node):
         if spec["kind"] == "agent":
             spec["role"] = given.get("role", spec["role"])
             spec["skill"] = given.get("skill", spec["skill"])
+        if name == "triage":
+            if given.get("questions") is not None:
+                # The declared map is the asked set: an omitted id is a
+                # removed question (validation keeps injection).
+                spec["questions"] = {
+                    q: given["questions"][q] for q in _tq.QUESTION_IDS
+                    if q in given["questions"]}
+            spec["labels"].update(given.get("labels") or {})
+            spec["engine"] = given.get("engine", spec["engine"])
         stages[name] = spec
     return {
         "order": list(node.get("order") or DEFAULT_ORDER),
@@ -425,6 +541,23 @@ def effective_flow(node):
         },
         "gates": {},
     }
+
+
+def digest_form(flow):
+    """The form of an effective ``flow`` the config digests cover.
+
+    The triage keys (#102) at their default values are left out, so a
+    flow that declares none of them digests exactly as it did before
+    they existed — whether it was built with the defaults applied or
+    stored before they existed. Any declared change to them stays
+    inside the digest. Never mutates ``flow``."""
+    out = copy.deepcopy(flow)
+    triage = (out.get("stages") or {}).get("triage")
+    if isinstance(triage, dict):
+        for key, value in _triage_defaults().items():
+            if key in triage and triage[key] == value:
+                del triage[key]
+    return out
 
 
 def flow_of(effective):
