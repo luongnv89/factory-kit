@@ -38,6 +38,10 @@ event — reason code + identities + config digest, never bodies):
 10. Otherwise ``accepted``: work row + delivery + ``work_accepted``
     event + reserved Hermes task association, committed together.
 
+Between steps 5 and 6, an authenticated delivery for existing work whose
+issue content no longer matches its live plan's binding invalidates that
+plan (``plan_invalidated``, ``issue-edited``), whatever steps 6-8 decide.
+
 Task association is a two-phase durable primitive (A5): ``reserve``
 mints the deterministic ``task_id`` inside the accept transaction; the
 ``publish`` leg (the real ``kanban create`` adapter lands with the
@@ -226,6 +230,12 @@ class IntakeService:
             work_key = work_key_for(authority, env["issue"], generation)
             existing = tx.get_work(work_key)
 
+            # -- plan binding: any authenticated observation of edited
+            # content retires the live plan, even when this delivery is
+            # then revoked or denied below (#106).
+            if existing is not None:
+                self._invalidate_stale_plan(tx, env, work_key)
+
             # -- revocation: evaluated against the *current* state -------
             # A closed issue revokes unconditionally; otherwise the opt-in
             # label's presence *now* decides — a reordered unlabeled/
@@ -292,7 +302,6 @@ class IntakeService:
         it — webhook/polling/restart all agree on the one row (A2)."""
         work_key = work["work_key"]
         channel = env["channel"]
-        self._invalidate_stale_plan(tx, env, work_key)
         if env["action"] in EDIT_ACTIONS:
             if work["state"] == "pending":
                 if env["context_fingerprint"] != \
@@ -333,9 +342,11 @@ class IntakeService:
     def _invalidate_stale_plan(self, tx, env, work_key):
         """Retire the work's live plan when this observation's issue
         content no longer matches the content the plan was bound to
-        (``issue-edited``). A revision bump alone — the kit's own
-        comment — or a kit label leaves the binding, and the plan,
-        unchanged."""
+        (``issue-edited``). Runs once per authenticated delivery for
+        existing work, before the revocation and policy denies, so a
+        denied edit still retires the plan. A revision bump alone — the
+        kit's own comment — or a kit label leaves the binding, and the
+        plan, unchanged."""
         live = tx.live_plan(work_key)
         if live is None or \
                 live["binding_fingerprint"] == self.plan_binding(env):

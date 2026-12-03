@@ -586,6 +586,44 @@ class TestPlanInvalidation(IntakeFixture):
         self.service.deliver(event("dlv-p-again"))
         self._assert_still_recorded(work_key)
 
+    def test_unauthorized_actor_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-unauth", action="edited", sender="someone-else",
+            body=BODY_WITH_AC + "- [ ] A3. sneaked in\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "unauthorized-actor")
+        self._assert_invalidated(work_key, "dlv-p-unauth")
+
+    def test_permission_prose_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-prose", action="edited", body=BODY_PROSE,
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "permission-prose")
+        self._assert_invalidated(work_key, "dlv-p-prose")
+
+    def test_acceptance_criteria_removal_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-noac", action="edited", body=BODY_NO_AC,
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "missing-acceptance-criteria")
+        self._assert_invalidated(work_key, "dlv-p-noac")
+
+    def test_invalid_signature_edit_keeps_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-forged", action="edited", secret="wrong",
+            body=BODY_WITH_AC + "forged\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "invalid-signature")
+        self._assert_still_recorded(work_key)
+
 
 # ---------------------------------------------------------------------------
 # A5 — crash injection around durable acceptance + association
