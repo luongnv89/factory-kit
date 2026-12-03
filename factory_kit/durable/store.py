@@ -131,10 +131,14 @@ Tables:
   digest (``issue_digest``, :func:`factory_kit.triage.routing.content_digest`),
   never to ``context_fingerprint`` — the kit's own triage label or comment
   must not make its verdict stale. It holds only closed values: the
-  answers as JSON, the verdict, the engine name, the triage comment id
+  answers as JSON, the verdict, the engine name, the triage comment id,
+  the digest that comment was last written for (``comment_digest``,
+  #103 — the pass skips an issue only when both digests are current)
   and timestamps. Verdicts exist before opt-in, so they have no
   ``work_key``; history export and delete scope them by
-  ``authority_key``.
+  ``authority_key``, and their events (``triage_verdict_recorded``,
+  ``triage_comment_upserted``) by the ``triage:<authority_key>#<issue>``
+  delivery id they are recorded under.
 - ``gate_requests`` / ``gate_decisions`` — declared flow gate approvals
   (#99, part 2 of #89), a track separate from ``approval_requests``: a
   request binds work key, generation, gate id and ``policy_digest``
@@ -829,6 +833,7 @@ CREATE TABLE IF NOT EXISTS triage_verdicts(
     verdict TEXT NOT NULL,
     engine_ref TEXT NOT NULL,
     comment_id TEXT,
+    comment_digest TEXT,
     seq INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -991,6 +996,11 @@ class IntakeStore:
             self.db.execute(
                 "ALTER TABLE participant_agreements"
                 " ADD COLUMN revoked_at TEXT")
+        cols = {r[1] for r in
+                self.db.execute("PRAGMA table_info(triage_verdicts)")}
+        if "comment_digest" not in cols:
+            self.db.execute(
+                "ALTER TABLE triage_verdicts ADD COLUMN comment_digest TEXT")
 
     def close(self):
         db = getattr(self, "db", None)
@@ -4039,22 +4049,51 @@ class IntakeStore:
                  now, now))
         return self.triage_verdict(repo_id, issue)
 
-    def set_triage_comment(self, repo_id, issue, comment_id):
-        """Bind the triage comment's id to an existing verdict row.
-        Returns whether a row was updated."""
+    def set_triage_comment(self, repo_id, issue, comment_id, *,
+                           comment_digest=None):
+        """Bind the triage comment's id to an existing verdict row, and
+        — once the comment and label were written for a digest — that
+        ``comment_digest`` (#103). Returns whether a row was updated."""
         if comment_id is None or type(comment_id) not in (int, str) or \
                 str(comment_id) == "":
             raise IntakeStoreError("triage comment_id must be an id")
+        if comment_digest is not None and (
+                not isinstance(comment_digest, str) or
+                len(comment_digest) != 64 or
+                any(c not in "0123456789abcdef" for c in comment_digest)):
+            raise IntakeStoreError("triage comment_digest must be a "
+                                   "sha256 content digest")
         with self.transact() as tx:
             cur = tx._q(
-                "UPDATE triage_verdicts SET comment_id=?, updated_at=?"
-                " WHERE repo_id=? AND issue=?",
-                (str(comment_id), _utcnow(), repo_id, int(issue)))
+                "UPDATE triage_verdicts SET comment_id=?,"
+                " comment_digest=COALESCE(?, comment_digest),"
+                " updated_at=? WHERE repo_id=? AND issue=?",
+                (str(comment_id), comment_digest, _utcnow(), repo_id,
+                 int(issue)))
             return cur.rowcount == 1
 
     _TRIAGE_COLS = ("repo_id", "issue", "authority_key", "issue_digest",
                     "answers", "verdict", "engine_ref", "comment_id",
-                    "seq", "created_at", "updated_at")
+                    "comment_digest", "seq", "created_at", "updated_at")
+
+    #: Event kinds recorded per triaged issue, under the
+    #: :meth:`triage_delivery_id` delivery id (#103).
+    TRIAGE_EVENT_KINDS = ("triage_verdict_recorded",
+                          "triage_comment_upserted")
+
+    @staticmethod
+    def triage_delivery_id(authority_key, issue):
+        """The delivery id a triage event is recorded under — triage runs
+        before any work row exists, so this is what scopes its events to
+        one repo identity for history export and delete."""
+        return f"triage:{authority_key}#{int(issue)}"
+
+    def _triage_events(self, authority_key):
+        prefix = f"triage:{authority_key}#"
+        return [r for r in self._rows("events")
+                if r.get("kind") in self.TRIAGE_EVENT_KINDS
+                and str(r.get("delivery_id") or "").startswith(prefix)
+                and str(r.get("delivery_id"))[len(prefix):].isdigit()]
 
     @classmethod
     def _triage_row(cls, row):
@@ -4236,6 +4275,9 @@ class IntakeStore:
             r for r in self._rows("events")
             if r.get("work_key") in work_keys
             or r.get("delivery_id") in delivery_ids]
+        seen = {r["seq"] for r in tables["events"]}
+        tables["events"] += [r for r in self._triage_events(authority_key)
+                             if r["seq"] not in seen]
         tables["triage_verdicts"] = [
             r for r in self._rows("triage_verdicts")
             if r.get("authority_key") == authority_key]
@@ -4309,4 +4351,14 @@ class IntakeStore:
                     f"DELETE FROM {table} WHERE authority_key=?",
                     (authority_key,))
                 counts[table] = counts.get(table, 0) + cur.rowcount
+            # Triage events precede any work row: scoped by their own
+            # per-repo delivery id (#103).
+            triage_seqs = sorted(r["seq"] for r in
+                                 self._triage_events(authority_key))
+            if triage_seqs:
+                smarks = ",".join("?" for _ in triage_seqs)
+                cur = self._q(
+                    f"DELETE FROM events WHERE seq IN ({smarks})",
+                    triage_seqs)
+                counts["events"] = counts.get("events", 0) + cur.rowcount
         return {"authority_key": authority_key, "deleted": counts}

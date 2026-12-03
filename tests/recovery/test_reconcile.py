@@ -606,5 +606,124 @@ class TestA7Stale(ReconcileFixture):
         self.assertGreaterEqual(self.recovery._notify_failures, 1)
 
 
+# ---------------------------------------------------------------------------
+# #103 — the advisory triage pass rides the open-issue poll (step a)
+# ---------------------------------------------------------------------------
+
+def _triage_effective():
+    """The reference manifest at schema 2 with the triage stage enabled
+    as a repo would: a triage role, ``issue-triage`` approved, the
+    scripted engine. Enabling needs a registered implementation (#104
+    registers the real one)."""
+    from factory_kit.config import flow, yamlmini
+    raw = yamlmini.load_file(MANIFEST)
+    raw["factory_kit"] = 2
+    raw["runtime"]["roles"]["triage"] = {"model": "openai-codex/gpt-6-luna"}
+    raw["skills"]["approved"]["issue-triage"] = "0.19.0"
+    raw["flow"] = {"stages": {"triage": {
+        "enabled": True, "role": "triage", "skill": "issue-triage",
+        "engine": "scripted"}}}
+    with flow.registered_stage("triage", "test-stub"):
+        return schema.validate(raw)
+
+
+TRIAGE_ANSWERS = {"in_scope": "yes", "clear": "yes",
+                  "acceptance_criteria": "yes", "duplicate": "no",
+                  "size": "S", "injection": "no"}
+
+
+class TestTriageOnPoll(ReconcileFixture):
+    """AC5 and the step-a hook: disabled is today's read-only pass;
+    enabled triages the polled issues without touching the observation,
+    backoff or stale-remote bookkeeping."""
+
+    def _triage(self):
+        from factory_kit.triage.engine import ScriptedEngine
+        from factory_kit.triage.service import TriageService
+        self.engine = ScriptedEngine(TRIAGE_ANSWERS)
+        return TriageService(self.store, self.registrations,
+                             {self.repo_id: self.eff}, remote=self.remote,
+                             engine=self.engine)
+
+    def _enable(self):
+        from factory_kit.config import flow
+        self.eff = _triage_effective()
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration-triage.json")
+        with flow.registered_stage("triage", "test-stub"):
+            self.registrations.register(self.eff, readiness=READY,
+                                        supported_versions=VERSIONS)
+        self._build()
+        self.recovery.triage = self._triage()
+
+    def _remote_writes(self):
+        return [c for c in self.remote.calls
+                if c["op"] in ("comment-create", "comment-edit",
+                               "label-write", "comment-list")]
+
+    def test_disabled_pass_makes_no_engine_call_and_no_remote_write(self):
+        self.recovery.triage = self._triage()
+        self.issue_rows[42] = issue(42)
+        self.issue_rows[43] = issue(43, labels=())
+        report = self.recovery.reconcile_once()
+        self.assertEqual(self.engine.calls, [])
+        self.assertEqual(self._remote_writes(), [])
+        self.assertNotIn("triage", report)
+        self.assertEqual(len(report["accepted"]), 1)
+        self.assertEqual(self.store.triage_verdict_rows(), [])
+
+    def test_enabled_pass_triages_polled_issues_once(self):
+        self._enable()
+        self.issue_rows[43] = issue(43, labels=())
+        report = self.recovery.reconcile_once()
+        self.assertEqual(report["triage"]["triaged"],
+                         [{"issue": 43, "verdict": "agent-ready",
+                           "comment": "created"}])
+        self.assertEqual(len(self.remote.issue_comments[43]), 1)
+        self.assertEqual(self.remote.issue_labels[43],
+                         ["triage:agent-ready"])
+        # Triage recommends only: an issue that is not opted in gets no
+        # work row.
+        self.assertEqual(self.store.work_rows(), [])
+        # The next pass over the unchanged issue posts nothing.
+        self.issue_rows[43]["labels"] = [{"name": "triage:agent-ready"}]
+        self.clock[0] += NOMINAL_INTERVAL_S
+        before = len(self.remote.calls)
+        report = self.recovery.reconcile_once()
+        self.assertEqual(report["triage"]["unchanged"], 1)
+        self.assertEqual(self.remote.calls[before:], [])
+        self.assertEqual(self.engine.calls, [43])
+
+    def test_triage_write_failure_keeps_the_pass_observed(self):
+        self._enable()
+        self.faults["comment-list"] = "raise"
+        self.issue_rows[43] = issue(43, labels=())
+        report = self.recovery.reconcile_once()
+        self.assertTrue(report["observed"])
+        self.assertEqual(report["triage"]["errors"],
+                         [{"issue": 43, "error": "RemoteError"}])
+        self.assertEqual(self.store.reconcile_watermark()["remote_state"],
+                         "fresh")
+        self.assertNotIn("backoff_s", report)
+
+    def test_triage_crash_is_reported_not_unobserved(self):
+        class Broken:
+            def run_pass(self, repo_id, issues):
+                raise RuntimeError("boom")
+        self._build(triage=Broken())
+        self.issue_rows[43] = issue(43, labels=())
+        report = self.recovery.reconcile_once()
+        self.assertTrue(report["observed"])
+        self.assertIn({"stage": "triage", "error": "RuntimeError"},
+                      report["errors"])
+
+    def test_failed_poll_skips_triage(self):
+        self._enable()
+        self.faults["poll"] = "down"
+        report = self.recovery.reconcile_once()
+        self.assertNotIn("triage", report)
+        self.assertEqual(self.engine.calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()

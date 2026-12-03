@@ -27,6 +27,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   disabled, makes no model call and writes nothing to GitHub yet. Declaring
   none of the new keys keeps every manifest's digests. Adds the
   `triage_verdict_recorded` event kind.
+- Triage pass (#103, part 2 of #81): with `flow.stages.triage` enabled, the
+  reconcile poll of open issues asks the engine `flow.stages.triage.engine`
+  selects (`hermes-issue-triage`, a one-shot Hermes session in a scratch
+  workspace under the triage role, or `scripted`), stores the verdict, and
+  keeps one triage comment per issue edited in place, plus the verdict's
+  configured label. The comment holds only question ids, configured
+  question text, closed options, numbers and the verdict. An engine error,
+  timeout or unparseable reply answers `unknown` and routes to
+  `needs-human`. An unchanged title and body asks nothing and writes
+  nothing. `RemotePort` gains `upsert_issue_comment` and
+  `write_triage_labels`, which refuses the opt-in label. Adds the
+  `triage_comment_upserted` event kind and a `cause` on
+  `triage_verdict_recorded`. Disabled (the default), nothing changes.
 - Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
   `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
   `before` and `require`, and declared gates are in the effective flow and
