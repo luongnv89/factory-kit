@@ -655,6 +655,30 @@ class TriageRole(unittest.TestCase):
                 self.assertIn(path, {p["path"]
                                      for p in ctx.exception.problems})
 
+    def test_present_but_null_role_is_a_named_config_error(self):
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(self._with_role(None))
+        self.assertIn("runtime.roles.triage",
+                      {p["path"] for p in ctx.exception.problems})
+        text = REFERENCE.read_text(encoding="utf-8").replace(
+            "  roles:\n", "  roles:\n    triage:\n", 1)
+        self.assertIsNone(
+            yamlmini.load(text)["runtime"]["roles"]["triage"])
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.load_manifest(text)
+        self.assertIn("runtime.roles.triage",
+                      {p["path"] for p in ctx.exception.problems})
+
+    def test_null_required_role_still_reads_as_missing(self):
+        raw = v2()
+        raw["runtime"]["roles"]["review"] = None
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(raw)
+        found = [p for p in ctx.exception.problems
+                 if p["path"] == "runtime.roles.review"]
+        self.assertTrue(found)
+        self.assertIn("missing required role", str(found[0]))
+
     def test_not_required_while_the_stage_is_disabled(self):
         raw = v2(flow_group=_triage(enabled=False, role="triage"))
         self.assertNotIn("triage", raw["runtime"]["roles"])

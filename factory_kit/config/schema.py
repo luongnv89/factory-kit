@@ -407,12 +407,13 @@ def _v_runtime(problems, node):
     if roles is not None:
         for role in REQUIRED_ROLES + OPTIONAL_ROLES:
             spec = roles.get(role)
-            if spec is None:
-                if role in REQUIRED_ROLES:
-                    _err(problems, f"runtime.roles.{role}",
-                         "missing required role — declare an available "
-                         "model per implementation/review role")
+            if role in REQUIRED_ROLES and spec is None:
+                _err(problems, f"runtime.roles.{role}",
+                     "missing required role — declare an available "
+                     "model per implementation/review role")
                 continue
+            if role not in roles:
+                continue  # an absent optional role; present-but-null fails
             spec = _require_map(problems, spec, f"runtime.roles.{role}")
             if spec is not None:
                 _check_unknown(problems, spec, f"runtime.roles.{role}",

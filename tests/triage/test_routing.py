@@ -15,7 +15,9 @@ Maps to the issue's acceptance criteria:
 Run:  python3 -m unittest discover -s tests -v
 """
 
+import hashlib
 import itertools
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -276,6 +278,22 @@ class ContentDigest(unittest.TestCase):
         self.assertNotEqual(base, routing.content_digest("Title!", "Body"))
         self.assertNotEqual(base, routing.content_digest("Title", "Body "))
         self.assertRegex(base, r"^[0-9a-f]{64}$")
+
+    def test_unicode_quotes_and_markup_digest_as_utf8_json(self):
+        title = 'Crash on "Ünïcödé" — 日本語 🚀 <b>bold</b>'
+        body = ("## Steps\n- click `run` & 'wait'\n"
+                "<script>alert(\"x\")</script>\né🎉 \\ end")
+        expected = hashlib.sha256(json.dumps(
+            {"title": title, "body": body}, sort_keys=True,
+            separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+        first = routing.content_digest(title, body)
+        self.assertEqual(first, routing.content_digest(title, body))
+        self.assertEqual(first, expected)
+        self.assertNotEqual(first, routing.content_digest(
+            title, body.replace("🎉", "🎊")))
+        self.assertNotEqual(first, routing.content_digest(
+            title.replace("Ü", "U"), body))
 
 
 class VerdictEvent(unittest.TestCase):
