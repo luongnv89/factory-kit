@@ -55,6 +55,7 @@ import json as _json
 
 from ..config import schema as _schema
 from ..durable.store import IntakeStoreError, work_key_for
+from ..execution import plan as _plan
 from .envelope import EDIT_ACTIONS, REVOKE_ACTIONS, normalize
 
 __all__ = [
@@ -130,12 +131,16 @@ class IntakeService:
       their events can never open work (intake-loop guard, A4).
     - ``associator`` — task-association port (default: deterministic
       local reservation).
+    - ``kit_labels`` — extra labels the kit applies. With
+      :data:`factory_kit.execution.plan.KIT_LABELS` and
+      ``opt_in_label`` they are left out of a plan's binding
+      fingerprint, so the kit's own labelling never invalidates a plan.
     """
 
     def __init__(self, store, registrations, configs, *,
                  signing_secret=None, opt_in_label="factory-kit",
                  factory_actors=(), associator=None,
-                 publish_inline=True):
+                 publish_inline=True, kit_labels=()):
         self.store = store
         self.registrations = registrations
         self.configs = dict(configs)
@@ -144,6 +149,8 @@ class IntakeService:
         self.factory_actors = set(factory_actors)
         self.associator = associator or LocalTaskAssociator()
         self.publish_inline = publish_inline
+        self.kit_labels = frozenset(_plan.KIT_LABELS) | {opt_in_label} \
+            | frozenset(kit_labels or ())
 
     # -- public entry point ---------------------------------------------------
 
@@ -285,6 +292,7 @@ class IntakeService:
         it — webhook/polling/restart all agree on the one row (A2)."""
         work_key = work["work_key"]
         channel = env["channel"]
+        self._invalidate_stale_plan(tx, env, work_key)
         if env["action"] in EDIT_ACTIONS:
             if work["state"] == "pending":
                 if env["context_fingerprint"] != \
@@ -313,6 +321,27 @@ class IntakeService:
         return {"outcome": "reconciled", "work_key": work_key,
                 "task_id": work["task_id"], "seq": seq,
                 "channel": channel}
+
+    def plan_binding(self, env) -> str:
+        """The plan binding fingerprint of an envelope's issue content:
+        title, body and the labels the kit did not apply. The revision
+        is not part of it, so a kit comment cannot change it."""
+        return _plan.binding_fingerprint(
+            env.get("issue_title"), env.get("issue_body"),
+            env.get("labels"), kit_labels=self.kit_labels)
+
+    def _invalidate_stale_plan(self, tx, env, work_key):
+        """Retire the work's live plan when this observation's issue
+        content no longer matches the content the plan was bound to
+        (``issue-edited``). A revision bump alone — the kit's own
+        comment — or a kit label leaves the binding, and the plan,
+        unchanged."""
+        live = tx.live_plan(work_key)
+        if live is None or \
+                live["binding_fingerprint"] == self.plan_binding(env):
+            return None
+        return tx.invalidate_plan_tx(work_key, "issue-edited",
+                                     delivery_id=env["delivery_id"])
 
     # -- policy evaluation (inside the transaction) ------------------------------
 

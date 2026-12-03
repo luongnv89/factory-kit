@@ -110,6 +110,12 @@ Tables:
   workloads and the named blocker when admission is denied. A revoked
   row blocks new collection and excludes the participant's authority
   from aggregate export — the record of consent is never erased.
+- ``plan_records`` — the plan stage's durable plan (#106, part 1 of
+  #82): work key + generation, the issue-content binding fingerprint
+  (title, body, non-kit labels — never the revision), ``plan_digest``,
+  the file list, the typed plan, the plan comment id and the state
+  (``recorded`` | ``invalidated`` | ``superseded``). At most one
+  live plan per work, index-enforced.
 - ``merge_intents`` — the §6.4 Merge outcome record (Task 3.3 / F12):
   the single merge owner's serialized intent. One row commits inside
   the same transaction that consumes the one-use approval — request/
@@ -728,6 +734,37 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_live_merge_intent_per_work
     WHERE state IN ('recorded','parked');
 CREATE INDEX IF NOT EXISTS merge_intents_by_work
     ON merge_intents(work_key, created_at);
+
+-- Plan records (#106, part 1 of #82): the plan stage's durable plan,
+-- one row per recorded plan for a work key + generation. The row binds
+-- the plan to the issue content it was made for
+-- (``binding_fingerprint``: title, body and non-kit labels — never the
+-- revision, so the kit's own comment or label cannot stale it) and
+-- carries the ``plan_digest``, the file list, the typed plan JSON and
+-- the plan comment's id once posted. States: ``recorded`` (live),
+-- ``invalidated`` (the issue was edited or the work steered — reason
+-- names which) and ``superseded`` (a newer plan replaced it). The
+-- partial unique index keeps at most one live plan per work.
+CREATE TABLE IF NOT EXISTS plan_records(
+    plan_id TEXT PRIMARY KEY,
+    work_key TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    binding_fingerprint TEXT NOT NULL,
+    plan_digest TEXT NOT NULL,
+    files TEXT NOT NULL,
+    plan TEXT,
+    state TEXT NOT NULL
+        CHECK(state IN ('recorded','invalidated','superseded')),
+    reason TEXT,
+    comment_id TEXT,
+    recorded_at TEXT NOT NULL,
+    invalidated_at TEXT,
+    updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_plan_per_work
+    ON plan_records(work_key) WHERE state='recorded';
+CREATE INDEX IF NOT EXISTS plan_by_work
+    ON plan_records(work_key, seq);
 
 -- Durable notification outbox (Task 3.4 / §7.1 notification_*,
 -- §7.3 delivery-failure row, A1): one row per (kind, identity,
@@ -3283,6 +3320,205 @@ class IntakeStore:
             return None
         return dict(zip(cls._APPROVAL_DECISION_COLS, row))
 
+    # -- plan records (#106, part 1 of #82) ----------------------------------
+    #
+    # The plan stage's durable plan. A plan is bound to its work key, its
+    # generation and the issue content it was made for
+    # (``binding_fingerprint``, see factory_kit.execution.plan). Reading
+    # it back for another generation or
+    # another fingerprint finds no live plan, so a stale plan can never
+    # be used even before anything invalidates it. Intake invalidates the
+    # live plan when an edit changes the binding (``issue-edited``) and
+    # steering does when it rewrites the context (``steered``). Anything
+    # bound to a plan (the part-3 plan approval) must check the plan is
+    # still live by its ``plan_id``, so it is invalid with the plan.
+
+    #: Plan states; ``recorded`` is the only live one.
+    PLAN_STATES = ("recorded", "invalidated", "superseded")
+
+    _PLAN_COLS = ("plan_id", "work_key", "generation", "seq",
+                  "binding_fingerprint", "plan_digest", "files", "plan",
+                  "state", "reason", "comment_id", "recorded_at",
+                  "invalidated_at", "updated_at")
+
+    @staticmethod
+    def _is_sha256(value):
+        return isinstance(value, str) and len(value) == 64 and \
+            all(c in "0123456789abcdef" for c in value)
+
+    def record_plan(self, plan_id, *, work_key, generation,
+                    binding_fingerprint, plan_digest, files, plan=None,
+                    comment_id=None):
+        """Own-transact wrapper for :meth:`record_plan_tx`."""
+        with self.transact() as tx:
+            return tx.record_plan_tx(
+                plan_id, work_key=work_key, generation=generation,
+                binding_fingerprint=binding_fingerprint,
+                plan_digest=plan_digest, files=files, plan=plan,
+                comment_id=comment_id)
+
+    def record_plan_tx(self, plan_id, *, work_key, generation,
+                       binding_fingerprint, plan_digest, files,
+                       plan=None, comment_id=None):
+        """Record a parsed plan as the work's live plan (inside
+        ``transact``).
+
+        ``files`` is the plan's file list and ``plan`` its typed
+        mapping (``Plan.as_dict()``); both come from
+        :func:`factory_kit.execution.plan.parse_plan`, never from raw
+        worker output. The generation must be the work row's own. A
+        live plan with the same digest and binding is returned as a
+        ``duplicate`` (a replayed record); any other live plan is
+        marked ``superseded`` first, so at most one stays live.
+        Returns ``{"outcome": "recorded"|"duplicate", "plan": row,
+        "superseded_plan_id": id|None}``."""
+        if not isinstance(plan_id, str) or not plan_id:
+            raise IntakeStoreError("plan record needs a plan_id")
+        if type(generation) is not int:
+            raise IntakeStoreError("plan generation must be an integer")
+        for name, value in (("binding_fingerprint", binding_fingerprint),
+                            ("plan_digest", plan_digest)):
+            if not self._is_sha256(value):
+                raise IntakeStoreError(f"plan {name} must be a sha256 hex")
+        if not isinstance(files, (list, tuple)) or not files or \
+                not all(isinstance(f, str) and f for f in files):
+            raise IntakeStoreError("plan files must be a non-empty list "
+                                   "of paths")
+        if plan is not None and not isinstance(plan, dict):
+            raise IntakeStoreError("plan must be the parsed plan mapping")
+        if comment_id is not None and (
+                type(comment_id) not in (int, str) or
+                str(comment_id) == ""):
+            raise IntakeStoreError("plan comment_id must be an id")
+        work = self.get_work(work_key)
+        if work is None:
+            raise IntakeStoreError("plan record for unknown work")
+        if work["generation"] != generation:
+            raise IntakeStoreError("plan generation does not match the "
+                                   "work's generation")
+        live = self.live_plan(work_key)
+        if live is not None and live["plan_digest"] == plan_digest and \
+                live["binding_fingerprint"] == binding_fingerprint:
+            return {"outcome": "duplicate", "plan": live,
+                    "superseded_plan_id": None}
+        now = _utcnow()
+        superseded = None
+        if live is not None:
+            self._q(
+                "UPDATE plan_records SET state='superseded',"
+                " reason='replaced', updated_at=? WHERE plan_id=?",
+                (now, live["plan_id"]))
+            superseded = live["plan_id"]
+        seq = self.next_seq()
+        self._q(
+            "INSERT INTO plan_records(plan_id,work_key,generation,seq,"
+            "binding_fingerprint,plan_digest,files,plan,state,reason,"
+            "comment_id,recorded_at,invalidated_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,'recorded',NULL,?,?,NULL,?)",
+            (plan_id, work_key, generation, seq, binding_fingerprint,
+             plan_digest, _json.dumps(list(files)),
+             _json.dumps(plan, sort_keys=True)
+             if plan is not None else None,
+             None if comment_id is None else str(comment_id), now, now))
+        self.record_typed_event(
+            "plan_recorded", work_key=work_key,
+            properties={"plan_id": plan_id, "generation": generation,
+                        "plan_digest": plan_digest,
+                        "binding_fingerprint": binding_fingerprint,
+                        "files_count": len(files),
+                        "superseded_plan_id": superseded})
+        return {"outcome": "recorded", "plan": self.get_plan(plan_id),
+                "superseded_plan_id": superseded}
+
+    def get_plan(self, plan_id):
+        return self._plan_row(self._q(
+            f"SELECT {','.join(self._PLAN_COLS)} FROM plan_records"
+            " WHERE plan_id=?", (plan_id,)).fetchone())
+
+    def live_plan(self, work_key, *, generation=None,
+                  binding_fingerprint=None):
+        """The work's live (``recorded``) plan, or ``None``. Given a
+        ``generation`` or ``binding_fingerprint``, a plan made for a
+        different one is not live for this caller either."""
+        plan = self._plan_row(self._q(
+            f"SELECT {','.join(self._PLAN_COLS)} FROM plan_records"
+            " WHERE work_key=? AND state='recorded'"
+            " ORDER BY seq DESC LIMIT 1", (work_key,)).fetchone())
+        if plan is None:
+            return None
+        if generation is not None and plan["generation"] != generation:
+            return None
+        if binding_fingerprint is not None and \
+                plan["binding_fingerprint"] != binding_fingerprint:
+            return None
+        return plan
+
+    def plan_rows(self, work_key=None, state=None):
+        rows = [self._plan_row(r) for r in self._q(
+            f"SELECT {','.join(self._PLAN_COLS)} FROM plan_records"
+            " ORDER BY seq")]
+        if work_key is not None:
+            rows = [r for r in rows if r["work_key"] == work_key]
+        if state is not None:
+            rows = [r for r in rows if r["state"] == state]
+        return rows
+
+    def set_plan_comment(self, plan_id, comment_id):
+        """Bind the posted plan comment's id to a live plan, once.
+        Returns whether the row was updated."""
+        if comment_id is None or type(comment_id) not in (int, str) or \
+                str(comment_id) == "":
+            raise IntakeStoreError("plan comment_id must be an id")
+        with self.transact() as tx:
+            cur = tx._q(
+                "UPDATE plan_records SET comment_id=?, updated_at=?"
+                " WHERE plan_id=? AND state='recorded'"
+                " AND comment_id IS NULL",
+                (str(comment_id), _utcnow(), plan_id))
+            return cur.rowcount == 1
+
+    def invalidate_plan(self, work_key, reason, *, delivery_id=None):
+        """Own-transact wrapper for :meth:`invalidate_plan_tx`."""
+        with self.transact() as tx:
+            return tx.invalidate_plan_tx(work_key, reason,
+                                         delivery_id=delivery_id)
+
+    def invalidate_plan_tx(self, work_key, reason, *, delivery_id=None):
+        """Retire the work's live plan inside the caller's commit: state
+        ``invalidated`` with ``reason`` plus a ``plan_invalidated``
+        event. ``reason`` must be one of
+        :data:`factory_kit.events.schema.PLAN_INVALIDATION_REASONS`.
+        Returns the retired ``plan_id``, or ``None`` when no plan was
+        live."""
+        if reason not in _events_schema.PLAN_INVALIDATION_REASONS:
+            raise IntakeStoreError(
+                f"unknown plan invalidation reason {reason!r}")
+        live = self.live_plan(work_key)
+        if live is None:
+            return None
+        now = _utcnow()
+        self._q(
+            "UPDATE plan_records SET state='invalidated', reason=?,"
+            " invalidated_at=?, updated_at=? WHERE plan_id=?"
+            " AND state='recorded'",
+            (reason, now, now, live["plan_id"]))
+        self.record_typed_event(
+            "plan_invalidated", work_key=work_key, reason=reason,
+            delivery_id=delivery_id,
+            properties={"plan_id": live["plan_id"],
+                        "plan_digest": live["plan_digest"],
+                        "generation": live["generation"]})
+        return live["plan_id"]
+
+    @classmethod
+    def _plan_row(cls, row):
+        if row is None:
+            return None
+        out = dict(zip(cls._PLAN_COLS, row))
+        out["files"] = _json.loads(out["files"])
+        out["plan"] = _json.loads(out["plan"]) if out["plan"] else None
+        return out
+
     # -- guarded merge intents (Task 3.3 / F12, §6.4 Merge outcome) --------
     #
     # ``merge_intents`` is the single merge owner's serialized identity: the
@@ -3514,6 +3750,7 @@ class IntakeStore:
         ("control_records", "work_key"),
         ("alerts", "identity"),
         ("notification_outbox", "work_key"),
+        ("plan_records", "work_key"),
     )
 
     def export_history(self, authority_key):

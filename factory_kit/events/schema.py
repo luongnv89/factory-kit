@@ -34,6 +34,7 @@ __all__ = [
     "EVENT_SCHEMA_VERSION",
     "EVENT_SCHEMAS",
     "INTERVENTION_CATEGORIES",
+    "PLAN_INVALIDATION_REASONS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -62,6 +63,11 @@ INTERVENTION_CATEGORIES = (
     "other",
 )
 
+#: Why a live plan record stopped being live (#106). Closed values: the
+#: issue's title, body or non-kit labels changed (``issue-edited``), or
+#: an operator steer rewrote the work's context (``steered``).
+PLAN_INVALIDATION_REASONS = ("issue-edited", "steered")
+
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
     "queue_seconds",
@@ -80,6 +86,8 @@ USAGE_DURATION_FIELDS = (
 # reports "unknown", never zero or an invented estimate.
 # ``required_any`` lists alternatives — at least one must be present
 # (e.g. a pass-scoped ``recovery_completed`` has no work-level action).
+# ``enums`` maps a property to its closed set of values: a present value
+# outside the set fails validation (``invalid-value``).
 # --------------------------------------------------------------------- #
 
 EVENT_SCHEMAS = {
@@ -274,6 +282,21 @@ EVENT_SCHEMAS = {
         "nullable": ("merge_sha", "merged_by", "merge_actor_kind",
                      "read_back_at", "request_id", "pr_number"),
     },
+    # Issue #106 — the plan stage's durable plan record. Identities,
+    # digests and a file count only: the plan's files, tasks and text
+    # never ride an event. ``plan_invalidated`` names one of
+    # PLAN_INVALIDATION_REASONS; an approval bound to the plan (part 3)
+    # dies with it.
+    "plan_recorded": {
+        "required": ("plan_id", "work_key", "generation", "plan_digest",
+                     "binding_fingerprint"),
+        "nullable": ("files_count", "superseded_plan_id"),
+    },
+    "plan_invalidated": {
+        "required": ("plan_id", "work_key", "reason"),
+        "nullable": ("plan_digest", "generation"),
+        "enums": {"reason": PLAN_INVALIDATION_REASONS},
+    },
     # Issue #88 — a declared flow transition's ``when:`` decision.
     # Closed values only: ``answer`` is yes/no/unknown, ``route``
     # skip/full, ``cause`` names why an answer was unknown
@@ -320,6 +343,10 @@ def validate_event(kind, properties):
     if missing:
         return {"ok": False, "reason": "missing-fields",
                 "missing": missing}
+    for field, allowed in (schema.get("enums") or {}).items():
+        if _present(props, field) and props[field] not in allowed:
+            return {"ok": False, "reason": "invalid-value",
+                    "missing": [], "field": field}
     return {"ok": True}
 
 

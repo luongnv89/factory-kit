@@ -39,6 +39,7 @@ from factory_kit.control import steering  # noqa: E402
 from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.execution import (  # noqa: E402
     ExecutionLane, ScriptedWorker, WorkerResult)
+from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.intake import service  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
@@ -470,6 +471,41 @@ class TestA3EvidenceInvalidation(SteerFixture):
         # …and the preview hook retired the revision-bound preview.
         self.assertEqual(self.preview.calls,
                          [(work_key, "scope-steered")])
+
+    def test_steer_invalidates_the_live_plan(self):
+        """#106 — a steer rewrites the work's context, so the plan bound
+        to the old context dies with it (reason ``steered``)."""
+        work_key = self._accept(9)
+        plan = fkplan.parse_plan({
+            "files": ["docs/index.md"],
+            "tasks": [{"id": "T1", "summary": "edit docs",
+                       "criteria": ["A1"]}],
+            "tests": ["docs build"], "risks": []})
+        self.store.record_plan(
+            "plan-9", work_key=work_key, generation=1,
+            binding_fingerprint=fkplan.binding_fingerprint(
+                "t", BODY, []),
+            plan_digest=fkplan.plan_digest(plan),
+            files=list(plan.files), plan=plan.as_dict())
+
+        out = self._steer(9)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["steer_state"], "applied")
+
+        row = self.store.get_plan("plan-9")
+        self.assertEqual(row["state"], "invalidated")
+        self.assertEqual(row["reason"], "steered")
+        self.assertIsNone(self.store.live_plan(work_key))
+        events = self.store.event_rows("plan_invalidated")
+        self.assertEqual([e["reason"] for e in events], ["steered"])
+        self.assertEqual(events[0]["work_key"], work_key)
+        self.assertEqual(json.loads(events[0]["detail"])["plan_id"],
+                         "plan-9")
+
+    def test_steer_without_a_plan_records_no_plan_event(self):
+        self._accept(10)
+        self.assertTrue(self._steer(10)["ok"])
+        self.assertEqual(self.store.event_rows("plan_invalidated"), [])
 
     def test_completion_needs_fresh_evidence_under_new_revision(self):
         """Post-steer, the gate reads the new context binding — the

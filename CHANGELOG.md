@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quarantined, expired approval, checks past the driver's grace window, no
   event within `evidence.observation_freshness_minutes`). Unmeasured values
   stay `unknown`.
+- Plan record (#106, part 1 of #82): `factory_kit.execution.plan` parses a
+  worker's plan (files, tasks with the criterion ids they cover, tests,
+  risks) into typed, size-capped fields, gives it a stable `plan_digest` and
+  renders the plan comment from those fields only. The store's new
+  `plan_records` table keeps at most one live plan per work, bound to the
+  generation and to a fingerprint of the issue's title, body and non-kit
+  labels. An issue edit (`issue-edited`) or a steer (`steered`) invalidates
+  it; the kit's own comment or `planned` label does not. Plan rows export and
+  delete with the repo's history; the plan and file list are detail columns.
+- `plan_recorded` and `plan_invalidated` event kinds. Event schemas can now
+  declare `enums`: closed values a property must take.
 
 ### Changed
 

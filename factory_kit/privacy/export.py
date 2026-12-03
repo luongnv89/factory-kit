@@ -28,6 +28,11 @@ it in the privacy boundary:
   export itself documents what pruning removes and why the identity
   tombstones survive until explicit registration removal.
 
+Plan records (``plan_records``, #106) ride the same payload, scoped by
+work key. Their typed plan and file list are content-shaped (task text
+and repository paths), so both are detail columns; the identities,
+digests, binding fingerprint and state always export.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """
@@ -66,6 +71,7 @@ DETAIL_COLUMNS = {
     "execution_fence": ("termination_detail",),
     "work_queue": ("detail",),
     "alerts": ("detail",),
+    "plan_records": ("plan", "files"),
 }
 
 
