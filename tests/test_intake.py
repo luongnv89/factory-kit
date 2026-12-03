@@ -44,6 +44,7 @@ sys.path.insert(0, str(ROOT))
 
 from factory_kit.config import registration, schema  # noqa: E402
 from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.intake import reconcile, service, webhook  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
@@ -72,7 +73,7 @@ def sign(delivery_id, repo_id, issue, secret=SECRET):
 def event(delivery_id, *, repo_id=None, issue=42, action="labeled",
           sender="luongnv89", labels=("factory-kit",),
           body=BODY_WITH_AC, revision="2026-10-05T01:00:00Z",
-          channel="webhook", secret=SECRET):
+          channel="webhook", secret=SECRET, title="Add the thing"):
     repo_id = repo_id or effective()["identity"]["repo_id"]
     env = {
         "delivery_id": delivery_id,
@@ -83,7 +84,7 @@ def event(delivery_id, *, repo_id=None, issue=42, action="labeled",
         "action": action,
         "sender": sender,
         "labels": list(labels),
-        "issue_title": "Add the thing",
+        "issue_title": title,
         "issue_body": body,
         "issue_revision": revision,
     }
@@ -447,6 +448,190 @@ class TestEditsAndRevocation(IntakeFixture):
         self.assertEqual(
             self.store.event_rows("work_rejected")[0]["reason"],
             "factory-self-event")
+
+
+# ---------------------------------------------------------------------------
+# #106 — an issue edit invalidates the live plan; the kit's own comment or
+# label does not
+# ---------------------------------------------------------------------------
+
+class TestPlanInvalidation(IntakeFixture):
+
+    def _planned_work(self, delivery="dlv-p1", **event_kwargs):
+        """Accept issue 42 and record a live plan bound to its content."""
+        ev = event(delivery, **event_kwargs)
+        ack = self.service.deliver(ev)
+        self.assertEqual(ack["outcome"], "accepted")
+        plan = fkplan.parse_plan({
+            "files": ["factory_kit/thing.py"],
+            "tasks": [{"id": "T1", "summary": "do the thing",
+                       "criteria": ["A1"]}],
+            "tests": ["thing test"], "risks": []})
+        self.store.record_plan(
+            "plan-42", work_key=ack["work_key"], generation=1,
+            binding_fingerprint=self.service.plan_binding(ev),
+            plan_digest=fkplan.plan_digest(plan),
+            files=list(plan.files), plan=plan.as_dict())
+        return ack["work_key"]
+
+    def _assert_invalidated(self, work_key, delivery_id):
+        row = self.store.get_plan("plan-42")
+        self.assertEqual(row["state"], "invalidated")
+        self.assertEqual(row["reason"], "issue-edited")
+        self.assertIsNone(self.store.live_plan(work_key))
+        events = self.store.event_rows("plan_invalidated")
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["reason"], "issue-edited")
+        self.assertEqual(events[0]["work_key"], work_key)
+        self.assertEqual(events[0]["delivery_id"], delivery_id)
+        self.assertEqual(json.loads(events[0]["detail"])["plan_id"],
+                         "plan-42")
+
+    def _assert_still_recorded(self, work_key):
+        self.assertEqual(self.store.get_plan("plan-42")["state"],
+                         "recorded")
+        self.assertEqual(self.store.live_plan(work_key)["plan_id"],
+                         "plan-42")
+        self.assertEqual(self.store.event_rows("plan_invalidated"), [])
+
+    def test_body_edit_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p2", action="edited", body=BODY_WITH_AC + "- [ ] A3. x\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "reconciled")
+        self._assert_invalidated(work_key, "dlv-p2")
+
+    def test_title_edit_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        self.service.deliver(event(
+            "dlv-p2", action="edited", title="Add the other thing",
+            revision="2026-10-05T02:00:00Z"))
+        self._assert_invalidated(work_key, "dlv-p2")
+
+    def test_edit_on_active_work_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        self.store.activate_work(work_key)
+        self.service.deliver(event(
+            "dlv-p2", action="edited", body=BODY_WITH_AC + "changed\n",
+            revision="2026-10-05T02:00:00Z"))
+        self._assert_invalidated(work_key, "dlv-p2")
+        self.assertEqual(
+            self.store.get_work(work_key)["reevaluation_required"], 1)
+
+    def test_reconcile_observing_an_edit_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        self.service.deliver(event(
+            "recon-p2", channel="reconciliation", action="reconcile",
+            body=BODY_WITH_AC + "edited on GitHub\n",
+            revision="2026-10-05T02:00:00Z"))
+        self._assert_invalidated(work_key, "recon-p2")
+
+    def test_kit_comment_revision_bump_keeps_the_plan(self):
+        work_key = self._planned_work()
+        before = self.store.get_work(work_key)["context_fingerprint"]
+        # The kit posts its plan comment: GitHub bumps updatedAt and the
+        # poller observes the issue again — same title, body and labels.
+        r = self.service.deliver(event(
+            "recon-kit-comment", channel="reconciliation",
+            action="reconcile", revision="2026-10-05T03:00:00Z"))
+        self.assertEqual(r["outcome"], "reconciled")
+        # The context-update path did run: the fingerprint moved …
+        self.assertNotEqual(
+            self.store.get_work(work_key)["context_fingerprint"], before)
+        # … and the plan, bound to content only, stayed live.
+        self._assert_still_recorded(work_key)
+
+    def test_kit_label_keeps_the_plan(self):
+        work_key = self._planned_work()
+        before = self.store.get_work(work_key)["context_fingerprint"]
+        r = self.service.deliver(event(
+            "recon-kit-label", channel="reconciliation",
+            action="reconcile",
+            labels=("factory-kit", fkplan.PLAN_LABEL),
+            revision="2026-10-05T03:00:00Z"))
+        self.assertEqual(r["outcome"], "reconciled")
+        self.assertNotEqual(
+            self.store.get_work(work_key)["context_fingerprint"], before)
+        self._assert_still_recorded(work_key)
+
+    def test_kit_label_webhook_from_a_human_keeps_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-kit-label", action="labeled",
+            labels=("factory-kit", fkplan.PLAN_LABEL),
+            revision="2026-10-05T03:00:00Z"))
+        self.assertEqual(r["outcome"], "reconciled")
+        self._assert_still_recorded(work_key)
+
+    def test_configured_kit_labels_keep_the_plan(self):
+        self.service = self._service(kit_labels=("factory-kit:status",))
+        work_key = self._planned_work()
+        self.service.deliver(event(
+            "recon-status", channel="reconciliation", action="reconcile",
+            labels=("factory-kit", "factory-kit:status"),
+            revision="2026-10-05T03:00:00Z"))
+        self._assert_still_recorded(work_key)
+
+    def test_human_label_change_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        self.service.deliver(event(
+            "recon-human-label", channel="reconciliation",
+            action="reconcile", labels=("factory-kit", "scope:bigger"),
+            revision="2026-10-05T03:00:00Z"))
+        self._assert_invalidated(work_key, "recon-human-label")
+
+    def test_unchanged_redelivery_keeps_the_plan(self):
+        work_key = self._planned_work()
+        self.service.deliver(event("dlv-p-again"))
+        self._assert_still_recorded(work_key)
+
+    def test_unauthorized_actor_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-unauth", action="edited", sender="someone-else",
+            body=BODY_WITH_AC + "- [ ] A3. sneaked in\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "unauthorized-actor")
+        self._assert_invalidated(work_key, "dlv-p-unauth")
+
+    def test_permission_prose_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-prose", action="edited", body=BODY_PROSE,
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "permission-prose")
+        self._assert_invalidated(work_key, "dlv-p-prose")
+
+    def test_acceptance_criteria_removal_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-noac", action="edited", body=BODY_NO_AC,
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "missing-acceptance-criteria")
+        self._assert_invalidated(work_key, "dlv-p-noac")
+
+    def test_revoked_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-closed", action="closed",
+            body=BODY_WITH_AC + "closed with a change\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "revoked")
+        self._assert_invalidated(work_key, "dlv-p-closed")
+
+    def test_invalid_signature_edit_keeps_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-forged", action="edited", secret="wrong",
+            body=BODY_WITH_AC + "forged\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "denied")
+        self.assertEqual(r["reason"], "invalid-signature")
+        self._assert_still_recorded(work_key)
 
 
 # ---------------------------------------------------------------------------

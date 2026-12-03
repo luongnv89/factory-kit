@@ -28,6 +28,11 @@ it in the privacy boundary:
   export itself documents what pruning removes and why the identity
   tombstones survive until explicit registration removal.
 
+Plan records (``plan_records``, #106) ride the same payload, scoped by
+work key. Their typed plan and file list are content-shaped (task text
+and repository paths), so both are detail columns; the identities,
+digests, binding fingerprint and state always export.
+
 Triage verdict rows (``triage_verdicts``, #102) ride the same payload.
 They exist before opt-in, so the store scopes them by the repo's
 authority key rather than a work key; they carry closed values only
@@ -72,6 +77,7 @@ DETAIL_COLUMNS = {
     "execution_fence": ("termination_detail",),
     "work_queue": ("detail",),
     "alerts": ("detail",),
+    "plan_records": ("plan", "files"),
 }
 
 

@@ -20,8 +20,8 @@ injection, never a second scheduler:
   work so the next attempt runs the revised criteria at the
   recorded checkpoint stage.
 - **Evidence dies with the revision (A3).** Approvals, verified
-  observations and preview evidence bound to the superseded context
-  are invalidated; completion needs fresh matching evidence and a
+  observations, preview evidence and the live plan record (#106,
+  reason ``steered``) bound to the superseded context are invalidated; completion needs fresh matching evidence and a
   new revision-bound approval.
 - **No revival (A4).** Canceled/fenced generations reject the
   command outright; a fenced attempt's late result is denied by
@@ -239,6 +239,7 @@ def apply_tx(tx, store, steer, work, *, stage, effective, now=None):
         work_key, steer["criteria_fingerprint"],
         fresh.get("issue_revision"))
     tx.invalidate_approvals_tx(work_key, "scope-steered")
+    tx.invalidate_plan_tx(work_key, "steered")
     _stale_evidence_tx(tx, store, work_key, steer)
     tx.update_steer(steer["steer_id"], state="applied",
                     applied_stage=stage,
