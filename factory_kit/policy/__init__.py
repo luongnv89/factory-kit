@@ -32,6 +32,20 @@ the coordinator side of this split:
   that turns Telegram commands into committed control state; actors
   are numeric-ID allowlisted (CFG02) and every command persists before
   it is acknowledged.
+
+Declared flow gates (#98, part 1 of #89) add two pure modules, with no
+I/O and no import from ``factory_kit.config`` (config.flow imports
+them, never the reverse):
+
+- :mod:`factory_kit.policy.globs` — the one glob matcher over
+  repo-relative POSIX paths, shared with #85's ``review.path_rules``.
+- :mod:`factory_kit.policy.gates` — the gate matchers and
+  :func:`~factory_kit.policy.gates.required_gates`, which can only add
+  a gate, never satisfy or remove one.
 """
 
-__all__ = []
+from factory_kit.policy import gates, globs
+from factory_kit.policy.gates import GateFacts, required_gates
+from factory_kit.policy.globs import lint_glob
+
+__all__ = ["GateFacts", "gates", "globs", "lint_glob", "required_gates"]
