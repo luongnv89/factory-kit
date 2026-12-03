@@ -616,6 +616,10 @@ class TestGateHolds(StageFixture):
                         if g["stage"] == "merge"][0]
         self.assertEqual([i["work_key"] for i in merge_bucket["items"]],
                          [merge])
+        # The operator decides by request id: the view carries it.
+        rid = self.store.queue_entry(merge)["detail"]
+        self.assertEqual(self.item(view, merge)["gate_requests"], [rid])
+        self.assertIn(rid, views.render_stage_text(view))
 
     def test_gate_expired(self):
         late = self.held_before_merge(43, NOW - 1)

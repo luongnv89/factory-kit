@@ -993,6 +993,43 @@ class TestMergeGate(GatedDriverWorld):
         self.assertEqual(self.store.approval_request_rows(work_key), [])
 
 
+class TestLaneGateThroughTheDriver(GatedDriverWorld):
+    """A gate before implement holds the dispatch in the composed
+    driver: no worker session starts, and the operator is shown the
+    request to decide."""
+
+    GATES = """\
+    design-needed:
+      labels: [factory-kit]
+      before: implement
+      require: [luongnv89]
+"""
+
+    def test_dispatch_is_held_and_the_request_presented(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [])
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(self.store.attempt_record_rows(work_key), [])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:implement")
+        [gate] = self._gate_rows(work_key)
+        self.assertTrue(any(f"--request {gate['request_id']}" in line
+                            for line in self.logs))
+        # A lane hold is the lane's: the driver never drives it.
+        self.assertEqual(self.driver._post_lane_rows(), [])
+
+        self._decide_gate(gate["request_id"])
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "consumed")
+
+
 class TestNonMatchingGate(GatedDriverWorld):
     """A declared gate whose labels the issue lacks never holds."""
 
@@ -1034,6 +1071,18 @@ class TestWhenGate(GatedDriverWorld):
         work_key = self._accept(42)
         self._through_preview(work_key)
         self._assert_held_before_merge(work_key)
+
+    def test_a_later_no_never_lifts_an_undecided_request(self):
+        classifier = ScriptedAnswer("yes")
+        self._driver_with(classifier)
+        work_key = self._accept(42)
+        self._through_preview(work_key)
+        gate = self._assert_held_before_merge(work_key)
+        # Evaluation only adds gates: the live request stays required.
+        classifier.answer = "no"
+        self.driver.tick()
+        self.assertEqual(self._assert_held_before_merge(work_key)
+                         ["request_id"], gate["request_id"])
 
     def test_an_explicit_no_lets_the_work_through(self):
         classifier = ScriptedAnswer("No.")

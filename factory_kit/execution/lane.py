@@ -307,14 +307,17 @@ class ExecutionLane:
                         {"work_key": work["work_key"],
                          "outcome": gate["outcome"],
                          "reason": gate.get("reason") or
-                         gate.get("stage")})
+                         gate.get("stage"),
+                         "waiting": gate.get("waiting") or []})
                     continue
             result = self._dispatch(work)
             report["dispatched"].append(work["work_key"])
-            report[result.get("final", "completed")].append(
-                {"work_key": work["work_key"],
-                 "outcome": result["outcome"],
-                 "reason": result.get("reason")})
+            entry = {"work_key": work["work_key"],
+                     "outcome": result["outcome"],
+                     "reason": result.get("reason")}
+            if result.get("final") == "gated":
+                entry["waiting"] = result.get("waiting") or []
+            report[result.get("final", "completed")].append(entry)
             # Sequential: the lane is free again (or the task
             # terminally blocked) → keep draining the queue.
 
@@ -586,6 +589,7 @@ class ExecutionLane:
                     return {"outcome": "awaiting-gate",
                             "reason": _run_flow.gate_hold_reason(
                                 "lane", gate["stage"]),
+                            "waiting": gate.get("waiting") or [],
                             "final": "gated"}
                 if gate["outcome"] != "clear":
                     return {"outcome": "parked",

@@ -462,6 +462,11 @@ def stage_view(store, effective, *, now,
             "state_reason": redact(work.get("parked_reason") or
                                    (queue or {}).get("reason")),
             "queue_state": (queue or {}).get("state"),
+            "gate_requests": [
+                r["request_id"]
+                for r in store.live_gate_requests(work_key)]
+            if (queue or {}).get("state") == _run_flow.GATE_STATE
+            else [],
             "age_in_stage_s": _age(now, entered),
             "attempts": {
                 "implementation": {
@@ -582,6 +587,8 @@ def _fmt_item(item):
             f"{_fmt_age(item.get('age_in_stage_s'))}; attempts "
             f"{_fmt_attempts(item.get('attempts') or {})}; last event "
             f"{last_text}; reason {item.get('state_reason') or 'none'}")
+    if item.get("gate_requests"):
+        line += f"; gate requests {', '.join(item['gate_requests'])}"
     if item.get("stuck"):
         line += f"; STUCK: {', '.join(item['stuck'])}"
     return line + "."

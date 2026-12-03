@@ -267,6 +267,12 @@ class Driver:
                     {"stage": "lane", "error": type(exc).__name__,
                      "detail": _err_tail(exc)})
                 report["lane"] = None
+            for gated in (report["lane"] or {}).get("gated", []):
+                # A lane hold's fresh request: the operator needs its
+                # id to decide it (#100).
+                for waiting in gated.get("waiting") or []:
+                    if waiting.get("minted"):
+                        self._present_gate(gated["work_key"], waiting)
             for work_key in (report["lane"] or {}).get("dispatched",
                                                       []):
                 queued = self.store.queue_entry(work_key)
@@ -392,9 +398,10 @@ class Driver:
         out = self.services.gates.hold(
             ctx["work_key"], held,
             answers=self._gate_answers(ctx["work"], gates), **inputs)
-        return self._apply_hold(ctx["work_key"], stage, out, stages)
+        return self._apply_hold(ctx["work_key"], stage, out, stages,
+                                held=held)
 
-    def _apply_hold(self, work_key, stage, out, stages):
+    def _apply_hold(self, work_key, stage, out, stages, *, held=()):
         """Write the driver side of a gate hold outcome."""
         outcome = out["outcome"]
         queued = self.store.queue_entry(work_key)
@@ -402,9 +409,11 @@ class Driver:
                   "gates": out.get("applying") or []}
         if outcome == "clear":
             hold = _run_flow.gate_hold(queued)
-            if hold is not None and hold[0] == "driver":
-                # The hold is over: back to the hand-off state the
-                # stage view and recovery read.
+            if hold is not None and hold[0] == "driver" and \
+                    (hold[1] is None or hold[1] in held):
+                # This stage's hold is over (a hold before a later
+                # stage stays): back to the hand-off state the stage
+                # view and recovery read.
                 restore = "awaiting-approval" if \
                     self.store.live_approval_request(work_key) \
                     else "reviewed"

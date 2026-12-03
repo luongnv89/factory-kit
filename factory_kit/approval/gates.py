@@ -437,9 +437,13 @@ class GateService:
           through :meth:`request_gate`. A live request is reused
           (``converged``), so a repeat hold mints nothing and records no
           second ``gate_required`` event;
-        - a park — the latest request lapsed (``gate-lapsed:<id>:<reason>``)
-          or was rejected (``gate-rejected:<id>``), or minting was
-          denied (``gate-denied:<id>:<reason>``).
+        - a park — the live or latest request lapsed
+          (``gate-lapsed:<id>:<reason>``, the live one retired here) or
+          was rejected (``gate-rejected:<id>``), or minting was denied
+          (``gate-denied:<id>:<reason>``).
+
+        A gate with a live request applies whatever ``facts`` and
+        ``answers`` say now: evaluation only adds gates.
 
         Outcomes: ``clear`` (nothing applies, or every applying gate is
         satisfied: approved grants are consumed here, in one commit),
@@ -464,7 +468,16 @@ class GateService:
             return result
         if facts is None:
             facts = _gates.GateFacts()
-        applying = _gates.required_gates(gates, facts, answers or {})
+        applying = set(_gates.required_gates(gates, facts,
+                                             answers or {}))
+        # Add-only across passes: a gate with a live request stays
+        # applied until that request is decided or lapses, so a later
+        # classifier "no" or a changed fact never lets the stage start
+        # past an undecided request.
+        applying.update(gate_id for gate_id in gates
+                        if self.store.live_gate_request(work_key, gate_id)
+                        is not None)
+        applying = tuple(sorted(applying))
         result["applying"] = list(applying)
         if not applying:
             return result
@@ -475,6 +488,11 @@ class GateService:
         for gate_id in applying:
             gate = gates[gate_id]
             live = self.store.live_gate_request(work_key, gate_id)
+            if live is not None:
+                lapse = self._retire_if_lapsed(live, head)
+                if lapse is not None:
+                    return dict(result, outcome="parked",
+                                reason=f"gate-lapsed:{gate_id}:{lapse}")
             if live is not None and live["state"] == "approved":
                 approved.append(live)
                 continue
@@ -528,6 +546,27 @@ class GateService:
                                 reason=f"{prefix}:{req['gate_id']}:"
                                        f"{reason}")
         return result
+
+    def _retire_if_lapsed(self, req, head):
+        """Retire a live request whose binding no longer stands, with
+        its enumerated reason, and return the reason (else ``None``).
+        A hold parks on it, as on a swept lapse, instead of minting a
+        replacement the way :meth:`request_gate` rebinds."""
+        now = self._now()
+        with self.store.transact() as tx:
+            fresh = tx.get_gate_request(req["request_id"])
+            if fresh is None or fresh["state"] not in tx.GATE_LIVE_STATES:
+                return None
+            work = tx.get_work(fresh["work_key"])
+            effective = self.configs.get(work["repo_id"]) if work else None
+            lapse = self._lapse_reason(tx, fresh, work, effective, now,
+                                       head=head)
+            if lapse is not None:
+                tx.invalidate_gate_tx(
+                    fresh, lapse,
+                    state="expired" if lapse == "expired" else
+                    "invalidated")
+        return lapse
 
     # ------------------------------------------------------------------ #
     # lapses — recheck and sweep
