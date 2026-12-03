@@ -614,6 +614,15 @@ class TestPlanInvalidation(IntakeFixture):
         self.assertEqual(r["reason"], "missing-acceptance-criteria")
         self._assert_invalidated(work_key, "dlv-p-noac")
 
+    def test_revoked_edit_still_invalidates_the_plan(self):
+        work_key = self._planned_work()
+        r = self.service.deliver(event(
+            "dlv-p-closed", action="closed",
+            body=BODY_WITH_AC + "closed with a change\n",
+            revision="2026-10-05T02:00:00Z"))
+        self.assertEqual(r["outcome"], "revoked")
+        self._assert_invalidated(work_key, "dlv-p-closed")
+
     def test_invalid_signature_edit_keeps_the_plan(self):
         work_key = self._planned_work()
         r = self.service.deliver(event(
