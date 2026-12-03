@@ -162,8 +162,9 @@ in 53 ticks (identifiers, SHAs and URLs not compared).
 
 `flow.gates` is a named map of gates. #98 is part 1 of #89: it
 validates declared gates, puts them in the effective flow and decides
-which ones apply to a change. Approvals, durable state and the driver
-and lane hooks that enforce a gate come in later parts of #89.
+which ones apply to a change. #99 (part 2) adds the durable approval
+track (*Gate approvals* below). The driver and lane hooks that enforce
+a gate come in part 3 of #89.
 
 ```yaml
   gates:
@@ -278,6 +279,42 @@ is pure, does no I/O and imports nothing from `factory_kit.config` or
   be disabled, left out of the order or skipped, so no gate
   configuration, fact or answer removes it.
 
+### Gate approvals (#99)
+
+A gate's approval is its own durable track, `factory_kit.approval.gates.GateService`
+over the `gate_requests` and `gate_decisions` tables. It is never a row
+in `approval_requests`: `ApprovalService.consume_tx`, `MergeService.merge`,
+`evaluate_merge_guard` and the approve stage read every live row there
+as merge authority, so a gate grant must be one no merge path can find.
+Gate request ids start `gate-`.
+
+- **Binding.** A request binds the work key, generation, gate id and
+  `policy_digest`. A gate before `implement` or an earlier stage also
+  binds the issue's `context_fingerprint` (there is no diff yet); any
+  other gate binds the head SHA and its matched file set. One request
+  per (work, gate) is live at a time.
+- **Lapses.** `gate_invalidated` names one of: `matched-files-changed`
+  (a new head whose matched set differs, or cannot be proven the same
+  because the listing was incomplete; a new head with the same set
+  keeps the gate), `issue-edited`, `policy-changed`, `expired` (after
+  `endpoint.merge.approval_expiry_minutes`), and the work going away:
+  `work-missing`, `work-terminal`, `fenced`, `stale-generation`.
+  They are rechecked at decide, at consume and by the sweep. A
+  head-bound grant is spent only with the current head's facts.
+- **Deciders.** `run approve`/`reject --request gate-…` goes to the gate
+  track; any other id goes to the merge approval as before. The checks
+  are the merge operator channel's (verified login, `forged-actor`,
+  `authorization.github_actors`, `is_execution_authorized`), then the
+  login must be in the gate's `require` (`not-required-approver`).
+  `endpoint.merge.approval_channels` is not consulted: it lists the
+  channels for merge decisions, and the operator CLI is the only gate
+  channel.
+- **Events.** Minting is `gate_required`, every decision and denial is
+  `gate_decided`. Each carries enumerated reasons only; a rejection's
+  `--reason` text stays in the decision row's `detail` column, which
+  the default history export leaves out.
+- A rejected gate is not re-requested for the same binding.
+
 ### Glob syntax
 
 `factory_kit.policy.globs` is the kit's one path matcher; #85's
@@ -307,6 +344,6 @@ kit stays stdlib-only.
 
 ## Not in this change
 
-- Enforcing declared gates — approvals, durable gate state and the driver
-  and lane hooks (later parts of #89).
+- Enforcing declared gates — the driver and lane hooks that mint and
+  spend gate approvals (part 3 of #89).
 - The triage and plan stages themselves — #81, #82.

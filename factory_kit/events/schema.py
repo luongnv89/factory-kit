@@ -35,6 +35,11 @@ __all__ = [
     "EVENT_SCHEMAS",
     "INTERVENTION_CATEGORIES",
     "PLAN_INVALIDATION_REASONS",
+    "GATE_REQUIRED_REASONS",
+    "GATE_INVALIDATION_REASONS",
+    "GATE_DECISION_REASONS",
+    "GATE_DECISION_OUTCOMES",
+    "GATE_BINDINGS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -67,6 +72,55 @@ INTERVENTION_CATEGORIES = (
 #: issue's title, body or non-kit labels changed (``issue-edited``), or
 #: an operator steer rewrote the work's context (``steered``).
 PLAN_INVALIDATION_REASONS = ("issue-edited", "steered")
+
+#: Why a gate request (#99) was minted: the first request for its work
+#: and gate (``gate-applies``), or a replacement for a live request
+#: whose binding moved and that died in the same commit (``rebound``).
+GATE_REQUIRED_REASONS = ("gate-applies", "rebound")
+
+#: What a gate request is bound to (#99): the head SHA plus the gate's
+#: matched file set (``head``), or the issue's ``context_fingerprint``
+#: for a gate before ``implement`` or an earlier stage (``context``).
+GATE_BINDINGS = ("head", "context")
+
+#: Why a live gate request (#99) stopped being live. The first four are
+#: the binding lapses: a new head that changed the gate's matched file
+#: set, an issue edit under a context-bound gate, a policy digest
+#: change and expiry after ``approval_expiry_minutes``. The rest are
+#: the work itself going away: deleted, terminal, fenced, or no longer
+#: the registration's active generation.
+GATE_INVALIDATION_REASONS = (
+    "matched-files-changed",
+    "issue-edited",
+    "policy-changed",
+    "expired",
+    "work-missing",
+    "work-terminal",
+    "fenced",
+    "stale-generation",
+)
+
+#: The outcome of one gate decision attempt (#99).
+GATE_DECISION_OUTCOMES = ("approved", "rejected", "denied")
+
+#: Every reason a gate decision may record (#99): the two human
+#: verdicts, each denial of the operator channel, a decision on a
+#: request no longer awaiting, and a lapse found at decide time.
+GATE_DECISION_REASONS = (
+    "approved-by-actor",
+    "rejected-by-actor",
+    "no-actor",
+    "no-chat",
+    "unknown-verdict",
+    "unknown-request",
+    "forged-actor",
+    "not-authorized",
+    "not-required-approver",
+    "replayed",
+    "state-rejected",
+    "state-expired",
+    "state-invalidated",
+) + GATE_INVALIDATION_REASONS
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -296,6 +350,34 @@ EVENT_SCHEMAS = {
         "required": ("plan_id", "work_key", "reason"),
         "nullable": ("plan_digest", "generation"),
         "enums": {"reason": PLAN_INVALIDATION_REASONS},
+    },
+    # Issue #99 — declared flow gate approvals, a track separate from
+    # the merge approval's. Identities, digests, counts and enumerated
+    # reasons only: no file path, issue text or operator free text
+    # rides these events (a rejection's --reason stays in the
+    # gate_decisions row's detail column).
+    "gate_required": {
+        "required": ("request_id", "work_key", "gate_id", "before",
+                     "binding", "policy_digest", "reason"),
+        "nullable": ("generation", "head_sha", "matched_digest",
+                     "matched_count", "context_fingerprint",
+                     "expires_epoch"),
+        "enums": {"reason": GATE_REQUIRED_REASONS,
+                  "binding": GATE_BINDINGS},
+    },
+    "gate_decided": {
+        "required": ("request_id", "decision_id", "actor_ref", "outcome",
+                     "reason"),
+        "nullable": ("work_key", "gate_id", "verdict", "chat_ref",
+                     "decided_at"),
+        "enums": {"outcome": GATE_DECISION_OUTCOMES,
+                  "reason": GATE_DECISION_REASONS,
+                  "verdict": ("approve", "reject")},
+    },
+    "gate_invalidated": {
+        "required": ("request_id", "work_key", "gate_id", "reason"),
+        "nullable": ("prior_state", "decision_id", "head_sha"),
+        "enums": {"reason": GATE_INVALIDATION_REASONS},
     },
     # Issue #88 — a declared flow transition's ``when:`` decision.
     # Closed values only: ``answer`` is yes/no/unknown, ``route``

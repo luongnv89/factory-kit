@@ -63,7 +63,8 @@ from factory_kit.control import commands
 from factory_kit.durable.store import _utcnow
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 
-__all__ = ["ApprovalService", "APPROVE_ACTION", "DECISION_VERDICTS"]
+__all__ = ["ApprovalService", "APPROVE_ACTION", "DECISION_VERDICTS",
+           "operator_permit", "operator_refs"]
 
 #: The one action a request can bind — F12 approves merges only.
 APPROVE_ACTION = "merge"
@@ -81,6 +82,48 @@ def _sanitize_host(host):
     only, bounded; anything else collapses to a denyable ref."""
     cleaned = re.sub(r"[^A-Za-z0-9._-]", "", str(host or ""))[:64]
     return cleaned or None
+
+
+def operator_refs(github_login, host=None):
+    """The operator CLI channel's identity references, shared by the
+    merge approval and the gate approval (#99).
+
+    Returns ``{"actor", "chat", "login", "reason"}``: ``actor`` is
+    ``github:<login>``, ``chat`` is ``cli:<host>`` (hostname default
+    :func:`socket.gethostname`, sanitized). ``reason`` is ``None``, or
+    the first denial — ``no-chat`` (no usable host) or ``no-actor``
+    (an empty or malformed login) — with the refs it could not build
+    left ``None``."""
+    host = _sanitize_host(host or socket.gethostname())
+    chat = f"cli:{host}" if host else None
+    login = str(github_login or "").strip()
+    if chat is None:
+        return {"actor": None, "chat": None, "login": login,
+                "reason": "no-chat"}
+    if not _GITHUB_LOGIN_RE.match(login):
+        return {"actor": None, "chat": chat, "login": login,
+                "reason": "no-actor"}
+    return {"actor": f"github:{login}", "chat": chat, "login": login,
+            "reason": None}
+
+
+def operator_permit(effective, login, verified_login):
+    """The operator CLI channel's authority check, shared by the merge
+    approval and the gate approval (#99). ``None`` permits; otherwise
+    the denial: ``forged-actor`` (no config, a login off
+    ``authorization.github_actors``, or one that differs from the
+    credential's verified login, ignoring case) or ``not-authorized``
+    (the CFG02 :func:`schema.is_execution_authorized` check)."""
+    authz = (effective or {}).get("authorization", {})
+    allowlisted = any(
+        str(a).lower() == login.lower()
+        for a in authz.get("github_actors", []))
+    if effective is None or not allowlisted or \
+            login.lower() != str(verified_login or "").lower():
+        return "forged-actor"
+    if not schema.is_execution_authorized(effective, github_actor=login):
+        return "not-authorized"
+    return None
 
 
 def _telegram_id(ref):
@@ -551,22 +594,15 @@ class ApprovalService:
         decided_at = _utcnow()
         now = self._now()
         decision_id = f"dec-{uuid.uuid4().hex[:12]}"
-        host = _sanitize_host(host or socket.gethostname())
-        chat = f"cli:{host}" if host else None
-        login = str(github_login or "").strip()
+        refs = operator_refs(github_login, host)
+        actor, chat, login = refs["actor"], refs["chat"], refs["login"]
 
         with self.store.transact() as tx:
-            if chat is None:
+            if refs["reason"] is not None:
                 return self._deny_tx(
-                    tx, decision_id, None, None, None, "-", "-",
-                    verdict, received, decided_at, "no-chat",
-                    detail=detail)
-            if not _GITHUB_LOGIN_RE.match(login):
-                return self._deny_tx(
-                    tx, decision_id, None, None, None, "-", chat,
-                    verdict, received, decided_at, "no-actor",
-                    detail=detail)
-            actor = f"github:{login}"
+                    tx, decision_id, None, None, None, actor or "-",
+                    chat or "-", verdict, received, decided_at,
+                    refs["reason"], detail=detail)
             if verdict not in DECISION_VERDICTS:
                 return self._deny_tx(
                     tx, decision_id, None, None, None, actor, chat,
@@ -595,22 +631,12 @@ class ApprovalService:
                     tx, decision_id, request, work_key, None, actor,
                     chat, verdict, received, decided_at,
                     "channel-not-enabled", detail=detail)
-            authz = (effective or {}).get("authorization", {})
-            allowlisted = any(
-                str(a).lower() == login.lower()
-                for a in authz.get("github_actors", []))
-            if effective is None or not allowlisted or \
-                    login.lower() != str(verified_login or "").lower():
+            denied = operator_permit(effective, login, verified_login)
+            if denied is not None:
                 return self._deny_tx(
                     tx, decision_id, request, work_key, None, actor,
-                    chat, verdict, received, decided_at,
-                    "forged-actor", detail=detail)
-            if not schema.is_execution_authorized(
-                    effective, github_actor=login):
-                return self._deny_tx(
-                    tx, decision_id, request, work_key, None, actor,
-                    chat, verdict, received, decided_at,
-                    "not-authorized", detail=detail)
+                    chat, verdict, received, decided_at, denied,
+                    detail=detail)
             return self._decide_authorized_tx(
                 tx, decision_id, request, work, None, actor, chat,
                 verdict, received, decided_at, now, effective,

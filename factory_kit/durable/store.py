@@ -135,6 +135,12 @@ Tables:
   and timestamps. Verdicts exist before opt-in, so they have no
   ``work_key``; history export and delete scope them by
   ``authority_key``.
+- ``gate_requests`` / ``gate_decisions`` — declared flow gate approvals
+  (#99, part 2 of #89), a track separate from ``approval_requests``: a
+  request binds work key, generation, gate id and ``policy_digest``
+  plus either the head SHA and matched file set or the issue's
+  ``context_fingerprint``; one live request per (work, gate),
+  index-enforced. Decisions are append-only with enumerated reasons.
 
 The ``events`` table also carries ``supersedes`` (Task 2.9 / A1): a
 correction appends a new event pointing at the earlier row's seq —
@@ -829,6 +835,70 @@ CREATE TABLE IF NOT EXISTS triage_verdicts(
     PRIMARY KEY(repo_id, issue));
 CREATE INDEX IF NOT EXISTS triage_verdicts_by_authority
     ON triage_verdicts(authority_key);
+
+-- #99 — declared flow gate approvals (part 2 of #89). A track of its
+-- own, never rows in approval_requests/approval_decisions: every live
+-- approval_requests row authorizes a merge, so a gate request must
+-- never be spendable as one. A request binds the work key, generation,
+-- gate id and policy_digest, plus either the head SHA and the gate's
+-- matched file set (binding='head') or the issue's context_fingerprint
+-- (binding='context', gates before implement and earlier stages).
+-- States: awaiting, approved (one consumable grant), rejected,
+-- expired, invalidated (its binding moved) and consumed. At most one
+-- live (awaiting/approved) request per (work, gate), index-enforced.
+CREATE TABLE IF NOT EXISTS gate_requests(
+    request_id TEXT PRIMARY KEY,
+    work_key TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    authority_key TEXT,
+    repo_id TEXT,
+    gate_id TEXT NOT NULL,
+    before_stage TEXT NOT NULL,
+    binding TEXT NOT NULL CHECK(binding IN ('head','context')),
+    policy_digest TEXT NOT NULL,
+    head_sha TEXT,
+    matched_files TEXT,
+    matched_digest TEXT,
+    context_fingerprint TEXT,
+    state TEXT NOT NULL
+        CHECK(state IN ('awaiting','approved','rejected','expired',
+                        'invalidated','consumed')),
+    reason TEXT,
+    decision_id TEXT,
+    actor_ref TEXT,
+    issued_at TEXT NOT NULL,
+    expires_epoch REAL NOT NULL,
+    consumed_seq INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_gate_per_work_gate
+    ON gate_requests(work_key, gate_id)
+    WHERE state IN ('awaiting','approved');
+CREATE INDEX IF NOT EXISTS gate_requests_by_work
+    ON gate_requests(work_key, seq);
+
+-- #99 — append-only gate decision history: the accepted approval, the
+-- rejection and every denied attempt, each with an enumerated reason.
+-- ``detail`` holds the operator's optional rejection text and is a
+-- detail column (left out of the default history export).
+CREATE TABLE IF NOT EXISTS gate_decisions(
+    decision_id TEXT PRIMARY KEY,
+    request_id TEXT NOT NULL,
+    work_key TEXT,
+    gate_id TEXT,
+    seq INTEGER,
+    actor_ref TEXT NOT NULL,
+    chat_ref TEXT,
+    verdict TEXT,
+    outcome TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    state TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    decided_at TEXT NOT NULL,
+    detail TEXT);
+CREATE INDEX IF NOT EXISTS gate_decisions_by_request
+    ON gate_decisions(request_id, decided_at);
 """
 
 
@@ -3337,6 +3407,221 @@ class IntakeStore:
                         "invalidated_at": _utcnow()})
         return req["request_id"]
 
+    # -- declared flow gate approvals (#99, part 2 of #89) ------------------
+    #
+    # ``gate_requests``/``gate_decisions`` are a separate track from the
+    # merge approval's tables: nothing that reads ``approval_requests``
+    # (consume, merge, the merge guard, the approve stage) can ever see
+    # a gate grant. The partial unique index keeps one live request per
+    # (work, gate); every transition below runs inside the caller's
+    # ``transact`` and twins its typed event.
+
+    _GATE_REQUEST_COLS = (
+        "request_id", "work_key", "seq", "generation", "authority_key",
+        "repo_id", "gate_id", "before_stage", "binding", "policy_digest",
+        "head_sha", "matched_files", "matched_digest",
+        "context_fingerprint", "state", "reason", "decision_id",
+        "actor_ref", "issued_at", "expires_epoch", "consumed_seq",
+        "created_at", "updated_at")
+
+    _GATE_DECISION_COLS = (
+        "decision_id", "request_id", "work_key", "gate_id", "seq",
+        "actor_ref", "chat_ref", "verdict", "outcome", "reason", "state",
+        "received_at", "decided_at", "detail")
+
+    #: Gate request states that hold the (work, gate) live slot.
+    GATE_LIVE_STATES = ("awaiting", "approved")
+
+    def insert_gate_request(self, request_id, *, work_key, generation,
+                            gate_id, before_stage, binding,
+                            policy_digest, issued_at, expires_epoch,
+                            authority_key=None, repo_id=None,
+                            head_sha=None, matched_files=None,
+                            matched_digest=None, context_fingerprint=None,
+                            reason="gate-applies"):
+        """Mint one ``awaiting`` gate request and its ``gate_required``
+        event (inside ``transact``). ``reason`` is one of
+        :data:`factory_kit.events.schema.GATE_REQUIRED_REASONS`. A
+        second live request for the same (work, gate) fails on the
+        partial unique index."""
+        if reason not in _events_schema.GATE_REQUIRED_REASONS:
+            raise IntakeStoreError(
+                f"unknown gate request reason {reason!r}")
+        if binding not in _events_schema.GATE_BINDINGS:
+            raise IntakeStoreError(f"unknown gate binding {binding!r}")
+        if matched_files is not None and (
+                isinstance(matched_files, str) or
+                not all(isinstance(f, str) and f for f in matched_files)):
+            raise IntakeStoreError("gate matched_files must be a list "
+                                   "of paths")
+        seq = self.next_seq()
+        now = _utcnow()
+        files = None if matched_files is None \
+            else _json.dumps(sorted(matched_files))
+        self._q(
+            f"INSERT INTO gate_requests({','.join(self._GATE_REQUEST_COLS)})"
+            " VALUES(" + ",".join("?" * len(self._GATE_REQUEST_COLS)) + ")",
+            (request_id, work_key, seq, int(generation), authority_key,
+             repo_id, gate_id, before_stage, binding, policy_digest,
+             head_sha, files, matched_digest, context_fingerprint,
+             "awaiting", None, None, None, issued_at,
+             float(expires_epoch), None, now, now))
+        self.record_typed_event(
+            "gate_required", work_key=work_key, reason=reason,
+            properties={"request_id": request_id, "gate_id": gate_id,
+                        "generation": int(generation),
+                        "before": before_stage, "binding": binding,
+                        "policy_digest": policy_digest,
+                        "head_sha": head_sha,
+                        "matched_digest": matched_digest,
+                        "matched_count": None if matched_files is None
+                        else len(set(matched_files)),
+                        "context_fingerprint": context_fingerprint,
+                        "expires_epoch": float(expires_epoch)})
+        return seq
+
+    def transition_gate_request(self, request_id, *, expect, state,
+                                **fields):
+        """Move a gate request from one of the ``expect`` states to
+        ``state`` (inside ``transact``) — the conditional update that
+        makes decide and consume un-raceable. Only the outcome columns
+        may change; the binding is fixed at minting. Returns whether
+        the row moved."""
+        allowed = {"reason", "decision_id", "actor_ref", "consumed_seq"}
+        unknown = set(fields) - allowed
+        if unknown:
+            raise IntakeStoreError(
+                f"unknown gate-request fields {sorted(unknown)}")
+        expect = tuple(expect)
+        sets, params = ["state=?", "updated_at=?"], [state, _utcnow()]
+        for col in sorted(fields):
+            sets.append(f"{col}=?")
+            params.append(fields[col])
+        params.append(request_id)
+        params.extend(expect)
+        cur = self._q(
+            f"UPDATE gate_requests SET {', '.join(sets)}"
+            " WHERE request_id=? AND state IN ("
+            + ",".join("?" * len(expect)) + ")", params)
+        return cur.rowcount == 1
+
+    def get_gate_request(self, request_id):
+        return self._gate_request_row(self._q(
+            f"SELECT {','.join(self._GATE_REQUEST_COLS)} FROM gate_requests"
+            " WHERE request_id=?", (request_id,)).fetchone())
+
+    def live_gate_request(self, work_key, gate_id):
+        """The request holding the (work, gate) live slot, or ``None``."""
+        return self._gate_request_row(self._q(
+            f"SELECT {','.join(self._GATE_REQUEST_COLS)} FROM gate_requests"
+            " WHERE work_key=? AND gate_id=?"
+            " AND state IN ('awaiting','approved')"
+            " ORDER BY seq DESC LIMIT 1", (work_key, gate_id)).fetchone())
+
+    def live_gate_requests(self, work_key=None):
+        """Every live gate request (the sweep's input); ``work_key``
+        narrows to one work."""
+        sql = (f"SELECT {','.join(self._GATE_REQUEST_COLS)}"
+               " FROM gate_requests WHERE state IN ('awaiting','approved')")
+        params = ()
+        if work_key is not None:
+            sql += " AND work_key=?"
+            params = (work_key,)
+        return [self._gate_request_row(r)
+                for r in self._q(sql + " ORDER BY seq", params)]
+
+    def gate_request_rows(self, work_key=None, gate_id=None):
+        rows = [self._gate_request_row(r) for r in self._q(
+            f"SELECT {','.join(self._GATE_REQUEST_COLS)} FROM gate_requests"
+            " ORDER BY seq")]
+        if work_key is not None:
+            rows = [r for r in rows if r["work_key"] == work_key]
+        if gate_id is not None:
+            rows = [r for r in rows if r["gate_id"] == gate_id]
+        return rows
+
+    def insert_gate_decision(self, decision_id, *, request_id, actor_ref,
+                             outcome, reason, state, received_at,
+                             decided_at, work_key=None, gate_id=None,
+                             chat_ref=None, verdict=None, detail=None):
+        """Append one gate decision row and its ``gate_decided`` event
+        (inside ``transact``). ``outcome`` and ``reason`` are
+        enumerated (:data:`~factory_kit.events.schema.GATE_DECISION_OUTCOMES`,
+        :data:`~factory_kit.events.schema.GATE_DECISION_REASONS`); the
+        event never carries ``detail``."""
+        if outcome not in _events_schema.GATE_DECISION_OUTCOMES:
+            raise IntakeStoreError(f"unknown gate outcome {outcome!r}")
+        if reason not in _events_schema.GATE_DECISION_REASONS:
+            raise IntakeStoreError(
+                f"unknown gate decision reason {reason!r}")
+        if verdict not in (None, "approve", "reject"):
+            verdict = None
+        self._q(
+            f"INSERT INTO gate_decisions({','.join(self._GATE_DECISION_COLS)})"
+            " VALUES(" + ",".join("?" * len(self._GATE_DECISION_COLS)) + ")",
+            (decision_id, request_id, work_key, gate_id, self.next_seq(),
+             actor_ref, chat_ref, verdict, outcome, reason, state,
+             received_at, decided_at, detail))
+        self.record_typed_event(
+            "gate_decided", work_key=work_key, reason=reason,
+            properties={"request_id": request_id,
+                        "decision_id": decision_id, "gate_id": gate_id,
+                        "actor_ref": actor_ref, "chat_ref": chat_ref,
+                        "verdict": verdict, "outcome": outcome,
+                        "decided_at": decided_at})
+
+    def set_gate_decision_state(self, decision_id, state):
+        """Advance the winning decision's consumed/revoked lifecycle
+        (inside ``transact``); outcome, verdict and reason never
+        change."""
+        self._q("UPDATE gate_decisions SET state=? WHERE decision_id=?",
+                (state, decision_id))
+
+    def gate_decision_rows(self, request_id=None, work_key=None):
+        rows = [dict(zip(self._GATE_DECISION_COLS, r)) for r in self._q(
+            f"SELECT {','.join(self._GATE_DECISION_COLS)}"
+            " FROM gate_decisions ORDER BY seq")]
+        if request_id is not None:
+            rows = [r for r in rows if r["request_id"] == request_id]
+        if work_key is not None:
+            rows = [r for r in rows if r["work_key"] == work_key]
+        return rows
+
+    def invalidate_gate_tx(self, req, reason, *, state="invalidated"):
+        """Retire one live gate request (inside ``transact``): its state
+        and enumerated reason, the winning decision's ``revoked`` mark
+        and the ``gate_invalidated`` event. Returns whether a live row
+        moved (a request already retired is left as it is)."""
+        if reason not in _events_schema.GATE_INVALIDATION_REASONS:
+            raise IntakeStoreError(
+                f"unknown gate invalidation reason {reason!r}")
+        if state not in ("invalidated", "expired"):
+            raise IntakeStoreError(f"not a gate lapse state {state!r}")
+        moved = self.transition_gate_request(
+            req["request_id"], expect=self.GATE_LIVE_STATES, state=state,
+            reason=reason)
+        if not moved:
+            return False
+        if req.get("decision_id"):
+            self.set_gate_decision_state(req["decision_id"], "revoked")
+        self.record_typed_event(
+            "gate_invalidated", work_key=req["work_key"], reason=reason,
+            properties={"request_id": req["request_id"],
+                        "gate_id": req["gate_id"],
+                        "prior_state": req["state"],
+                        "decision_id": req.get("decision_id"),
+                        "head_sha": req.get("head_sha")})
+        return True
+
+    @classmethod
+    def _gate_request_row(cls, row):
+        if row is None:
+            return None
+        out = dict(zip(cls._GATE_REQUEST_COLS, row))
+        if out["matched_files"] is not None:
+            out["matched_files"] = _json.loads(out["matched_files"])
+        return out
+
     @classmethod
     def _approval_request_row(cls, row):
         if row is None:
@@ -3909,6 +4194,8 @@ class IntakeStore:
         ("alerts", "identity"),
         ("notification_outbox", "work_key"),
         ("plan_records", "work_key"),
+        ("gate_requests", "work_key"),
+        ("gate_decisions", "work_key"),
     )
 
     def export_history(self, authority_key):
