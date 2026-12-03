@@ -10,7 +10,9 @@
   failures, target-stage preconditions); the existing driver walkthroughs
   unchanged. Gates (#98): `tests/test_config_flow.py` (gate rejections,
   the five example gates, digests), `tests/policy/test_globs.py`,
-  `tests/policy/test_gate_matchers.py`.
+  `tests/policy/test_gate_matchers.py`. This repository's own gates
+  (#101): `tests/test_config_flow.py` (`OwnManifestGates`,
+  `ReferenceGateKeys`).
 
 ## Problem
 
@@ -232,7 +234,8 @@ each login in its `github_actors` spelling, the exact value
 `schema.is_execution_authorized` compares, and drops duplicates that
 differ only in case, so a spelling-only edit does not rekey the digest.
 A login that matches two `github_actors` entries differing only in
-case fails as ambiguous.
+case fails as ambiguous. Any one `require` login approves the gate's
+request; a gate needs one approval, not one from each login.
 
 ### Effective shape and digest
 
@@ -370,6 +373,72 @@ before it and either clears the stage, holds the work or parks it.
   its live request ids. A gate request past its expiry is flagged
   `gate-expired`.
 
+## This repository's gates (#101)
+
+Part 4 of #89. factory-kit's own `.factory-kit.yml` is `factory_kit: 2`
+and declares one gate:
+
+```yaml
+flow:
+  gates:
+    security-areas:
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py"]
+      before: merge
+      require: [luongnv89]
+```
+
+- **One gate, before `merge`.** A change under the approval, merge or
+  intake packages, or to the manifest schema, waits for `luongnv89` to
+  approve one gate request. One gate keeps it to one request per change,
+  however many of the four areas it touches. The gate is before `merge`
+  because a `paths` gate before `implement` needs the plan stage (#82),
+  which does not exist yet and would fail validation.
+- **It is enforced as it lands.** The holds (#100) are on main, so the
+  first change to these paths after this one waits in `awaiting-gate`
+  before `merge`.
+- **The policy digest moved.** Going from schema 1 to 2 and adding the
+  gate changed this repository's `policy_digest`. Approvals bound to the
+  old digest lapse (`policy-changed`), and the registration holds work
+  until the new digest is authorized as its next generation. Run
+  `setup upgrade` and `setup migrate` before `setup readiness`; the
+  operator steps and a known limitation are in
+  `docs/recipes/operations.md` (*Flow gates*).
+- **The reference manifest documents every key.**
+  `docs/examples/reference.factory-kit.yml` describes `paths`, `labels`,
+  `max_changed_lines`, `max_changed_files`, `when`, `before` and
+  `require`, and its commented schema-2 example uses each one. The
+  documentation is comments only, so the reference digests stay pinned.
+
+### Gate semantics, in one place
+
+- **Gates stack; they never substitute.** Each applying gate needs its
+  own approval, and a work waits until every gate before its stage is
+  approved. A gate grant lives in `gate_requests`, which no merge path
+  reads, so approving a gate before `merge` never satisfies the merge
+  approval. The merge request is minted only after every merge gate is
+  consumed, and the merge approval is still required
+  (`tests/run/test_driver.py`,
+  `test_gate_holds_before_merge_and_the_merge_approval_stays`;
+  `tests/approval/test_gate_isolation.py`).
+- **Semantic gates only add.** A `when:` gate applies unless its
+  classifier answers an explicit "no"; an error, an unclear answer or no
+  classifier at all applies it. No answer can remove a deterministic
+  gate or the merge approval.
+- **Labels only add.** A `labels` matcher can add a gate but never
+  satisfy one, because anyone with triage rights can set an issue label.
+  Only a login in the gate's `require` list, verified by the remote, can
+  approve it.
+
+### Known limitation: one GitHub login (#70)
+
+While the operator and the factory share one GitHub login (#70), a gate
+is the operator approving their own factory's work. The verified-login
+and `require` checks prove that `luongnv89` decided, not that someone
+other than the account that published the change reviewed it. This is
+documented, not worked around: no second account is faked and no check
+is relaxed. A separate factory identity (#70) is what makes the gate an
+independent review.
+
 ## yamlmini
 
 `factory_kit/config/yamlmini.py` forbids lists of mappings, so stages,
@@ -380,6 +449,7 @@ kit stays stdlib-only.
 
 ## Not in this change
 
-- Enforcing declared gates — the driver and lane hooks that mint and
-  spend gate approvals (part 3 of #89, #100: *Gate holds*).
-- The triage and plan stages themselves — #81, #82.
+- The triage and plan stages themselves — #81, #82. Until the plan
+  stage exists, a `paths` gate can only sit before `review` or a later
+  stage.
+- A factory GitHub identity separate from the operator's — #70.

@@ -34,6 +34,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modules `factory_kit.policy.globs` (the shared `**`-aware glob matcher)
   and `factory_kit.policy.gates` (`required_gates`, which can only add a
   gate). Enforcement lands in later parts of #89.
+- factory-kit's own flow gates (#101, part 4 of #89): `.factory-kit.yml` is
+  now `factory_kit: 2` and declares a `security-areas` gate before `merge`
+  for `factory_kit/approval/**`, `factory_kit/merge/**`,
+  `factory_kit/intake/**` and `factory_kit/config/schema.py`, requiring
+  `luongnv89`. `docs/examples/reference.factory-kit.yml` documents every gate
+  key in comments (its digests are unchanged).
+  `docs/decisions/declared-flow.md` records the gate semantics and the
+  shared-login limitation (#70); `docs/recipes/operations.md` covers gate
+  approve/reject and what a policy digest change does to pending approvals.
+  **Operator note:** this changes the repository's `policy_digest`. Approvals
+  pending under the old digest lapse (`policy-changed`), and the registration
+  holds work until the new digest is authorized as its next generation. Run
+  `setup upgrade` and `setup migrate --accepted-by` before `setup readiness`:
+  a pending policy recorded by `setup apply` or `setup readiness` first is not
+  cleared by `migrate` today, and gate and merge requests keep lapsing.
 - Stage view (#90): `diagnostics.views.stage_view` groups work by flow stage
   with age in stage, attempts against `limits.implementation_attempts`, the
   last event and the state reason, and flags stuck items (parked or

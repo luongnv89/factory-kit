@@ -158,6 +158,35 @@ endpoint:
 #     An enabled triage stage needs the optional runtime.roles.triage
 #     role and issue-triage in skills.approved. Declaring none of these
 #     keys keeps the manifest's policy digest unchanged.
+#   - flow.gates (#89) names who must approve before a stage when a
+#     change matches. Each gate is a named map with these keys:
+#       paths — non-empty list of globs over the changed files. "**" as
+#         a whole segment spans directories; "*" and "?" stay inside one
+#         segment; matching is case-sensitive. Quote a glob that starts
+#         with "*" (yamlmini reads a bare "*" as an alias).
+#       labels — non-empty list of issue label names, matched ignoring
+#         case. A label can add a gate but never satisfy one: anyone
+#         with triage rights can set a label.
+#       max_changed_lines — positive integer; the gate applies when
+#         added plus deleted lines are above it.
+#       max_changed_files — positive integer; the gate applies when more
+#         files than this changed.
+#       when — closed yes/no question for a classifier, at most 300
+#         characters. The gate applies unless the answer is an explicit
+#         "no"; an error or unclear answer applies it (fail closed).
+#       before — required: the stage the gate holds work before. It must
+#         be in flow.order, enabled and skipped by no transition. paths,
+#         max_changed_lines and max_changed_files need before: implement
+#         with the plan stage enabled (#82), or a later stage.
+#       require — required: non-empty list of logins from
+#         authorization.github_actors. Any one of them may approve the
+#         gate's request; one approval clears the gate:
+#         python3 -m factory_kit.run approve --repo <path> --request gate-…
+#     A gate needs at least one of paths, labels, max_changed_lines,
+#     max_changed_files or when. The matchers are alternatives: one
+#     match applies the gate. Gates only add approvals: they stack on
+#     the merge approval and never replace it. Gates are policy, so
+#     editing one changes policy_digest and lapses pending approvals.
 #
 # factory_kit: 2
 # flow:
@@ -195,4 +224,21 @@ endpoint:
 #       from: triage
 #       to: implement
 #       when: "Is the issue small, unambiguous and limited to one module? (yes/no)"
-#   gates: {}
+#   gates:
+#     sensitive-areas:
+#       paths: ["src/lib/auth/**", "migrations/**", "**/schema.prisma"]
+#       before: merge
+#       require: [luongnv89]
+#     large-change:
+#       max_changed_lines: 400
+#       max_changed_files: 25
+#       before: merge
+#       require: [luongnv89]
+#     needs-design:
+#       labels: [needs-design]
+#       before: review
+#       require: [luongnv89]
+#     risky-by-classifier:
+#       when: "Does the change alter authentication, authorization or data deletion? (yes/no)"
+#       before: merge
+#       require: [luongnv89]

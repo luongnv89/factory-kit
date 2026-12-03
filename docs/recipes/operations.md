@@ -90,6 +90,94 @@ remote mutation, then converges on the identity-owned remote object:
 - **Remote unavailable** → the pass defers honestly and retries with
   bounded backoff; intents stay `recorded`, nothing is claimed applied.
 
+## Flow gates — approve, reject and digest changes (#89)
+
+A manifest can declare gates under `flow.gates` (schema 2,
+`docs/decisions/declared-flow.md`). A gate holds a work in
+`awaiting-gate` before its stage until one login from its `require`
+list approves its request. factory-kit's own manifest gates changes under
+`factory_kit/approval/**`, `factory_kit/merge/**`,
+`factory_kit/intake/**` and `factory_kit/config/schema.py` before
+`merge`.
+
+**Find the request.** The stage view lists held work under the stage
+its gate is before, with its live request ids. Gate request ids start
+`gate-`; merge request ids do not.
+
+```bash
+python3 -m factory_kit.run status --repo /path/to/project [--json]
+```
+
+**Approve or reject it.** The same commands decide merge requests; a
+`gate-…` id goes to the gate track and any other id to the merge
+approval (`tests/run/test_gate_cli.py`).
+
+```bash
+python3 -m factory_kit.run approve --repo /path/to/project \
+    --request gate-<id> [--actor <login>]
+python3 -m factory_kit.run reject --repo /path/to/project \
+    --request gate-<id> [--actor <login>] [--reason "<text>"]
+```
+
+- The decider is the credential's verified GitHub login. An `--actor`
+  that differs from it, or a login outside `authorization.github_actors`,
+  is denied `forged-actor`; a login the execution policy does not
+  authorize is denied `not-authorized`, and one outside the gate's
+  `require` list `not-required-approver`. Exit `0` decided, `1` denied.
+- An approval is one-use. Once every gate before the stage is approved,
+  the grants are spent and the stage runs. A gate before `merge` never
+  replaces the merge approval: the merge request is minted after the
+  gates are spent and still needs its own `approve`.
+- A rejection parks the work with `gate-rejected:<gate>` and is not
+  asked again for the same binding. `--reason` stays in the decision
+  row's detail column, which the default history export leaves out.
+  To try again, authorize a new generation with
+  `python3 -m factory_kit.run retry --repo /path/to/project --issue N`.
+- A request lapses when it expires (`endpoint.merge.approval_expiry_minutes`),
+  when the issue is edited (a gate before `implement` or earlier), when
+  a new head changes the gate's matched files, and when the policy
+  changes. The work parks with `gate-lapsed:<gate>:<reason>`, and the
+  stage view flags an expired request `gate-expired`
+  (`tests/approval/test_gates.py`, `TestInvalidation`;
+  `tests/diagnostics/test_stage_view.py`).
+
+**What a policy digest change does.** Gates are policy: every gate
+field, and the manifest's schema version, is inside `policy_digest`.
+Editing them moves the digest, and no approval carries across.
+
+- Gate and merge requests bind the `policy_digest` they were minted
+  under. Under a different digest a gate request lapses with
+  `policy-changed` at decide, at spend and in the sweep
+  (`tests/approval/test_gates.py`, `test_a_policy_digest_change`); a
+  merge request lapses with `stale-config`.
+- When the registration sees the new digest without an authorization,
+  it parks active work (`policy-change-unauthorized`) and records a
+  pending policy (`tests/test_config_registration.py`,
+  `test_reregister_with_policy_drift_is_not_silent`). While that is
+  pending, no gate request is minted (`policy-changed`) and live gate
+  and merge requests lapse.
+- Authorize the new digest with the reviewed upgrade, in this order
+  ([upgrade-repair.md](upgrade-repair.md)): `setup upgrade` with the
+  new manifest, then `setup migrate --accepted-by`, then
+  `setup readiness`. `migrate` binds the new digest as the next
+  generation, so the readiness run after it sees no drift and records
+  nothing pending. Work bound to the old generation must be re-bound,
+  and its gates are requested again under the new digest. Approve those
+  new requests; the old ids stay lapsed.
+- **Known limitation: do not run `setup apply` or `setup readiness`
+  with the changed manifest before `migrate`.** Either one records the
+  pending policy, and `migrate` does not clear it today: it mints the
+  generation through `RegistrationStore.authorize_generation`, which
+  leaves `pending_policy` in place, and no CLI command removes it.
+  While it stays, no gate request is minted (`policy-changed`) and live
+  gate and merge requests lapse, even after `migrate`. Clearing it
+  needs a follow-up fix in `RegistrationStore`.
+
+factory-kit's own move to schema 2 with gates (#101) is such a change:
+any approval pending when it lands lapses, and the registration's
+recorded digest moves at the next authorized generation. Run
+`setup upgrade` and `setup migrate` before `setup readiness`.
+
 ## Troubleshooting quick table
 
 | Symptom | Check | Honest outcome |
@@ -101,3 +189,5 @@ remote mutation, then converges on the identity-owned remote object:
 | Duplicate PRs on the remote | `duplicate-remote-pr` alert | parked; resolve remote, re-recover |
 | Telegram silent | `notification_outbox` pending rows | outbox is durable; delivery retries are bounded |
 | Approval never consumed | `approval_requests.state` + `reason` | expired/invalidated rows stay auditable |
+| Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
+| Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |
