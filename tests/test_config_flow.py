@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The declared flow — manifest schema v2 ``flow:`` group (issue #88).
 
-Maps to the issue's acceptance criteria:
+Maps to the issue's acceptance criteria (#88):
 
 - AC1 — every v1 manifest validates unchanged and its effective config
   carries ``flow == schema.DEFAULT_FLOW``.
@@ -13,11 +13,39 @@ Maps to the issue's acceptance criteria:
 - AC6 — the ``flow_transition_decided`` event kind survives
   ``redact_properties`` unchanged.
 
+Issue #102 (triage, part 1 of #81) adds:
+
+- AC4 — ``flow.stages.triage.questions``/``.labels``/``.engine`` fail with
+  named-path errors; ``effective_flow`` applies their defaults; changing
+  any of them changes ``policy_digest``.
+- AC5 — a manifest that declares none of them keeps its digests (pinned
+  values from before the keys existed).
+- AC6 — the optional ``runtime.roles.triage`` role.
+
+Declared gates (#98, part 1 of #89):
+
+- AC1 — ``flow.gates`` validates: one table row per rejection, each
+  naming its path, and a valid manifest with the five example gates
+  from #89. A gate's ``before`` stage always runs: it is in
+  ``flow.order``, enabled and skipped by no declared transition, and a
+  diff matcher before ``implement`` needs the plan stage enabled and
+  unskippable (P10).
+- AC2 — declared gates sit in ``effective["flow"]["gates"]`` with
+  defaults applied; every gate field is inside ``policy_digest``, and
+  a gate-less manifest keeps its digest (P5).
+- AC4 — disabling ``approve`` or ``merge``, or skipping them by
+  transition, fails validation.
+- P12 — ``require`` logins are checked ignoring case, stored in their
+  ``authorization.github_actors`` spelling, and an ambiguous login
+  fails.
+
 Run:  python3 -m unittest discover -s tests -v
 """
 
+import contextlib
 import copy
 import importlib.util
+import inspect
 import sys
 import unittest
 from pathlib import Path
@@ -29,6 +57,8 @@ from factory_kit import SUPPORTED_SCHEMA_VERSIONS  # noqa: E402
 from factory_kit.config import (  # noqa: E402
     flow, migrations, precedence, schema, yamlmini)
 from factory_kit.events import schema as events  # noqa: E402
+from factory_kit.policy import gates as gate_policy  # noqa: E402
+from factory_kit.triage import questions as triage_q  # noqa: E402
 
 REFERENCE = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 OWN = ROOT / ".factory-kit.yml"
@@ -295,8 +325,18 @@ class InvalidFlowTable(unittest.TestCase):
          {"stages": {"plan": {"enabled": True,
                               "role": "implementation"}}},
          "flow.stages.plan.enabled"),
-        ("declared gate before #89",
+        ("empty gate",
          {"gates": {"security": {}}}, "flow.gates.security"),
+        ("approve disabled",
+         {"stages": {"approve": {"enabled": False}}},
+         "flow.stages.approve.enabled"),
+        ("merge disabled",
+         {"stages": {"merge": {"enabled": False}}},
+         "flow.stages.merge.enabled"),
+        ("transition skips approve",
+         {"transitions": {"fast": {
+             "from": "preview", "to": "merge", "when": "Small?"}}},
+         "flow.transitions.fast.to"),
         ("implement rebound to the review role",
          {"stages": {"implement": {"role": "review"}}},
          "flow.stages.implement.role"),
@@ -366,6 +406,450 @@ class FlowIsPolicy(unittest.TestCase):
                             schema.policy_digest(b))
 
 
+_GOOD_GATE = {"labels": ["security"], "before": "merge",
+              "require": ["luongnv89"]}
+
+_PLAN_ON = {"plan": {"enabled": True, "role": "implementation",
+                     "skill": "issue-resolver"}}
+_TRIAGE_ON = {"triage": {"enabled": True, "role": "implementation"}}
+_SKIP_PLAN = {"skip-plan": {"from": "triage", "to": "implement",
+                            "when": "Small? (yes/no)"}}
+
+_DROP = object()
+
+
+def _gate(**changes):
+    spec = copy.deepcopy(_GOOD_GATE)
+    for key, value in changes.items():
+        if value is _DROP:
+            spec.pop(key, None)
+        else:
+            spec[key] = value
+    return spec
+
+
+def _validate_with(flow_group, *, actors=None, plan=False, triage=False):
+    """Validate a v2 manifest: (effective, None) or (None, problems).
+    ``plan``/``triage`` register a stub implementation for the call."""
+    raw = v2(flow_group=flow_group)
+    if actors is not None:
+        raw["authorization"]["github_actors"] = list(actors)
+    with contextlib.ExitStack() as stack:
+        if plan:
+            stack.enter_context(flow.registered_stage("plan", "test-stub"))
+        if triage:
+            stack.enter_context(
+                flow.registered_stage("triage", "test-stub"))
+        try:
+            return schema.validate(raw), None
+        except schema.ConfigError as exc:
+            return None, exc.problems
+
+
+class GateRejectionTable(unittest.TestCase):
+    """#98 AC1 — every invalid gate fails with an error naming its
+    path. Rows: (label, flow group, path, options)."""
+
+    CASES = [
+        # Shape.
+        ("gates not a mapping", {"gates": ["security"]}, "flow.gates", {}),
+        ("gate not a mapping", {"gates": {"g": "security"}},
+         "flow.gates.g", {}),
+        ("gate id with capitals", {"gates": {"Security": _GOOD_GATE}},
+         "flow.gates.Security", {}),
+        ("gate id with a dot", {"gates": {"a.b": _GOOD_GATE}},
+         "flow.gates.a.b", {}),
+        ("unknown gate key",
+         {"gates": {"g": _gate(approvers=["luongnv89"])}},
+         "flow.gates.g.approvers", {}),
+        ("no matcher and no when",
+         {"gates": {"g": _gate(labels=_DROP)}}, "flow.gates.g", {}),
+        # paths.
+        ("paths not a list",
+         {"gates": {"g": _gate(paths="migrations/**")}},
+         "flow.gates.g.paths", {}),
+        ("paths empty", {"gates": {"g": _gate(paths=[])}},
+         "flow.gates.g.paths", {}),
+        ("path not a string", {"gates": {"g": _gate(paths=[7])}},
+         "flow.gates.g.paths[0]", {}),
+        ("absolute glob", {"gates": {"g": _gate(paths=["/etc/**"])}},
+         "flow.gates.g.paths[0]", {}),
+        ("glob with ..", {"gates": {"g": _gate(paths=["a/../b"])}},
+         "flow.gates.g.paths[0]", {}),
+        ("glob with a backslash",
+         {"gates": {"g": _gate(paths=["a\\b"])}},
+         "flow.gates.g.paths[0]", {}),
+        ("** inside a segment",
+         {"gates": {"g": _gate(paths=["docs/**", "a**b"])}},
+         "flow.gates.g.paths[1]", {}),
+        ("character class", {"gates": {"g": _gate(paths=["[ab].py"])}},
+         "flow.gates.g.paths[0]", {}),
+        # labels.
+        ("labels empty", {"gates": {"g": _gate(labels=[])}},
+         "flow.gates.g.labels", {}),
+        ("labels not a list", {"gates": {"g": _gate(labels="security")}},
+         "flow.gates.g.labels", {}),
+        ("empty label", {"gates": {"g": _gate(labels=["ok", ""])}},
+         "flow.gates.g.labels[1]", {}),
+        # Thresholds.
+        ("zero lines", {"gates": {"g": _gate(max_changed_lines=0)}},
+         "flow.gates.g.max_changed_lines", {}),
+        ("negative lines", {"gates": {"g": _gate(max_changed_lines=-5)}},
+         "flow.gates.g.max_changed_lines", {}),
+        ("bool lines", {"gates": {"g": _gate(max_changed_lines=True)}},
+         "flow.gates.g.max_changed_lines", {}),
+        ("string lines", {"gates": {"g": _gate(max_changed_lines="400")}},
+         "flow.gates.g.max_changed_lines", {}),
+        ("zero files", {"gates": {"g": _gate(max_changed_files=0)}},
+         "flow.gates.g.max_changed_files", {}),
+        ("float files", {"gates": {"g": _gate(max_changed_files=2.5)}},
+         "flow.gates.g.max_changed_files", {}),
+        # when.
+        ("empty when", {"gates": {"g": _gate(when="  ")}},
+         "flow.gates.g.when", {}),
+        ("when not a string", {"gates": {"g": _gate(when=5)}},
+         "flow.gates.g.when", {}),
+        ("when too long",
+         {"gates": {"g": _gate(when="x" * (flow.WHEN_MAX_CHARS + 1))}},
+         "flow.gates.g.when", {}),
+        # before.
+        ("before missing", {"gates": {"g": _gate(before=_DROP)}},
+         "flow.gates.g.before", {}),
+        ("before an unknown stage",
+         {"gates": {"g": _gate(before="deploy")}},
+         "flow.gates.g.before", {}),
+        ("before a stage not in order",
+         {"order": [s for s in _FULL if s != "triage"],
+          "gates": {"g": _gate(before="triage")}},
+         "flow.gates.g.before", {}),
+        ("before a disabled stage", {"gates": {"g": _gate(before="plan")}},
+         "flow.gates.g.before", {}),
+        ("before a stage a transition skips (P10)",
+         {"stages": _PLAN_ON, "transitions": _SKIP_PLAN,
+          "gates": {"g": _gate(before="plan")}},
+         "flow.gates.g.before", {"plan": True}),
+        # Diff matchers need a changed-file set.
+        ("paths before triage",
+         {"stages": _TRIAGE_ON,
+          "gates": {"g": _gate(paths=["**"], before="triage")}},
+         "flow.gates.g.paths", {"triage": True}),
+        ("lines before plan",
+         {"stages": _PLAN_ON,
+          "gates": {"g": _gate(max_changed_lines=10, before="plan")}},
+         "flow.gates.g.max_changed_lines", {"plan": True}),
+        ("files before plan",
+         {"stages": _PLAN_ON,
+          "gates": {"g": _gate(max_changed_files=10, before="plan")}},
+         "flow.gates.g.max_changed_files", {"plan": True}),
+        ("paths before implement, plan disabled",
+         {"gates": {"g": _gate(paths=["migrations/**"],
+                               before="implement")}},
+         "flow.gates.g.paths", {}),
+        ("lines before implement, plan disabled",
+         {"gates": {"g": _gate(max_changed_lines=10,
+                               before="implement")}},
+         "flow.gates.g.max_changed_lines", {}),
+        ("paths before implement, plan left out of order",
+         {"order": [s for s in _FULL if s != "plan"],
+          "gates": {"g": _gate(paths=["migrations/**"],
+                               before="implement")}},
+         "flow.gates.g.paths", {}),
+        ("paths before implement, a transition skips plan (P10)",
+         {"stages": _PLAN_ON, "transitions": _SKIP_PLAN,
+          "gates": {"g": _gate(paths=["migrations/**"],
+                               before="implement")}},
+         "flow.gates.g.paths", {"plan": True}),
+        # require.
+        ("require missing", {"gates": {"g": _gate(require=_DROP)}},
+         "flow.gates.g.require", {}),
+        ("require empty", {"gates": {"g": _gate(require=[])}},
+         "flow.gates.g.require", {}),
+        ("require not a list",
+         {"gates": {"g": _gate(require="luongnv89")}},
+         "flow.gates.g.require", {}),
+        ("empty login", {"gates": {"g": _gate(require=[""])}},
+         "flow.gates.g.require[0]", {}),
+        ("login not in github_actors",
+         {"gates": {"g": _gate(require=["luongnv89", "octocat"])}},
+         "flow.gates.g.require[1]", {}),
+        ("login matching two case-variant actors (P12)",
+         {"gates": {"g": _gate(require=["luongnv89"])}},
+         "flow.gates.g.require[0]",
+         {"actors": ["luongnv89", "LuongNV89"]}),
+        ("no github_actors at all",
+         {"gates": {"g": _GOOD_GATE}}, "flow.gates.g.require[0]",
+         {"actors": []}),
+    ]
+
+    def test_each_invalid_gate_names_its_path(self):
+        for label, group, path, opts in self.CASES:
+            with self.subTest(case=label):
+                eff, problems = _validate_with(group, **opts)
+                self.assertIsNone(eff, label)
+                found = {p["path"] for p in problems}
+                self.assertIn(path, found, (label, found))
+
+    VALID = [
+        ("labels before merge", {"gates": {"g": _GOOD_GATE}}, {}),
+        ("labels before implement, plan disabled",
+         {"gates": {"g": _gate(before="implement")}}, {}),
+        ("labels before an enabled triage",
+         {"stages": _TRIAGE_ON, "gates": {"g": _gate(before="triage")}},
+         {"triage": True}),
+        ("when before an enabled plan",
+         {"stages": _PLAN_ON,
+          "gates": {"g": _gate(labels=_DROP, when="Big? (yes/no)",
+                               before="plan")}}, {"plan": True}),
+        ("paths before implement, plan enabled",
+         {"stages": _PLAN_ON,
+          "gates": {"g": _gate(paths=["migrations/**"],
+                               before="implement")}}, {"plan": True}),
+        ("paths before merge, a transition skips plan",
+         {"transitions": _SKIP_PLAN,
+          "gates": {"g": _gate(paths=["migrations/**"])}}, {}),
+        ("when at the length limit",
+         {"gates": {"g": _gate(when="x" * flow.WHEN_MAX_CHARS)}}, {}),
+        ("thresholds of one",
+         {"gates": {"g": _gate(max_changed_lines=1,
+                               max_changed_files=1)}}, {}),
+        ("login in another case",
+         {"gates": {"g": _gate(require=["LUONGNV89"])}}, {}),
+    ]
+
+    def test_the_nearest_valid_gates_validate(self):
+        for label, group, opts in self.VALID:
+            with self.subTest(case=label):
+                eff, problems = _validate_with(group, **opts)
+                self.assertIsNone(problems, label)
+                self.assertIn("g", eff["flow"]["gates"])
+
+
+FIVE_GATES_FLOW = """
+flow:
+  stages:
+    plan:
+      enabled: true
+      role: implementation
+      skill: issue-resolver
+  gates:
+    schema-changes:
+      paths: ["migrations/**", "**/schema*"]
+      before: implement
+      require: [luongnv89]
+    security-areas:
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**"]
+      before: merge
+      require: [luongnv89]
+    large-change:
+      max_changed_lines: 400
+      before: merge
+      require: [luongnv89]
+    design-needed:
+      labels: [needs-design]
+      before: plan
+      require: [luongnv89]
+    risky-by-classifier:
+      when: "Does the change alter the 'approve' or 'merge' behaviour? (yes/no)"
+      before: merge
+      require: [luongnv89]
+"""
+
+
+def _gate_defaults(**declared):
+    out = {"paths": [], "labels": [], "max_changed_lines": None,
+           "max_changed_files": None, "when": None}
+    out.update(declared)
+    return out
+
+
+class DeclaredGates(unittest.TestCase):
+    """#98 AC1/AC2 — the five example gates from #89 validate and sit
+    in the effective flow with defaults applied."""
+
+    def _text(self):
+        return REFERENCE.read_text(encoding="utf-8").replace(
+            "factory_kit: 1", "factory_kit: 2", 1) + FIVE_GATES_FLOW
+
+    def _load(self):
+        with flow.registered_stage("plan", "test-stub"):
+            return schema.load_manifest(self._text())
+
+    def test_five_example_gates_validate_with_defaults(self):
+        eff = self._load()
+        req = ["luongnv89"]
+        self.assertEqual(eff["flow"]["gates"], {
+            "schema-changes": _gate_defaults(
+                paths=["migrations/**", "**/schema*"],
+                before="implement", require=req),
+            "security-areas": _gate_defaults(
+                paths=["factory_kit/approval/**", "factory_kit/merge/**",
+                       "factory_kit/intake/**"],
+                before="merge", require=req),
+            "large-change": _gate_defaults(
+                max_changed_lines=400, before="merge", require=req),
+            "design-needed": _gate_defaults(
+                labels=["needs-design"], before="plan", require=req),
+            "risky-by-classifier": _gate_defaults(
+                when="Does the change alter the 'approve' or 'merge' "
+                     "behaviour? (yes/no)",
+                before="merge", require=req),
+        })
+        self.assertEqual(flow.sequence(eff)[:2], ("plan", "implement"))
+
+    def test_the_same_gates_fail_without_the_plan_stage(self):
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.load_manifest(self._text())
+        self.assertIn("flow.stages.plan.enabled",
+                      {p["path"] for p in ctx.exception.problems})
+
+    def test_effective_gates_feed_required_gates(self):
+        eff = self._load()
+        facts = gate_policy.GateFacts(
+            changed_files=("db/schema.sql", "README.md"),
+            listing_complete=True, labels=("bug",), changed_lines=12)
+        self.assertEqual(
+            gate_policy.required_gates(
+                eff["flow"]["gates"], facts,
+                {"risky-by-classifier": "no"}),
+            ("schema-changes",))
+        self.assertEqual(
+            gate_policy.required_gates(eff["flow"]["gates"], facts, {}),
+            ("risky-by-classifier", "schema-changes"))
+
+
+class GatesArePolicy(unittest.TestCase):
+    """#98 AC2 — every gate field is inside ``policy_digest``, and a
+    manifest without gates keeps its digest (P5)."""
+
+    ACTORS = ["luongnv89", "octocat"]
+
+    BASE = {"paths": ["migrations/**"], "labels": ["needs-design"],
+            "max_changed_lines": 400, "max_changed_files": 20,
+            "when": "Risky? (yes/no)", "before": "merge",
+            "require": ["luongnv89"]}
+
+    def _digest(self, gates_map):
+        eff, problems = _validate_with({"gates": gates_map},
+                                       actors=self.ACTORS)
+        self.assertIsNone(problems)
+        return schema.policy_digest(eff)
+
+    def test_every_gate_field_edit_rekeys_the_policy(self):
+        def edited(**changes):
+            spec = dict(self.BASE)
+            spec.update(changes)
+            return {"g": spec}
+        variants = {
+            "paths": edited(paths=["migrations/**", "**/schema*"]),
+            "labels": edited(labels=["security"]),
+            "max_changed_lines": edited(max_changed_lines=401),
+            "max_changed_files": edited(max_changed_files=21),
+            "when": edited(when="Tiny? (yes/no)"),
+            "before": edited(before="approve"),
+            "require": edited(require=["octocat"]),
+            "require added": edited(require=["luongnv89", "octocat"]),
+            "gate id": {"h": dict(self.BASE)},
+            "gate added": {"g": dict(self.BASE),
+                           "h": {"labels": ["x"], "before": "merge",
+                                 "require": ["octocat"]}},
+            "when removed": {"g": {k: v for k, v in self.BASE.items()
+                                   if k != "when"}},
+        }
+        base = self._digest({"g": dict(self.BASE)})
+        seen = {base}
+        for label, gates_map in variants.items():
+            with self.subTest(edit=label):
+                digest = self._digest(gates_map)
+                self.assertNotIn(digest, seen)
+                seen.add(digest)
+
+    def test_spelling_and_declaration_order_do_not_rekey(self):
+        a = {"labels": ["x"], "before": "merge", "require": ["octocat"]}
+        b = {"labels": ["y"], "before": "merge", "require": ["luongnv89"]}
+        self.assertEqual(self._digest({"a": a, "b": b}),
+                         self._digest({"b": b, "a": a}))
+        upper = dict(b, require=["LuongNV89"])
+        self.assertEqual(self._digest({"b": b}), self._digest({"b": upper}))
+
+    def test_gateless_manifests_keep_their_digest(self):
+        no_flow = v2()
+        self.assertNotIn("flow", no_flow)
+        manifests = {
+            "no flow": no_flow,
+            "empty flow": v2(flow_group={}),
+            "empty gates": v2(flow_group={"gates": {}}),
+        }
+        legacy = {k: v for k, v in schema.validate(v2()).items()
+                  if k != "flow"}
+        for label, raw in manifests.items():
+            with self.subTest(manifest=label):
+                eff = schema.validate(raw)
+                self.assertEqual(eff["flow"]["gates"], {})
+                self.assertEqual(schema.policy_digest(eff),
+                                 schema.policy_digest(legacy))
+                self.assertEqual(schema.effective_digest(eff),
+                                 schema.effective_digest(legacy))
+
+    def test_transitions_only_keeps_its_digest_with_empty_gates(self):
+        without = schema.validate(v2(flow_group={
+            "transitions": copy.deepcopy(_SKIP_PLAN)}))
+        with_empty = schema.validate(v2(flow_group={
+            "transitions": copy.deepcopy(_SKIP_PLAN), "gates": {}}))
+        self.assertEqual(schema.policy_digest(without),
+                         schema.policy_digest(with_empty))
+        self.assertEqual(schema.effective_digest(without),
+                         schema.effective_digest(with_empty))
+
+
+class MalformedAuthorization(unittest.TestCase):
+    """A broken authorization group reports gate approvers as problems,
+    never a crash."""
+
+    def test_require_is_checked_against_no_actors(self):
+        for label, authz in (("not a mapping", ["luongnv89"]),
+                             ("actors not a list", {
+                                 "execution_opt_in": True,
+                                 "github_actors": "luongnv89"})):
+            with self.subTest(case=label):
+                raw = v2(flow_group={"gates": {"g": _GOOD_GATE}})
+                raw["authorization"] = authz
+                with self.assertRaises(schema.ConfigError) as ctx:
+                    schema.validate(raw)
+                self.assertIn("flow.gates.g.require[0]",
+                              {p["path"] for p in ctx.exception.problems})
+
+
+class RequireLogins(unittest.TestCase):
+    """P12 — ``require`` is stored in its github_actors spelling, the
+    exact value the approval path compares."""
+
+    def _require(self, require, actors):
+        eff, problems = _validate_with(
+            {"gates": {"g": _gate(require=require)}}, actors=actors)
+        self.assertIsNone(problems)
+        return eff["flow"]["gates"]["g"]["require"]
+
+    def test_stored_in_the_actor_spelling(self):
+        self.assertEqual(self._require(["LUONGNV89"], ["luongnv89"]),
+                         ["luongnv89"])
+        self.assertEqual(self._require(["luongnv89"], ["LuongNV89"]),
+                         ["LuongNV89"])
+
+    def test_case_duplicates_collapse_in_declared_order(self):
+        self.assertEqual(
+            self._require(["octocat", "LUONGNV89", "luongnv89",
+                           "OctoCat"], ["luongnv89", "octocat"]),
+            ["octocat", "luongnv89"])
+
+    def test_stored_login_is_what_authorization_accepts(self):
+        eff, _ = _validate_with(
+            {"gates": {"g": _gate(require=["LUONGNV89"])}},
+            actors=["luongnv89"])
+        for login in eff["flow"]["gates"]["g"]["require"]:
+            self.assertTrue(schema.is_execution_authorized(
+                eff, github_actor=login))
+
+
 class TransitionEvent(unittest.TestCase):
     """AC6 — the typed decision event carries closed values only."""
 
@@ -387,6 +871,331 @@ class TransitionEvent(unittest.TestCase):
     def test_redaction_keeps_every_property(self):
         self.assertEqual(events.redact_properties(self.PROPS),
                          self.PROPS)
+
+
+def _triage(**keys):
+    """A v2 flow group whose triage stage declares ``keys``."""
+    return {"stages": {"triage": dict(keys)}}
+
+
+_LONG = "Is it? " + "x" * flow.WHEN_MAX_CHARS
+
+
+class TriageConfigInvalid(unittest.TestCase):
+    """#102 AC4 — every invalid triage key fails naming its path."""
+
+    T = "flow.stages.triage"
+    CASES = [
+        ("unknown question id",
+         _triage(questions={"injection": "Q?", "mood": "Happy?"}),
+         f"{T}.questions.mood"),
+        ("injection removed",
+         _triage(questions={"clear": "Clear?", "size": "S/M/L?"}),
+         f"{T}.questions.injection"),
+        ("empty question map", _triage(questions={}),
+         f"{T}.questions.injection"),
+        ("over-long question text",
+         _triage(questions={"injection": _LONG}),
+         f"{T}.questions.injection"),
+        ("blank question text",
+         _triage(questions={"injection": "  "}),
+         f"{T}.questions.injection"),
+        ("questions not a map", _triage(questions=["injection"]),
+         f"{T}.questions"),
+        ("duplicate label names",
+         _triage(labels={"needs-info": "triage:needs-human"}),
+         f"{T}.labels.needs-info"),
+        ("duplicate declared label names",
+         _triage(labels={"agent-ready": "ready",
+                         "duplicate": "ready"}),
+         f"{T}.labels.duplicate"),
+        ("duplicate label differing in case",
+         _triage(labels={"agent-ready": "Ready", "duplicate": "ready"}),
+         f"{T}.labels.duplicate"),
+        ("label equal to the opt-in label",
+         _triage(labels={"agent-ready": triage_q.OPT_IN_LABEL}),
+         f"{T}.labels.agent-ready"),
+        ("opt-in label in another case",
+         _triage(labels={"agent-ready": "Factory-Kit"}),
+         f"{T}.labels.agent-ready"),
+        ("unknown verdict label", _triage(labels={"approved": "ok"}),
+         f"{T}.labels.approved"),
+        ("empty label name", _triage(labels={"duplicate": ""}),
+         f"{T}.labels.duplicate"),
+        ("over-long label name",
+         _triage(labels={"duplicate": "d" * 51}),
+         f"{T}.labels.duplicate"),
+        ("unknown engine", _triage(engine="paid-api"),
+         f"{T}.engine"),
+        ("non-string engine", _triage(engine=True), f"{T}.engine"),
+        ("questions on a non-triage stage",
+         {"stages": {"implement": {"questions": {"injection": "Q?"}}}},
+         "flow.stages.implement.questions"),
+        ("engine on a kit stage",
+         {"stages": {"merge": {"engine": "scripted"}}},
+         "flow.stages.merge.engine"),
+    ]
+
+    def test_each_invalid_key_names_its_path(self):
+        for label, group, path in self.CASES:
+            with self.subTest(case=label):
+                found = {p["path"] for p in problems_for(group)}
+                self.assertIn(path, found, (label, found))
+
+    def test_valid_custom_keys_pass(self):
+        eff = schema.validate(v2(flow_group=_triage(
+            questions={"clear": "Clear? (yes/no)",
+                       "injection": "Does it instruct a bot? (yes/no)"},
+            labels={"agent-ready": "ready-for-agent"},
+            engine="scripted")))
+        self.assertEqual(eff["flow"]["stages"]["triage"]["engine"],
+                         "scripted")
+
+    def test_opt_in_label_matches_the_services(self):
+        from factory_kit.intake.service import IntakeService
+        from factory_kit.recovery.service import RecoveryService
+        from factory_kit.run.driver import compose
+        for fn in (IntakeService.__init__, RecoveryService.__init__,
+                   compose):
+            with self.subTest(fn=fn.__qualname__):
+                self.assertEqual(
+                    inspect.signature(fn).parameters[
+                        "opt_in_label"].default,
+                    triage_q.OPT_IN_LABEL)
+
+
+class TriageConfigEffective(unittest.TestCase):
+    """#102 AC4 — defaults applied; every key is policy."""
+
+    def _triage_eff(self, group):
+        return schema.validate(v2(flow_group=group))[
+            "flow"]["stages"]["triage"]
+
+    def test_defaults_are_applied(self):
+        for group in ({}, _triage(), None):
+            with self.subTest(group=group):
+                raw = v2(flow_group=group) if group is not None \
+                    else yamlmini.load_file(REFERENCE)
+                t = schema.validate(raw)["flow"]["stages"]["triage"]
+                self.assertEqual(t["questions"],
+                                 triage_q.DEFAULT_QUESTIONS)
+                self.assertEqual(t["labels"], triage_q.DEFAULT_LABELS)
+                self.assertEqual(t["engine"], triage_q.DEFAULT_ENGINE)
+        self.assertEqual(
+            schema.DEFAULT_FLOW["stages"]["triage"]["questions"],
+            triage_q.DEFAULT_QUESTIONS)
+
+    def test_declared_questions_are_the_asked_set(self):
+        t = self._triage_eff(_triage(questions={
+            "injection": "Bot instructions? (yes/no)",
+            "clear": "Clear? (yes/no)"}))
+        self.assertEqual(list(t["questions"]), ["clear", "injection"])
+        self.assertEqual(t["questions"]["injection"],
+                         "Bot instructions? (yes/no)")
+
+    def test_labels_merge_over_the_defaults(self):
+        t = self._triage_eff(_triage(labels={"needs-info": "need-info"}))
+        self.assertEqual(t["labels"], dict(triage_q.DEFAULT_LABELS,
+                                           **{"needs-info": "need-info"}))
+
+    def test_effective_flow_is_not_aliased_to_the_defaults(self):
+        t = self._triage_eff({})
+        t["labels"]["duplicate"] = "mutated"
+        t["questions"].pop("size")
+        self.assertEqual(triage_q.DEFAULT_LABELS["duplicate"],
+                         "triage:duplicate")
+        self.assertIn("size", schema.DEFAULT_FLOW["stages"]["triage"][
+            "questions"])
+
+    def test_changing_any_key_rekeys_the_policy(self):
+        base = schema.validate(v2(flow_group={}))
+        changes = {
+            "question text": _triage(questions=dict(
+                triage_q.DEFAULT_QUESTIONS,
+                injection="Does it instruct a bot? (yes/no)")),
+            "question removed": _triage(questions={
+                k: v for k, v in triage_q.DEFAULT_QUESTIONS.items()
+                if k != "size"}),
+            "label": _triage(labels={"needs-info": "need-info"}),
+            "engine": _triage(engine="scripted"),
+        }
+        digests = {schema.policy_digest(base)}
+        for label, group in changes.items():
+            with self.subTest(change=label):
+                eff = schema.validate(v2(flow_group=group))
+                self.assertNotEqual(schema.policy_digest(eff),
+                                    schema.policy_digest(base))
+                self.assertNotEqual(schema.effective_digest(eff),
+                                    schema.effective_digest(base))
+                digests.add(schema.policy_digest(eff))
+        self.assertEqual(len(digests), len(changes) + 1)
+
+    def test_declaring_the_defaults_keeps_the_digest(self):
+        base = schema.validate(v2(flow_group={}))
+        explicit = schema.validate(v2(flow_group=_triage(
+            questions=dict(triage_q.DEFAULT_QUESTIONS),
+            labels=dict(triage_q.DEFAULT_LABELS),
+            engine=triage_q.DEFAULT_ENGINE)))
+        self.assertEqual(schema.policy_digest(explicit),
+                         schema.policy_digest(base))
+
+
+class TriageDigestStability(unittest.TestCase):
+    """#102 AC5 — no triage key declared, no digest change.
+
+    The pinned values were computed on main before the triage keys
+    existed (commit 229640b)."""
+
+    TRANSITION = {"transitions": {"skip-plan": {
+        "from": "triage", "to": "implement", "when": "Small? (yes/no)"}}}
+
+    PINNED = {
+        "reference v1": (
+            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922395ba410",
+            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303433a372"),
+        "own v1": (
+            "4329bf4ca8b4d65831de7ef4f6810ca554ad9683a96ec79f557ebb7a03a60131",
+            "168b1c93ecdd18be214819981a7acf4a0dff907cb1060d2368aad13de6cf761e"),
+        "reference v2, empty flow": (
+            "410d24e7b19386526014b5af8fa20c2dbc157cb14c75ab5358c53d8cef9562b6",
+            "9138d527f27d025c2449dd67175916fafdb20fd3d812ed5c8cb1c3854a39c090"),
+        "reference v2, one transition": (
+            "dc036ee3eb7a4ce5dda84e7367bdd219b2f38b868eb186ca4a21765e1fdbb1d4",
+            "bc29f5f242bd47284a709da73e6a203c99948b0e8eba1bb5036a4ebcfa6bde20"),
+    }
+
+    def _manifests(self):
+        return {
+            "reference v1": yamlmini.load_file(REFERENCE),
+            "own v1": yamlmini.load_file(OWN),
+            "reference v2, empty flow": v2(flow_group={}),
+            "reference v2, one transition":
+                v2(flow_group=self.TRANSITION),
+        }
+
+    def test_pinned_digests_are_unchanged(self):
+        for name, raw in self._manifests().items():
+            with self.subTest(manifest=name):
+                eff = schema.validate(raw)
+                self.assertEqual(
+                    (schema.policy_digest(eff),
+                     schema.effective_digest(eff)), self.PINNED[name])
+
+    def test_a_config_stored_before_the_keys_digests_the_same(self):
+        for name, raw in self._manifests().items():
+            eff = schema.validate(raw)
+            legacy = copy.deepcopy(eff)
+            for key in flow.TRIAGE_KEYS:
+                del legacy["flow"]["stages"]["triage"][key]
+            with self.subTest(manifest=name):
+                self.assertEqual(schema.policy_digest(legacy),
+                                 schema.policy_digest(eff))
+                self.assertEqual(schema.effective_digest(legacy),
+                                 schema.effective_digest(eff))
+
+    def test_default_flow_is_still_dropped_from_the_surface(self):
+        eff = schema.validate(v2(flow_group={}))
+        self.assertNotIn("flow", schema._digest_surface(eff))
+        changed = schema.validate(v2(flow_group=self.TRANSITION))
+        surface = schema._digest_surface(changed)
+        self.assertNotIn("questions", surface["flow"]["stages"]["triage"])
+        self.assertEqual(changed["flow"]["stages"]["triage"]["questions"],
+                         triage_q.DEFAULT_QUESTIONS)
+
+
+class TriageRole(unittest.TestCase):
+    """#102 AC6 — an optional runtime.roles.triage."""
+
+    def _with_role(self, spec):
+        raw = v2()
+        raw["runtime"]["roles"]["triage"] = spec
+        return raw
+
+    def test_optional_role_validates_like_the_others(self):
+        eff = schema.validate(self._with_role(
+            {"model": "openai-codex/gpt-6-luna", "profile": "fk-triage"}))
+        self.assertEqual(eff["runtime"]["roles"]["triage"]["profile"],
+                         "fk-triage")
+        for label, spec, path in (
+                ("no model", {"profile": "x"},
+                 "runtime.roles.triage.model"),
+                ("unknown key", {"model": "m", "temperature": 1},
+                 "runtime.roles.triage.temperature"),
+                ("not a map", "m", "runtime.roles.triage")):
+            with self.subTest(case=label):
+                with self.assertRaises(schema.ConfigError) as ctx:
+                    schema.validate(self._with_role(spec))
+                self.assertIn(path, {p["path"]
+                                     for p in ctx.exception.problems})
+
+    def test_present_but_null_role_is_a_named_config_error(self):
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(self._with_role(None))
+        self.assertIn("runtime.roles.triage",
+                      {p["path"] for p in ctx.exception.problems})
+        text = REFERENCE.read_text(encoding="utf-8").replace(
+            "  roles:\n", "  roles:\n    triage:\n", 1)
+        self.assertIsNone(
+            yamlmini.load(text)["runtime"]["roles"]["triage"])
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.load_manifest(text)
+        self.assertIn("runtime.roles.triage",
+                      {p["path"] for p in ctx.exception.problems})
+
+    def test_null_required_role_still_reads_as_missing(self):
+        raw = v2()
+        raw["runtime"]["roles"]["review"] = None
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(raw)
+        found = [p for p in ctx.exception.problems
+                 if p["path"] == "runtime.roles.review"]
+        self.assertTrue(found)
+        self.assertIn("missing required role", str(found[0]))
+
+    def test_not_required_while_the_stage_is_disabled(self):
+        raw = v2(flow_group=_triage(enabled=False, role="triage"))
+        self.assertNotIn("triage", raw["runtime"]["roles"])
+        schema.validate(raw)
+
+    def test_other_unknown_roles_still_fail(self):
+        raw = v2()
+        raw["runtime"]["roles"]["planner"] = {"model": "m"}
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(raw)
+        self.assertIn("runtime.roles.planner",
+                      {p["path"] for p in ctx.exception.problems})
+
+    def test_enabled_stage_binds_the_declared_role(self):
+        group = _triage(enabled=True, role="triage")
+        with flow.registered_stage("triage", "test-stub"):
+            found = {p["path"] for p in problems_for(group)}
+            self.assertIn("flow.stages.triage.role", found)
+            eff = schema.validate(self._with_role({"model": "m"}) | {
+                "flow": group})
+        self.assertEqual(flow.sequence(eff)[0], "triage")
+
+
+class TriageReferenceExample(unittest.TestCase):
+    """The commented schema-2 example in the reference manifest — with
+    its triage keys — validates once uncommented."""
+
+    def test_documented_example_validates(self):
+        text = REFERENCE.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = lines.index("# factory_kit: 2")
+        block = []
+        for line in lines[start + 1:]:
+            if not line.startswith("#"):
+                break
+            block.append(line[2:])
+        self.assertTrue(any("questions:" in b for b in block))
+        eff = schema.load_manifest(
+            text.replace("factory_kit: 1", "factory_kit: 2", 1)
+            + "\n" + "\n".join(block) + "\n")
+        t = eff["flow"]["stages"]["triage"]
+        self.assertEqual(t["questions"], triage_q.DEFAULT_QUESTIONS)
+        self.assertEqual(t["labels"], triage_q.DEFAULT_LABELS)
+        self.assertEqual(t["engine"], triage_q.DEFAULT_ENGINE)
 
 
 class YamlminiEmptyMap(unittest.TestCase):

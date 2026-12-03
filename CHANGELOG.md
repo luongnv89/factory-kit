@@ -11,11 +11,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
-  (empty until #89) gates. Without it, and for every v1 manifest, the
+  gates. Without it, and for every v1 manifest, the
   factory runs the default flow, which is today's lane. See
   `docs/decisions/declared-flow.md`.
 - `flow_transition_decided` event kind recording a transition decision as
   closed values only.
+- Triage verdict model (#102, part 1 of #81): `factory_kit.triage` holds the
+  six closed questions, a typed answer model that rejects anything but a
+  closed option, and a pure `route()` from answers to one of `agent-ready`,
+  `needs-human`, `needs-info` or `duplicate` (injection `yes` or `unknown`
+  always routes to `needs-human`). A durable `triage_verdicts` table keeps one
+  verdict per issue, bound to a title/body digest, and rides the repo's
+  history export and delete. `flow.stages.triage` takes `questions`, `labels`
+  and `engine`; `runtime.roles.triage` is an optional role. The stage stays
+  disabled, makes no model call and writes nothing to GitHub yet. Declaring
+  none of the new keys keeps every manifest's digests. Adds the
+  `triage_verdict_recorded` event kind.
+- Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
+  `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
+  `before` and `require`, and declared gates are in the effective flow and
+  `policy_digest`; a manifest without gates keeps its digest. New pure
+  modules `factory_kit.policy.globs` (the shared `**`-aware glob matcher)
+  and `factory_kit.policy.gates` (`required_gates`, which can only add a
+  gate). Enforcement lands in later parts of #89.
 - Stage view (#90): `diagnostics.views.stage_view` groups work by flow stage
   with age in stage, attempts against `limits.implementation_attempts`, the
   last event and the state reason, and flags stuck items (parked or

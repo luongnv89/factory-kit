@@ -45,6 +45,7 @@ __all__ = [
     "SUPPORTED_MERGE_METHODS",
     "APPROVAL_CHANNELS",
     "REQUIRED_ROLES",
+    "OPTIONAL_ROLES",
     "REQUIRED_DISABLED",
     "SECRET_REF_SCHEMES",
     "DEFAULT_LIMITS",
@@ -102,6 +103,11 @@ SUPPORTED_MERGE_METHODS = ("squash",)
 
 #: Roles that must each declare an available model (§6.3 Runtime and roles).
 REQUIRED_ROLES = ("implementation", "review")
+
+#: Roles a manifest may declare but need not (#102): ``triage`` is needed
+#: only when ``flow.stages.triage`` is enabled and binds it — the flow
+#: validation checks that binding. Each validates like a required role.
+OPTIONAL_ROLES = ("triage",)
 
 #: Capabilities permanently off for the MVP; the schema carries no key that
 #: can enable them, so worker input can never turn them on (A4).
@@ -399,13 +405,15 @@ def _v_runtime(problems, node):
              f"{', '.join(SUPPORTED_RUNTIMES)}")
     roles = _require_map(problems, node.get("roles"), "runtime.roles")
     if roles is not None:
-        for role in REQUIRED_ROLES:
+        for role in REQUIRED_ROLES + OPTIONAL_ROLES:
             spec = roles.get(role)
-            if spec is None:
+            if role in REQUIRED_ROLES and spec is None:
                 _err(problems, f"runtime.roles.{role}",
-                     "missing required role — declare an available model "
-                     "per implementation/review role")
+                     "missing required role — declare an available "
+                     "model per implementation/review role")
                 continue
+            if role not in roles:
+                continue  # an absent optional role; present-but-null fails
             spec = _require_map(problems, spec, f"runtime.roles.{role}")
             if spec is not None:
                 _check_unknown(problems, spec, f"runtime.roles.{role}",
@@ -413,10 +421,10 @@ def _v_runtime(problems, node):
                 _require_str(problems, spec.get("model"),
                              f"runtime.roles.{role}.model")
         for role in roles:
-            if role not in REQUIRED_ROLES:
+            if role not in REQUIRED_ROLES + OPTIONAL_ROLES:
                 _err(problems, f"runtime.roles.{role}",
                      f"unknown role — supported roles: "
-                     f"{', '.join(REQUIRED_ROLES)}")
+                     f"{', '.join(REQUIRED_ROLES + OPTIONAL_ROLES)}")
     for group in ("tools", "capabilities"):
         policy = node.get(group)
         if policy is None:
@@ -795,7 +803,9 @@ def validate(raw):
         "evidence": _eff_evidence(raw["evidence"]),
         "secrets": dict(raw.get("secrets") or {}),
         "endpoint": _eff_endpoint(raw["endpoint"]),
-        "flow": _flow.effective_flow(raw.get("flow")),
+        "flow": _flow.effective_flow(
+            raw.get("flow"),
+            github_actors=raw["authorization"].get("github_actors", [])),
     }
     return effective
 
@@ -803,7 +813,8 @@ def validate(raw):
 def _v_flow(problems, raw, version):
     """The schema-v2 ``flow:`` group. A v1 manifest may not declare
     one (it runs the default flow); bindings are checked against the
-    manifest's own declared roles and approved skills."""
+    manifest's own declared roles and approved skills, and gate
+    approvers against its ``authorization.github_actors``."""
     if "flow" not in raw:
         return
     if not (_is_int(version) and version >= FLOW_SCHEMA_VERSION):
@@ -820,8 +831,14 @@ def _v_flow(problems, raw, version):
                                                    dict) else {}
     approved = skills_group.get("approved") \
         if isinstance(skills_group.get("approved"), dict) else {}
+    authz = raw.get("authorization") \
+        if isinstance(raw.get("authorization"), dict) else {}
+    actors = authz.get("github_actors") \
+        if isinstance(authz.get("github_actors"), list) else []
     _flow.validate_flow(problems, raw["flow"], roles=set(roles),
-                        skills=set(approved))
+                        skills=set(approved),
+                        github_actors={a for a in actors
+                                       if isinstance(a, str) and a})
 
 
 def _eff_authorization(node):
@@ -960,10 +977,18 @@ def _digest_surface(effective):
     unchanged (the same digest-stability rule as
     ``merge.approval_channels``), while any declared change to the flow
     rekeys them like any other policy change.
+
+    Both sides are compared in :func:`flow.digest_form`, which leaves
+    out the triage stage's ``questions``/``labels``/``engine`` at their
+    defaults (#102): a manifest that declares none of them — and a
+    config stored before they existed — digests as before.
     """
-    if "flow" in effective and effective["flow"] == DEFAULT_FLOW:
+    if "flow" not in effective:
+        return effective
+    form = _flow.digest_form(effective["flow"])
+    if form == _flow.digest_form(DEFAULT_FLOW):
         return {k: v for k, v in effective.items() if k != "flow"}
-    return effective
+    return {**effective, "flow": form}
 
 
 def effective_digest(effective) -> str:

@@ -8,7 +8,9 @@
   the invalid-flow table, policy digest, the event kind);
   `tests/run/test_flow.py` (driver sequence, routing, classifier
   failures, target-stage preconditions); the existing driver walkthroughs
-  unchanged.
+  unchanged. Gates (#98): `tests/test_config_flow.py` (gate rejections,
+  the five example gates, digests), `tests/policy/test_globs.py`,
+  `tests/policy/test_gate_matchers.py`.
 
 ## Problem
 
@@ -51,7 +53,7 @@ flow:
       from: triage
       to: implement
       when: "Is the issue small, unambiguous and limited to one module? (yes/no)"
-  gates: {}                   # declared gates: #89
+  gates: {}                   # declared gates: see Gates (#98)
 ```
 
 ### Two kinds of stage
@@ -156,6 +158,145 @@ walkthroughs produce the same stage records as the previous driver:
 the same stage, outcome, status and reason sequence across 295 records
 in 53 ticks (identifiers, SHAs and URLs not compared).
 
+## Gates (#98)
+
+`flow.gates` is a named map of gates. #98 is part 1 of #89: it
+validates declared gates, puts them in the effective flow and decides
+which ones apply to a change. Approvals, durable state and the driver
+and lane hooks that enforce a gate come in later parts of #89.
+
+```yaml
+  gates:
+    schema-changes:
+      paths: ["migrations/**", "**/schema*"]
+      before: implement        # needs the plan stage (#82)
+      require: [luongnv89]
+    security-areas:
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**"]
+      before: merge
+      require: [luongnv89]
+    large-change:
+      max_changed_lines: 400
+      before: merge
+      require: [luongnv89]
+    design-needed:
+      labels: [needs-design]
+      before: plan
+      require: [luongnv89]
+    risky-by-classifier:
+      when: "Does the change alter the 'approve' or 'merge' behaviour? (yes/no)"
+      before: merge
+      require: [luongnv89]
+```
+
+These five gates validate only with the plan stage enabled, which waits
+for #82. Globs that start with `*` must be quoted: yamlmini rejects a
+bare scalar starting with `*` as an alias.
+
+### Schema
+
+| Key | Value |
+|-----|-------|
+| `paths` | non-empty list of globs (syntax below) |
+| `labels` | non-empty list of label names |
+| `max_changed_lines` | positive integer; applies above it |
+| `max_changed_files` | positive integer; applies above it |
+| `when` | closed yes/no question, at most 300 characters |
+| `before` | required: the stage the gate holds work before |
+| `require` | required: non-empty list of logins from `authorization.github_actors` |
+
+A gate id follows the transition rule-id pattern (lowercase letters,
+digits, `-` and `_`). Any other key fails at
+`flow.gates.<id>.<key>`. A gate needs at least one matcher (`paths`,
+`labels`, `max_changed_lines`, `max_changed_files`) or a `when:`.
+
+### The stage a gate names always runs
+
+- `before` must name a stage that is in `flow.order`, enabled, and
+  skipped by no declared transition (a transition from a disabled stage
+  counts). With only `triage` and `plan` able to be disabled or
+  skipped, no classifier answer can route work around a gate.
+- The diff matchers (`paths`, `max_changed_lines`,
+  `max_changed_files`) fail before `triage` or `plan`: no changed
+  files exist yet. Before `implement` they need the plan stage enabled,
+  in the order and skipped by no transition, because there they read
+  the approved plan's file list (#82), not the files implement later
+  touches. A sensitive path should also carry a gate before `merge`.
+
+### Approvers
+
+`require` logins are checked against `authorization.github_actors`
+ignoring case, like the approval allowlist. The effective gate stores
+each login in its `github_actors` spelling, the exact value
+`schema.is_execution_authorized` compares, and drops duplicates that
+differ only in case, so a spelling-only edit does not rekey the digest.
+A login that matches two `github_actors` entries differing only in
+case fails as ambiguous.
+
+### Effective shape and digest
+
+Each declared gate appears in `effective["flow"]["gates"]` with every
+key: `paths: []`, `labels: []`, `max_changed_lines: null`,
+`max_changed_files: null` and `when: null` when absent, plus `before`
+and `require`. The gates are inside `policy_digest` and
+`effective_digest`, so editing any field rekeys both; the digests use
+canonical JSON with sorted keys, so declaration order does not. With no
+gates declared, `gates` stays `{}` and every existing digest is
+unchanged.
+
+### Evaluation can only add a gate
+
+`factory_kit.policy.gates.required_gates(gates, facts, answers)` returns
+the sorted ids of the gates that apply; callers filter by `before`. It
+is pure, does no I/O and imports nothing from `factory_kit.config` or
+`factory_kit.run`.
+
+- The matchers are alternatives: one match applies the gate. `paths`
+  matches when any changed file matches any glob, and `labels` when
+  the issue carries any listed label, ignoring case (GitHub label names
+  are unique ignoring case). A threshold applies strictly above its
+  limit; at the limit is not a match.
+- A deterministic match applies the gate whatever the classifier
+  answers. A `when:` gate applies unless its answer is an explicit
+  "no" (whitespace, case and one trailing period forgiven, as in
+  `run.flow.parse_answer`). "yes", "unknown", an unparseable or
+  non-string answer, an error and a missing answer all apply it (fail
+  closed).
+- In `GateFacts` an unknown fact is `None`, and it matches every
+  matcher that reads it. `listing_complete` (default false) is the
+  collector's promise that `changed_files` lists every changed file;
+  only then can `paths` answer "no match". Collectors list both sides
+  of a rename. `max_changed_files` uses the larger of
+  `changed_file_count` and the distinct paths of a complete listing.
+  An explicit empty diff, `GateFacts(changed_files=(),
+  listing_complete=True, labels=(), changed_lines=0)`, matches no
+  matcher. Malformed facts raise instead of reading as "no match".
+- Labels can only add a gate, never satisfy one, because anyone with
+  triage rights can set a label. The module has no satisfy, waive or
+  remove function.
+- The merge approval is not a gate. `approve` and `merge` can never
+  be disabled, left out of the order or skipped, so no gate
+  configuration, fact or answer removes it.
+
+### Glob syntax
+
+`factory_kit.policy.globs` is the kit's one path matcher; #85's
+`review.path_rules` is meant to reuse it. Paths are repo-relative POSIX
+paths, as `git diff --name-only` prints them.
+
+- `**` as a whole segment matches zero or more directories:
+  `**/schema*` matches `schema.py` and `a/b/schema.py`, `a/**/b`
+  matches `a/b`. A trailing `dir/**` matches everything under `dir`
+  but not `dir` itself.
+- `*` matches any run of characters within one segment and `?` one
+  character. Neither crosses `/`, and both match a leading dot.
+- Everything else is literal, and matching is case-sensitive on every
+  platform. `fnmatch` is not used: its `*` crosses `/` and it folds
+  case on some platforms.
+- Validation rejects an empty pattern, a leading or trailing `/`, an
+  empty, `.` or `..` segment, `**` inside a segment (`a**b`),
+  character classes, braces and backslashes.
+
 ## yamlmini
 
 `factory_kit/config/yamlmini.py` forbids lists of mappings, so stages,
@@ -166,5 +307,6 @@ kit stays stdlib-only.
 
 ## Not in this change
 
-- Declared gates (`flow.gates` must be empty) — #89.
+- Enforcing declared gates — approvals, durable gate state and the driver
+  and lane hooks (later parts of #89).
 - The triage and plan stages themselves — #81, #82.

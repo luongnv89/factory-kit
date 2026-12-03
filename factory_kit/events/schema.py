@@ -307,6 +307,18 @@ EVENT_SCHEMAS = {
                      "route", "target_stage"),
         "nullable": ("cause",),
     },
+    # Issue #102 — a triage verdict was recorded for an issue. Closed
+    # values only: the verdict, each asked question's option
+    # (``yes``/``no``/``S``/``M``/``L``/``unknown``; a removed question is
+    # null), the integer duplicate candidate, the configured engine
+    # name and the title/body digest. The question text, the issue
+    # text and any model free text are never recorded.
+    "triage_verdict_recorded": {
+        "required": ("issue", "verdict", "injection", "engine_ref",
+                     "issue_digest"),
+        "nullable": ("in_scope", "clear", "acceptance_criteria",
+                     "duplicate", "duplicate_candidate", "size"),
+    },
 }
 
 

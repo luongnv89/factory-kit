@@ -33,6 +33,12 @@ work key. Their typed plan and file list are content-shaped (task text
 and repository paths), so both are detail columns; the identities,
 digests, binding fingerprint and state always export.
 
+Triage verdict rows (``triage_verdicts``, #102) ride the same payload.
+They exist before opt-in, so the store scopes them by the repo's
+authority key rather than a work key; they carry closed values only
+(answers, verdict, engine name, title/body digest), so no column of
+theirs is detail-class.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """

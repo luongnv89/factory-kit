@@ -5,7 +5,7 @@ Issue #88 (epic #87). The factory's flow used to be fixed in Python: the
 lane ran implementation then review, and the driver ran head → review
 record → publish → verify → preview → approval → merge. Schema v2 makes
 that sequence repo-reviewed policy: stages, their order, transitions
-between them and (later, #89) gates. An absent ``flow:`` is
+between them and gates (#89). An absent ``flow:`` is
 :data:`DEFAULT_FLOW`, which is exactly today's lane, so every v1
 manifest keeps its behaviour.
 
@@ -30,6 +30,21 @@ stage still checks its own deterministic preconditions
 (:mod:`factory_kit.run.flow`). The question text is configuration, never
 instructions.
 
+The triage stage takes three more keys (#102): ``questions`` (closed
+question id → question text; ``injection`` cannot be removed),
+``labels`` (verdict → label name, never the opt-in label) and
+``engine`` (a name from a closed set). Their defaults come from
+:mod:`factory_kit.triage.questions` and are part of
+:data:`DEFAULT_FLOW`; :func:`digest_form` drops default values from the
+digest surface so declaring none of them never rekeys a manifest.
+
+A gate (``flow.gates.<id>``, #98) names the logins that must approve
+before a stage when a change matches its ``paths``, ``labels`` or
+size thresholds, or when a classifier does not answer its ``when:``
+question with an explicit no. Gates can only add approvals: the pure
+evaluation lives in :mod:`factory_kit.policy.gates`, and validation
+here guarantees the stage a gate names always runs.
+
 The shape is named maps plus an ``order`` list because
 :mod:`factory_kit.config.yamlmini` forbids lists of mappings; the one
 yamlmini extension this group needed is the empty inline map ``{}``
@@ -43,6 +58,10 @@ import copy
 import itertools
 import re
 
+from factory_kit.policy import gates as _gates
+from factory_kit.policy import globs as _globs
+from factory_kit.triage import questions as _tq
+
 __all__ = [
     "AGENT_STAGES",
     "KIT_STAGES",
@@ -53,6 +72,8 @@ __all__ = [
     "STAGE_ROLES",
     "DEFAULT_FLOW",
     "WHEN_MAX_CHARS",
+    "TRIAGE_KEYS",
+    "digest_form",
     "effective_flow",
     "flow_of",
     "registered_stage",
@@ -100,16 +121,30 @@ _RULE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_\-]*$")
 
 _FLOW_KEYS = {"order", "stages", "transitions", "gates"}
 _AGENT_STAGE_KEYS = {"enabled", "role", "skill"}
+
+#: The keys only the triage stage takes, on top of the agent-stage keys.
+TRIAGE_KEYS = ("questions", "labels", "engine")
 _KIT_STAGE_KEYS = {"enabled"}
 _TRANSITION_KEYS = {"from", "to", "when"}
+_GATE_KEYS = {"paths", "labels", "max_changed_lines", "max_changed_files",
+              "when", "before", "require"}
+
+
+def _triage_defaults():
+    return {"questions": dict(_tq.DEFAULT_QUESTIONS),
+            "labels": dict(_tq.DEFAULT_LABELS),
+            "engine": _tq.DEFAULT_ENGINE}
 
 
 def _stage_default(name):
     if name in AGENT_STAGES:
-        return {"kind": "agent",
+        spec = {"kind": "agent",
                 "enabled": name not in OPTIONAL_STAGES,
                 "role": STAGE_ROLES.get(name),
                 "skill": None}
+        if name == "triage":
+            spec.update(_triage_defaults())
+        return spec
     return {"kind": "kit", "enabled": True}
 
 
@@ -167,11 +202,13 @@ def _err(problems, path, message):
     problems.append({"path": path, "message": message})
 
 
-def validate_flow(problems, node, *, roles, skills):
+def validate_flow(problems, node, *, roles, skills, github_actors):
     """Validate a raw ``flow:`` group; append problems, never raise.
 
     ``roles`` are the declared ``runtime.roles`` names and ``skills``
-    the ``skills.approved`` ids. Role and skill bindings are checked
+    the ``skills.approved`` ids; ``github_actors`` the
+    ``authorization.github_actors`` logins a gate's ``require`` may name.
+    Role and skill bindings are checked
     for *enabled* stages only: a disabled optional stage may name the
     role its future implementation will use."""
     if node is None:
@@ -194,9 +231,14 @@ def validate_flow(problems, node, *, roles, skills):
                 _err(problems, f"flow.stages.{name}.enabled",
                      f"stage {name!r} is enabled but missing from "
                      "flow.order")
-    _v_transitions(problems, node.get("transitions"),
-                   order if order is not None else list(DEFAULT_ORDER))
-    _v_gates(problems, node.get("gates"))
+    order = order if order is not None else list(DEFAULT_ORDER)
+    _v_transitions(problems, node.get("transitions"), order)
+    enabled = {name: _stage_default(name)["enabled"] for name in STAGES}
+    for name, spec in (stages or {}).items():
+        enabled[name] = spec.get("enabled", enabled[name])
+    _v_gates(problems, node.get("gates"), order=order, enabled=enabled,
+             skipped=_skippable(node.get("transitions"), order),
+             actors=github_actors)
 
 
 def _v_stages(problems, node, *, roles, skills):
@@ -228,6 +270,8 @@ def _v_stages(problems, node, *, roles, skills):
 def _v_stage(problems, name, spec, path, *, roles, skills):
     kit = name in KIT_STAGES
     known = _KIT_STAGE_KEYS if kit else _AGENT_STAGE_KEYS
+    if name == "triage":
+        known = known | set(TRIAGE_KEYS)
     for key in spec:
         if key in known:
             continue
@@ -257,6 +301,8 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
              f"({_OPTIONAL_OWNERS[name]}) — leave it disabled")
     if kit:
         return {"enabled": enabled}
+    if name == "triage":
+        _v_triage(problems, spec, path)
     role = spec.get("role", default["role"])
     skill = spec.get("skill")
     if role is not None and (not isinstance(role, str) or not role):
@@ -283,6 +329,85 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
                  f"skill {skill!r} is not in skills.approved "
                  f"({', '.join(sorted(skills)) or 'none'})")
     return {"enabled": enabled, "role": role, "skill": skill}
+
+
+def _v_triage(problems, spec, path):
+    """The triage-only keys: questions, labels and engine (#102)."""
+    if "questions" in spec:
+        _v_questions(problems, spec["questions"], f"{path}.questions")
+    if "labels" in spec:
+        _v_labels(problems, spec["labels"], f"{path}.labels")
+    if "engine" in spec:
+        engine = spec["engine"]
+        if not isinstance(engine, str) or engine not in _tq.ENGINES:
+            _err(problems, f"{path}.engine",
+                 f"unknown engine {engine!r} — engines are: "
+                 f"{', '.join(_tq.ENGINES)}")
+
+
+def _v_questions(problems, node, path):
+    if not isinstance(node, dict):
+        _err(problems, path,
+             "must be a mapping of question id to question text")
+        return
+    for qid, text in node.items():
+        if qid not in _tq.QUESTION_IDS:
+            _err(problems, f"{path}.{qid}",
+                 f"unknown question id — questions are: "
+                 f"{', '.join(_tq.QUESTION_IDS)}")
+            continue
+        if not isinstance(text, str) or not text.strip():
+            _err(problems, f"{path}.{qid}",
+                 "must be a non-empty closed question")
+        elif len(text) > WHEN_MAX_CHARS:
+            _err(problems, f"{path}.{qid}",
+                 f"must be at most {WHEN_MAX_CHARS} characters — a "
+                 "closed question, not a prompt")
+    for qid in _tq.REQUIRED_QUESTIONS:
+        if qid not in node:
+            _err(problems, f"{path}.{qid}",
+                 f"the {qid!r} question cannot be removed — it is the "
+                 "main prompt-injection defence; reword it instead")
+
+
+def _v_labels(problems, node, path):
+    if not isinstance(node, dict):
+        _err(problems, path, "must be a mapping of verdict to label name")
+        return
+    declared = {}
+    for verdict, label in node.items():
+        if verdict not in _tq.VERDICTS:
+            _err(problems, f"{path}.{verdict}",
+                 f"unknown verdict — verdicts are: "
+                 f"{', '.join(_tq.VERDICTS)}")
+        elif not isinstance(label, str) or not label.strip():
+            _err(problems, f"{path}.{verdict}",
+                 "must be a non-empty label name")
+        elif len(label) > _tq.LABEL_MAX_CHARS:
+            _err(problems, f"{path}.{verdict}",
+                 f"must be at most {_tq.LABEL_MAX_CHARS} characters "
+                 "(GitHub's label limit)")
+        else:
+            declared[verdict] = label
+    merged = {**_tq.DEFAULT_LABELS, **declared}
+    seen = {}
+    for verdict in _tq.VERDICTS:
+        key = merged[verdict].strip().casefold()
+        if key == _tq.OPT_IN_LABEL.casefold():
+            _err(problems, f"{path}.{verdict}",
+                 f"must not be the opt-in label {_tq.OPT_IN_LABEL!r} — "
+                 "triage only recommends; opting in stays a human "
+                 "decision")
+            continue
+        if key in seen:
+            first = seen[key]
+            at = verdict if verdict in declared else first
+            other = first if at == verdict else verdict
+            _err(problems, f"{path}.{at}",
+                 f"label {merged[verdict]!r} is already used by "
+                 f"{other!r} — each verdict needs its own label")
+            continue
+        seen[key] = verdict
 
 
 def _v_order(problems, node):
@@ -384,25 +509,181 @@ def _v_transitions(problems, node, order):
                  "closed yes/no question, not a prompt")
 
 
-def _v_gates(problems, node):
+def _skippable(node, order):
+    """Stages some declared transition can jump over."""
+    skipped = set()
+    if not isinstance(node, dict):
+        return skipped
+    for spec in node.values():
+        if not isinstance(spec, dict):
+            continue
+        src, dst = spec.get("from"), spec.get("to")
+        if src in order and dst in order:
+            skipped.update(order[order.index(src) + 1:order.index(dst)])
+    return skipped
+
+
+def _actor_spellings(actors, login):
+    """The ``github_actors`` entries equal to ``login`` ignoring case."""
+    return [a for a in actors if a.lower() == login.lower()]
+
+
+def _v_gates(problems, node, *, order, enabled, skipped, actors):
+    """Validate ``flow.gates``. Beyond the shape, it guarantees that the
+    stage a gate names always runs: the stage is in ``flow.order``,
+    enabled, and skipped by no declared transition, so a classifier
+    answer can never route work around a gate."""
     if node is None or node == {}:
         return
     if not isinstance(node, dict):
-        _err(problems, "flow.gates", "must be a mapping")
+        _err(problems, "flow.gates",
+             "must be a mapping of gate id to {paths, labels, "
+             "max_changed_lines, max_changed_files, when, before, "
+             "require}")
         return
-    for name in node:
-        _err(problems, f"flow.gates.{name}",
-             "declared gates are not supported yet (#89) — leave "
-             "flow.gates empty")
+    actors = sorted({a for a in actors if isinstance(a, str) and a})
+    for gate_id, spec in node.items():
+        path = f"flow.gates.{gate_id}"
+        if not _RULE_ID_RE.match(str(gate_id)):
+            _err(problems, path,
+                 "gate id must be lowercase letters, digits, '-' or '_'")
+        if not isinstance(spec, dict):
+            _err(problems, path,
+                 "must be a mapping with before, require and at least "
+                 "one matcher or a when: question")
+            continue
+        for key in spec:
+            if key not in _GATE_KEYS:
+                _err(problems, f"{path}.{key}",
+                     "unknown field — a gate takes: "
+                     f"{', '.join(sorted(_GATE_KEYS))}")
+        _v_gate_matchers(problems, spec, path)
+        _v_gate_stage(problems, spec, path, order=order, enabled=enabled,
+                      skipped=skipped)
+        _v_gate_require(problems, spec.get("require"), f"{path}.require",
+                        actors)
+
+
+def _v_string_list(problems, value, path, what):
+    if not isinstance(value, list) or not value:
+        _err(problems, path, f"must be a non-empty list of {what}")
+        return []
+    good = []
+    for i, item in enumerate(value):
+        if not isinstance(item, str) or not item:
+            _err(problems, f"{path}[{i}]", "must be a non-empty string")
+        else:
+            good.append((i, item))
+    return good
+
+
+def _v_gate_matchers(problems, spec, path):
+    if "paths" in spec:
+        for i, pattern in _v_string_list(problems, spec["paths"],
+                                         f"{path}.paths", "globs"):
+            problem = _globs.lint_glob(pattern)
+            if problem is not None:
+                _err(problems, f"{path}.paths[{i}]",
+                     f"invalid glob {pattern!r}: {problem}")
+    if "labels" in spec:
+        _v_string_list(problems, spec["labels"], f"{path}.labels",
+                       "label names")
+    for key in ("max_changed_lines", "max_changed_files"):
+        if key in spec:
+            value = spec[key]
+            if type(value) is not int or value < 1:
+                _err(problems, f"{path}.{key}",
+                     "must be a positive integer — the gate applies "
+                     "above it")
+    if "when" in spec:
+        when = spec["when"]
+        if not isinstance(when, str) or not when.strip():
+            _err(problems, f"{path}.when",
+                 "must be a non-empty closed yes/no question")
+        elif len(when) > WHEN_MAX_CHARS:
+            _err(problems, f"{path}.when",
+                 f"must be at most {WHEN_MAX_CHARS} characters — a "
+                 "closed yes/no question, not a prompt")
+    if not any(key in spec for key in _gates.MATCHERS) and \
+            "when" not in spec:
+        _err(problems, path,
+             "a gate needs at least one matcher ("
+             f"{', '.join(_gates.MATCHERS)}) or a when: question")
+
+
+def _v_gate_stage(problems, spec, path, *, order, enabled, skipped):
+    before = spec.get("before")
+    if before is None:
+        _err(problems, f"{path}.before",
+             "required — the stage the gate holds work before")
+        return
+    if before not in STAGES:
+        _err(problems, f"{path}.before", f"unknown stage {before!r}")
+        return
+    if before not in order:
+        _err(problems, f"{path}.before",
+             f"stage {before!r} is not in flow.order")
+        return
+    if not enabled.get(before):
+        _err(problems, f"{path}.before",
+             f"stage {before!r} is disabled, so the gate would never "
+             "apply")
+        return
+    if before in skipped:
+        _err(problems, f"{path}.before",
+             f"a declared transition can skip the {before!r} stage, "
+             "which would route work around the gate — gate a stage "
+             "no transition skips")
+        return
+    diff = [key for key in _gates.DIFF_MATCHERS if key in spec]
+    if before in OPTIONAL_STAGES:
+        for key in diff:
+            _err(problems, f"{path}.{key}",
+                 f"no changed files exist before {before!r} — a diff "
+                 "matcher needs before: implement (with the plan stage) "
+                 "or a later stage")
+    elif before == "implement":
+        if not enabled.get("plan") or "plan" not in order:
+            reason = "the plan stage is disabled"
+        elif "plan" in skipped:
+            reason = "a declared transition can skip the plan stage"
+        else:
+            reason = None
+        if reason is not None:
+            for key in diff:
+                _err(problems, f"{path}.{key}",
+                     "before 'implement' a diff matcher reads the "
+                     f"approved plan's file list (#82), but {reason}")
+
+
+def _v_gate_require(problems, value, path, actors):
+    for i, login in _v_string_list(problems, value, path,
+                                   "GitHub logins"):
+        spellings = _actor_spellings(actors, login)
+        if not spellings:
+            _err(problems, f"{path}[{i}]",
+                 f"login {login!r} is not in authorization.github_actors "
+                 f"({', '.join(actors) or 'none'})")
+        elif len(spellings) > 1:
+            _err(problems, f"{path}[{i}]",
+                 f"login {login!r} is ambiguous — authorization."
+                 f"github_actors lists {', '.join(spellings)}, which "
+                 "differ only in case")
 
 
 # --------------------------------------------------------------------------
 # Effective flow
 # --------------------------------------------------------------------------
 
-def effective_flow(node):
+def effective_flow(node, *, github_actors=()):
     """The effective flow for a validated raw ``flow:`` group — every
-    stage present with defaults applied. ``None`` is the default."""
+    stage present with defaults applied. ``None`` is the default.
+
+    Each declared gate gets every key, with ``[]``/``None`` for an
+    absent matcher or question, and its ``require`` logins in their
+    ``github_actors`` spelling (the exact-case value the approval path
+    compares), de-duplicated. No declared gates is ``{}``, which keeps
+    the flow equal to :data:`DEFAULT_FLOW` and its digests unchanged."""
     if node is None:
         return copy.deepcopy(DEFAULT_FLOW)
     declared = node.get("stages") or {}
@@ -414,6 +695,15 @@ def effective_flow(node):
         if spec["kind"] == "agent":
             spec["role"] = given.get("role", spec["role"])
             spec["skill"] = given.get("skill", spec["skill"])
+        if name == "triage":
+            if given.get("questions") is not None:
+                # The declared map is the asked set: an omitted id is a
+                # removed question (validation keeps injection).
+                spec["questions"] = {
+                    q: given["questions"][q] for q in _tq.QUESTION_IDS
+                    if q in given["questions"]}
+            spec["labels"].update(given.get("labels") or {})
+            spec["engine"] = given.get("engine", spec["engine"])
         stages[name] = spec
     return {
         "order": list(node.get("order") or DEFAULT_ORDER),
@@ -423,8 +713,46 @@ def effective_flow(node):
                       "when": spec["when"]}
             for rule_id, spec in (node.get("transitions") or {}).items()
         },
-        "gates": {},
+        "gates": {
+            gate_id: _effective_gate(spec, github_actors)
+            for gate_id, spec in (node.get("gates") or {}).items()
+        },
     }
+
+
+def _effective_gate(spec, actors):
+    actors = [a for a in actors if isinstance(a, str) and a]
+    require = []
+    for login in spec["require"]:
+        spelling = (_actor_spellings(actors, login) or [login])[0]
+        if spelling not in require:
+            require.append(spelling)
+    return {
+        "paths": list(spec.get("paths") or []),
+        "labels": list(spec.get("labels") or []),
+        "max_changed_lines": spec.get("max_changed_lines"),
+        "max_changed_files": spec.get("max_changed_files"),
+        "when": spec.get("when"),
+        "before": spec["before"],
+        "require": require,
+    }
+
+
+def digest_form(flow):
+    """The form of an effective ``flow`` the config digests cover.
+
+    The triage keys (#102) at their default values are left out, so a
+    flow that declares none of them digests exactly as it did before
+    they existed — whether it was built with the defaults applied or
+    stored before they existed. Any declared change to them stays
+    inside the digest. Never mutates ``flow``."""
+    out = copy.deepcopy(flow)
+    triage = (out.get("stages") or {}).get("triage")
+    if isinstance(triage, dict):
+        for key, value in _triage_defaults().items():
+            if key in triage and triage[key] == value:
+                del triage[key]
+    return out
 
 
 def flow_of(effective):
