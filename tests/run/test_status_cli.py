@@ -11,6 +11,8 @@ same seams ``TestBuildRefusals`` uses).
   blocks ``Driver.status()`` returns, unchanged, under ``work``.
 - AC4 — status is read-only: event and queue row counts are unchanged
   and the recovery pass never runs.
+- AC5 — the free-text reasons of the ``--json`` work blocks are
+  redacted; a block with no secret is exactly ``Driver.status()``'s.
 - AC7 — a watermark that is not ``fresh`` puts the driver's pause line
   first.
 """
@@ -33,6 +35,7 @@ from factory_kit.durable.store import IntakeStore, work_key_for  # noqa: E402
 from factory_kit.recovery import RecoveryService  # noqa: E402
 from factory_kit.run import cli as run_cli  # noqa: E402
 
+from tests.diagnostics.test_stage_view import _canaries  # noqa: E402
 from tests.run.test_driver import READINGS, READY, VERSIONS  # noqa: E402
 from tests.run.test_no_preview import _none_manifest  # noqa: E402
 
@@ -137,6 +140,45 @@ class StatusCli(unittest.TestCase):
         self.assertEqual(out["repo"], expected["repo"])
         for block in out["work"]:
             self.assertEqual(set(block), BLOCK_KEYS)
+
+    def test_json_work_reasons_never_carry_canaries(self):
+        # AC5 — every SECRET_CANARY_RES shape, seeded in the free-text
+        # reasons a work block carries (parked reason, queue reason,
+        # verification reason), never reaches --json stdout.
+        canaries = _canaries()
+        self.assertEqual(len(canaries), len(schema.SECRET_CANARY_RES))
+        for i, canary in enumerate(canaries):
+            key = work_key_for("gh:R_1", 200 + i, 1)
+            self.store.insert_work(key, "gh:R_1", "R_1", 200 + i, 1,
+                                   f"t-{200 + i}", "pending", "fp", "rev",
+                                   "{}", "c", "p")
+            self.store.set_work_state(key, "parked",
+                                      reason=f"remote said {canary}")
+            self.store.enqueue_work(key, i + 1, state="parked",
+                                    reason=f"queue said {canary}")
+            with self.store.transact() as tx:
+                tx.record_evidence(f"ev-{i}", work_key=key,
+                                   status="unknown",
+                                   reason=f"checks said {canary}")
+        raw = self.run_status("--json")
+        for canary in canaries:
+            self.assertNotIn(canary, raw)
+        work = json.loads(raw)["work"]
+        self.assertEqual(len(work), len(canaries))
+        for block in work:
+            self.assertIn("[redacted]", block["state_reason"])
+            self.assertIn("[redacted]", block["queue_reason"])
+            self.assertIn("[redacted]", block["verification"]["reason"])
+
+    def test_json_work_without_secrets_is_exactly_driver_status(self):
+        self.seed()
+        out = json.loads(self.run_status("--json"))
+        driver = run_cli.build(type("A", (), {
+            "repo": str(self.repo), "state_dir": str(self.state),
+            "profile": "default", "board": None})(), recover=False)
+        self.assertEqual(
+            out["work"],
+            json.loads(json.dumps(driver.status()["work"], default=str)))
 
     def test_read_only_and_no_recovery(self):
         self.seed()

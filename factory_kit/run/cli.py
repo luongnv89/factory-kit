@@ -296,6 +296,26 @@ def cmd_watch(args):
         time.sleep(args.interval)
 
 
+def _redacted_work(blocks):
+    """``Driver.status()`` blocks with their free-text reason fields
+    (``state_reason``, ``queue_reason``, ``verification.reason``)
+    passed through ``views.redact``. Identifiers, SHAs, keys and URLs
+    are left alone, so a block with no secret is unchanged."""
+    out = []
+    for block in blocks:
+        block = dict(block)
+        for key in ("state_reason", "queue_reason"):
+            if isinstance(block.get(key), str):
+                block[key] = views.redact(block[key])
+        verification = block.get("verification")
+        if isinstance(verification, dict) and \
+                isinstance(verification.get("reason"), str):
+            block["verification"] = dict(
+                verification, reason=views.redact(verification["reason"]))
+        out.append(block)
+    return out
+
+
 def cmd_status(args):
     """Where each work is in the flow, how long it has been there, what
     happened last and what is stuck — plain text by default; ``--json``
@@ -308,7 +328,8 @@ def cmd_status(args):
     view = driver.stage_view()
     if getattr(args, "json", False):
         out = dict(view)
-        out.update(driver.status())          # "repo" and "work" blocks
+        status = driver.status()             # "repo" and "work" blocks
+        out.update(status, work=_redacted_work(status["work"]))
         print(json.dumps(out, indent=2, sort_keys=True, default=str))
     else:
         print(views.render_stage_text(view))

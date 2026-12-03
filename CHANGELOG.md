@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `python3 -m factory_kit.run status` prints the stage view as plain text,
   starting with the driver's pause line when the remote is not `fresh`.
   The new `--json` flag prints the stage view plus the previous per-work
-  blocks under `work`. Status stays read-only and never runs recovery.
+  blocks under `work`, with their free-text reasons redacted. Status stays read-only and never runs recovery.
 - `SUPPORTED_SCHEMA_VERSIONS` is now `(1, 2)` with a recorded
   `MIGRATIONS[(1, 2)]` hop; `factory-setup upgrade` lists it in
   `migration_steps`. `flow` is a factory-owned key in `.factory-kit.yml`.
