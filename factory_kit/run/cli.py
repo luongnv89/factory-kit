@@ -7,7 +7,7 @@ factory_kit.run``).
     python3 -m factory_kit.run watch --repo /path [--board slug]
                                   [--interval 30] [--max-passes N]
                                   [--until-idle] [--json]
-    python3 -m factory_kit.run status --repo /path
+    python3 -m factory_kit.run status --repo /path [--json]
     python3 -m factory_kit.run approve --repo /path --request ID
                                        [--actor LOGIN]
     python3 -m factory_kit.run reject --repo /path --request ID
@@ -48,6 +48,7 @@ from factory_kit.config.paths import profile_state_dir
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        load_manifest_file)
+from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore
 from factory_kit.execution.worker import HermesKanbanWorker
 from factory_kit.preview.pages import GitHubPagesPreview
@@ -296,11 +297,21 @@ def cmd_watch(args):
 
 
 def cmd_status(args):
-    # Status is a read-only second process — it must never run the
-    # recovery pass a live ``watch`` already owns under the run lock.
+    """Where each work is in the flow, how long it has been there, what
+    happened last and what is stuck — plain text by default; ``--json``
+    emits the stage view plus the per-work blocks under ``work``.
+
+    Status is a read-only second process — it must never run the
+    recovery pass a live ``watch`` already owns under the run lock,
+    and it writes no store row."""
     driver = build(args, recover=False)
-    print(json.dumps(driver.status(), indent=2, sort_keys=True,
-                     default=str))
+    view = driver.stage_view()
+    if getattr(args, "json", False):
+        out = dict(view)
+        out.update(driver.status())          # "repo" and "work" blocks
+        print(json.dumps(out, indent=2, sort_keys=True, default=str))
+    else:
+        print(views.render_stage_text(view))
     return 0
 
 
@@ -390,9 +401,13 @@ def main(argv=None):
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_watch)
 
-    p = sub.add_parser("status", help="per-work durable status")
+    p = sub.add_parser("status", help="work per stage, age, attempts, "
+                                      "last event and stuck items")
     p.add_argument("--repo", required=True)
     p.add_argument("--board", help="kanban board slug")
+    p.add_argument("--json", action="store_true",
+                   help="the stage view plus the per-work blocks as "
+                        "JSON")
     p.set_defaults(func=cmd_status)
 
     p = sub.add_parser("approve", help="operator decision on a request")

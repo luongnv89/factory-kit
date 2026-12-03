@@ -75,6 +75,23 @@ driver while another holds the repository's run lock. See
 [recipes/operations.md](recipes/operations.md) for tested operational and
 recovery guidance.
 
+To see where work stands without driving it, run:
+
+```bash
+python3 -m factory_kit.run status --repo /path/to/project
+```
+
+It prints plain text grouped by flow stage, in the declared flow's order. For
+each work item it shows its age in that stage, its attempts against
+`limits.implementation_attempts`, its last event and its state reason, then
+lists stuck items: parked or quarantined work, an expired approval request,
+checks still pending past the driver's grace window, and active work with no
+event for longer than `evidence.observation_freshness_minutes`. When the
+remote is not freshly reconciled, the first line is the driver's pause line.
+`--json` prints the same view plus the per-work blocks under `work`. Status
+is read-only: it writes nothing and never runs recovery, so it is safe beside
+a running `watch`.
+
 ## Known limitations
 
 - Source checkout is the only supported distribution path. There is no

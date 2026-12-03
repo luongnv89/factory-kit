@@ -691,6 +691,8 @@ class TestCliNoRecover(unittest.TestCase):
     def _driver(self):
         driver = mock.MagicMock()
         driver.status.return_value = {"repo": "/x", "work": []}
+        driver.stage_view.return_value = {
+            "flow": [], "banner": None, "stages": [], "stuck": []}
         driver.remote.actor_identity.return_value = {"login": "u"}
         driver.services.approval.decide_operator.return_value = {
             "outcome": "approved"}
