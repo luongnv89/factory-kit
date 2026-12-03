@@ -708,5 +708,242 @@ class TestA7AuditEvidence(LaneFixture):
         self.assertEqual(first[0]["detail"], "a")
 
 
+# ---------------------------------------------------------------------------
+# #100 — declared gates before the lane's stages
+# ---------------------------------------------------------------------------
+
+def gated_effective(gates_yaml):
+    """The reference manifest at schema 2 with ``gates_yaml`` under
+    ``flow.gates``."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    text = text.replace("factory_kit: 1", "factory_kit: 2", 1)
+    return schema.load_manifest(text + "\nflow:\n  gates:\n" + gates_yaml)
+
+
+#: A labels gate before implement (context-bound: no plan stage needed).
+IMPLEMENT_GATE = """\
+    design-needed:
+      labels: [needs-design]
+      before: implement
+      require: [luongnv89]
+"""
+
+#: A labels gate before the review session (head-bound).
+REVIEW_GATE = """\
+    second-look:
+      labels: [factory-kit]
+      before: review
+      require: [luongnv89]
+"""
+
+HEAD = "c0ffee" * 6 + "c0ff"
+
+
+class GatedLaneFixture(LaneFixture):
+    """The lane fixture over a gated schema-2 manifest."""
+
+    GATES = IMPLEMENT_GATE
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.eff = gated_effective(self.GATES)
+        self.repo_id = self.eff["identity"]["repo_id"]
+        self.clock = [time.time()]
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration.json")
+        self.registrations.register(
+            self.eff, readiness=READY,
+            supported_versions=VERSIONS + ["manifest/2"])
+        self.store = durable.IntakeStore(Path(self.tmp.name) / "in.db")
+        self.service = service.IntakeService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit")
+        self.worker = ScriptedWorker()
+
+    def _labels(self, by_issue, head=None):
+        """A ``gate_inputs`` seam that knows each issue's labels (and a
+        head at the review boundary), as the driver installs."""
+        from factory_kit.policy.gates import GateFacts
+
+        def inputs(work, stages, workspace=None):
+            out = {"facts": GateFacts(labels=by_issue.get(work["issue"],
+                                                          []))}
+            if "review" in stages and head is not None:
+                out["head_sha"] = head
+            return out
+        return inputs
+
+    def _gate_rows(self, work_key):
+        return self.store.gate_request_rows(work_key)
+
+    def _gate_required(self, work_key):
+        return [e for e in self.store.event_rows("gate_required")
+                if e["work_key"] == work_key]
+
+    def _decide(self, lane, request_id, verdict="approve"):
+        return lane.gates.decide_operator(
+            request_id=request_id, github_login="luongnv89",
+            verified_login="luongnv89", verdict=verdict, host="t")
+
+
+class TestGateBeforeImplement(GatedLaneFixture):
+    """Parent AC3, lane side: a gate before implement holds the work
+    before the lane is acquired; no worker session starts."""
+
+    def test_unknown_labels_hold_the_dispatch(self):
+        # No seam: the labels are unknown, so the labels gate applies.
+        work_key = self._accept(42)
+        lane = self._lane()
+        report = lane.tick()
+        self.assertEqual(report["dispatched"], [])
+        self.assertEqual([g["work_key"] for g in report["gated"]],
+                         [work_key])
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(self._attempts(work_key), [])
+        self.assertIsNone((self.store.lane("main") or {})
+                          .get("occupied_work"))
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "pending")
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:implement")
+        [gate] = self._gate_rows(work_key)
+        self.assertEqual(gate["binding"], "context")
+        self.assertEqual(gate["before_stage"], "implement")
+        self.assertEqual(gate["state"], "awaiting")
+        self.assertNotIn(work_key,
+                         [w["work_key"] for w in lane.eligible_work()])
+
+        # A second pass mints nothing and starts nothing.
+        lane.tick()
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+
+        # Approved: re-admitted, the grant is spent, the lane runs.
+        self._decide(lane, gate["request_id"])
+        self.assertIn(work_key,
+                      [w["work_key"] for w in lane.eligible_work()])
+        report = lane.tick()
+        self.assertEqual(report["dispatched"], [work_key])
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "consumed")
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+
+    def test_labels_that_do_not_match_dispatch_normally(self):
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.gate_inputs = self._labels({42: ["factory-kit"]})
+        report = lane.tick()
+        self.assertEqual(report["dispatched"], [work_key])
+        self.assertEqual(self._gate_rows(work_key), [])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+
+    def test_a_held_work_does_not_block_the_next(self):
+        held = self._accept(42)
+        free = self._accept(43)
+        lane = self._lane()
+        lane.gate_inputs = self._labels({42: ["needs-design"],
+                                         43: ["factory-kit"]})
+        report = lane.tick()
+        self.assertEqual(report["dispatched"], [free])
+        self.assertEqual([g["work_key"] for g in report["gated"]],
+                         [held])
+        self.assertEqual(self._attempts(held), [])
+        self.assertEqual(self.store.queue_entry(held)["state"],
+                         "awaiting-gate")
+
+    def test_a_rejected_gate_parks_without_an_attempt(self):
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.tick()
+        [gate] = self._gate_rows(work_key)
+        self._decide(lane, gate["request_id"], "reject")
+        report = lane.tick()
+        self.assertEqual([p["work_key"] for p in report["parked"]],
+                         [work_key])
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "parked")
+        self.assertEqual(work["parked_reason"],
+                         "gate-rejected:design-needed")
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(self._attempts(work_key), [])
+
+    def test_the_occupied_lane_rewrite_keeps_the_hold(self):
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.tick()
+        [gate] = self._gate_rows(work_key)
+        self._decide(lane, gate["request_id"])
+        other = self._accept(43)
+        self.store.acquire_lane(other,
+                                self.store.get_work(other)["task_id"])
+        report = lane.tick()
+        self.assertEqual(report["outcome"], "occupied")
+        # Re-admitted but the lane is busy: the hold row is kept for
+        # the next pass, never rewritten to a plain queue entry.
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-gate")
+        self.assertEqual(self.store.queue_entry(other)["state"], "queued")
+
+
+class TestGateBeforeReviewSession(GatedLaneFixture):
+    """A gate before review holds at the session boundary: the
+    implementation ran, the review session does not start until the
+    gate is decided, and then it resumes at review."""
+
+    GATES = REVIEW_GATE
+
+    def test_review_session_waits_for_the_gate(self):
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.gate_inputs = self._labels({42: ["factory-kit"]}, head=HEAD)
+        report = lane.tick()
+        self.assertEqual(report["dispatched"], [work_key])
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation"])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:review")
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+        self.assertIsNone((self.store.lane("main") or {})
+                          .get("occupied_work"))
+        [gate] = self._gate_rows(work_key)
+        self.assertEqual(gate["binding"], "head")
+        self.assertEqual(gate["head_sha"], HEAD)
+
+        lane.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation"])
+
+        self._decide(lane, gate["request_id"])
+        lane.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+        self.assertEqual(
+            self.store.get_gate_request(gate["request_id"])["state"],
+            "consumed")
+
+    def test_without_a_head_the_review_gate_parks(self):
+        # Fail closed: a head-bound gate cannot be minted without one.
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.tick()
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "parked")
+        self.assertEqual(work["parked_reason"],
+                         "gate-denied:second-look:head-required")
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation"])
+
+
 if __name__ == "__main__":
     unittest.main()

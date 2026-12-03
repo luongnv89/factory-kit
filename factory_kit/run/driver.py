@@ -21,6 +21,13 @@ driver resumes exactly where the durable state says it stopped:
   (g) merge only through the guarded merge owner; a smoke-age denial
       re-smokes the deployment and requires a *fresh* approval (F12).
 
+Declared gates (#100): before each driver stage the flow's gates for
+that stage are evaluated (:meth:`GateService.hold`); a waiting gate holds
+the work in the ``awaiting-gate`` queue state and the stage does not
+start. The gates before ``merge`` are evaluated before the approve stage
+too, so the merge request is minted only after every merge gate is
+consumed and the merge approval stays the last human decision.
+
 Ordering rule: post-lane stages run before any new dispatch —
 ``lane.tick(max_dispatch=1)`` runs only when nothing is in post-lane
 flight, so a second opted-in issue can never interleave with an
@@ -36,6 +43,7 @@ import time
 from types import SimpleNamespace
 
 from factory_kit.approval import ApprovalService, GateService
+from factory_kit.config import flow as _config_flow
 from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
@@ -43,6 +51,7 @@ from factory_kit.execution import ExecutionLane
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
 from factory_kit.notifications.outbox import NotificationService
+from factory_kit.policy import gates as _policy_gates
 from factory_kit.preview import PreviewService
 from factory_kit.publication import (
     OPERATION_BRANCH_PUBLISH, OPERATION_PR_PUBLISH, PublicationBroker)
@@ -61,6 +70,28 @@ _RESMOKE_REASONS = ("smoke-stale", "smoke-failed", "smoke-unobserved")
 #: run or an unreachable remote is never a park (the remote answered
 #: fine, or could not answer at all: both retry).
 _WAIT_STATUSES = ("blocked", "unknown")
+
+
+def _gates_before(effective, stages):
+    """The declared gates (``flow.gates``) whose ``before`` is one of
+    ``stages``, by id."""
+    declared = (_config_flow.flow_of(effective).get("gates") or {})
+    return {gate_id: gate for gate_id, gate in declared.items()
+            if gate.get("before") in stages}
+
+
+def _label_names(labels):
+    """Issue label names from an observation (``{"name": …}`` rows or
+    plain strings); ``None`` (unknown) when absent or malformed."""
+    if not isinstance(labels, (list, tuple)):
+        return None
+    names = []
+    for label in labels:
+        name = label.get("name") if isinstance(label, dict) else label
+        if not isinstance(name, str):
+            return None
+        names.append(name)
+    return names
 
 
 def _null_transport(dest, text):
@@ -99,7 +130,8 @@ def compose(*, store, registrations, effective, worker, remote,
     approval = ApprovalService(store, registrations, cfgs, now=now,
                                alert_sink=alert_sink)
     # Declared flow gates (#99): their own approval track, never a
-    # merge approval. No stage drives it yet (part 3 of #89).
+    # merge approval. The lane holds work before its stages (dispatch
+    # and the review session) and the driver before its own (#100).
     gates = GateService(store, registrations, cfgs, now=now,
                         alert_sink=alert_sink)
     verifier = VerificationService(store, now=now, approval=approval)
@@ -107,7 +139,7 @@ def compose(*, store, registrations, effective, worker, remote,
                              now=now, approval=approval)
     lane = ExecutionLane(store, registrations, cfgs, worker=worker,
                          workspace_root=workspace_root,
-                         readings=readings, now=now)
+                         readings=readings, now=now, gates=gates)
     merge = MergeService(store, remote, approval, registrations, cfgs,
                          now=now, alert_sink=alert_sink)
     notifier = NotificationService(
@@ -138,7 +170,10 @@ class Driver:
       publish actor identity.
     - ``git_bin``/``runner`` — the read-only worktree probes.
     - ``classifier`` — the optional classifier port that answers a
-      declared transition's ``when:`` question (:meth:`route`).
+      declared transition's or gate's ``when:`` question
+      (:meth:`route`, :meth:`_gate`). Without one every ``when:`` gate
+      applies (fail closed); the live CLI builds the driver without
+      one.
 
     The stage sequence and the hand-off queue states come from the
     effective flow (:mod:`factory_kit.run.flow`), read once here.
@@ -174,6 +209,13 @@ class Driver:
                 self.worker.log = self._log
             except AttributeError:
                 pass
+        # The lane's gate holds (#100) read the same facts the driver's
+        # do (labels, the workspace diff and the classifier) through this
+        # seam; a lane built without a driver reads every fact as
+        # unknown, so every gate applies.
+        lane = getattr(self.services, "lane", None)
+        if lane is not None and hasattr(lane, "gate_inputs"):
+            lane.gate_inputs = self._lane_gate_inputs
 
     # ------------------------------------------------------------------ #
     # one pass
@@ -188,6 +230,9 @@ class Driver:
                   "stages": {}, "errors": []}
         self.services.lane.sweep()
         self.services.approval.sweep()
+        gates = getattr(self.services, "gates", None)
+        if gates is not None:
+            gates.sweep()
         self.services.preview.sweep()
         try:
             report["recovery"] = self.services.recovery.tick()
@@ -225,16 +270,24 @@ class Driver:
             for work_key in (report["lane"] or {}).get("dispatched",
                                                       []):
                 queued = self.store.queue_entry(work_key)
-                if queued is not None and \
-                        queued["state"] in self._post_lane_states:
+                if self._driver_owned(queued):
                     self._drive(work_key, report)
         return report
+
+    def _driver_owned(self, queued):
+        """Whether the driver drives work at this queue row: a hand-off
+        state, or an ``awaiting-gate`` hold the driver owns (the lane
+        re-admits its own holds)."""
+        if queued is None or queued["state"] not in self._post_lane_states:
+            return False
+        hold = _run_flow.gate_hold(queued)
+        return hold is None or hold[0] == "driver"
 
     def _post_lane_rows(self):
         """Active work parked at a post-lane durable boundary."""
         out = []
         for row in self.store.queue_rows():
-            if row["state"] not in self._post_lane_states:
+            if not self._driver_owned(row):
                 continue
             work = self.store.get_work(row["work_key"])
             if work is not None and work["state"] == "active":
@@ -307,8 +360,212 @@ class Driver:
                "workspace": workspace, "head": head, "branch": branch,
                "live": None}
         for name in self._driver_stages:
+            if not self._gate(ctx, name, stages):
+                return
             if not getattr(self, f"_stage_{name}")(ctx, stages):
                 return
+
+    # ------------------------------------------------------------------ #
+    # declared gates (#100)
+    # ------------------------------------------------------------------ #
+
+    def _gate(self, ctx, stage, stages):
+        """Hold the work before ``stage`` while a declared gate waits.
+
+        Returns ``True`` when the stage may start. A waiting gate moves
+        the queue row to ``awaiting-gate`` (``gate:driver:<stage>``) and
+        the stage does not start; a rejected or lapsed gate parks the
+        work with its enumerated reason. Before the approve stage the
+        gates before ``merge`` are evaluated as well: the merge request
+        is minted only after each is consumed, and the merge stage
+        re-reads them (a consumed grant is satisfied, never
+        re-prompted), so a gate never stands in for the merge approval
+        (parent AC7)."""
+        held = (stage, "merge") if stage == "approve" else (stage,)
+        gates = _gates_before(self.effective, held)
+        if not gates:
+            return True
+        inputs = ctx.get("gate_inputs")
+        if inputs is None:
+            inputs = ctx["gate_inputs"] = self._head_gate_inputs(
+                ctx["work"], ctx["workspace"], ctx["head"])
+        out = self.services.gates.hold(
+            ctx["work_key"], held,
+            answers=self._gate_answers(ctx["work"], gates), **inputs)
+        return self._apply_hold(ctx["work_key"], stage, out, stages)
+
+    def _apply_hold(self, work_key, stage, out, stages):
+        """Write the driver side of a gate hold outcome."""
+        outcome = out["outcome"]
+        queued = self.store.queue_entry(work_key)
+        record = {"stage": f"gate:{stage}", "outcome": outcome,
+                  "gates": out.get("applying") or []}
+        if outcome == "clear":
+            hold = _run_flow.gate_hold(queued)
+            if hold is not None and hold[0] == "driver":
+                # The hold is over: back to the hand-off state the
+                # stage view and recovery read.
+                restore = "awaiting-approval" if \
+                    self.store.live_approval_request(work_key) \
+                    else "reviewed"
+                with self.store.transact() as tx:
+                    tx.enqueue_work(work_key, tx.next_seq(),
+                                    state=restore, reason="gate-cleared")
+            if out.get("applying"):
+                record["consumed"] = out.get("consumed") or []
+                stages.append(record)
+            return True
+        if outcome == "held":
+            reason = _run_flow.gate_hold_reason("driver", out["stage"])
+            request_ids = ",".join(w["request_id"] for w in out["waiting"])
+            if queued is None or \
+                    queued["state"] != _run_flow.GATE_STATE or \
+                    queued["reason"] != reason or \
+                    queued["detail"] != request_ids:
+                with self.store.transact() as tx:
+                    tx.enqueue_work(work_key, tx.next_seq(),
+                                    state=_run_flow.GATE_STATE,
+                                    reason=reason, detail=request_ids)
+            record["request_ids"] = [w["request_id"]
+                                     for w in out["waiting"]]
+            stages.append(record)
+            for waiting in out["waiting"]:
+                if waiting.get("minted"):
+                    self._present_gate(work_key, waiting)
+            return False
+        if outcome == "parked":
+            work = self.store.get_work(work_key)
+            if work is not None and \
+                    work.get("state") in _run_flow.LIVE_STATES:
+                self._park(work_key, out["reason"],
+                           f"a declared gate before {stage!r} did not "
+                           f"pass")
+            record["reason"] = out["reason"]
+        stages.append(record)
+        return False
+
+    def _present_gate(self, work_key, waiting):
+        """The operator lines for a freshly minted gate request."""
+        rid = waiting["request_id"]
+        self._log(f"{work_key}: gate {waiting['gate_id']!r} holds the "
+                  f"work before {waiting['before']!r} (request {rid})")
+        self._log(f"  approve: python3 -m factory_kit.run approve "
+                  f"--repo {self.repo} --request {rid}")
+        self._log(f"  reject:  python3 -m factory_kit.run reject "
+                  f"--repo {self.repo} --request {rid}")
+
+    def _gate_answers(self, work, gates):
+        """Classifier answers to the gates' ``when:`` questions. With no
+        classifier there are none, so every ``when:`` gate applies; a
+        classifier error is no answer, which applies the gate too."""
+        if self.classifier is None:
+            return {}
+        answers, subject = {}, None
+        for gate_id in sorted(gates):
+            question = gates[gate_id].get("when")
+            if not question:
+                continue
+            if subject is None:
+                subject = self._gate_subject(work)
+            try:
+                answers[gate_id] = self.classifier.classify(question,
+                                                            subject)
+            except Exception as exc:     # noqa: BLE001 — the gate applies
+                self._log(f"gate classifier error: "
+                          f"{type(exc).__name__}")
+        return answers
+
+    def _gate_subject(self, work):
+        """The untrusted classifier input: the issue's title and body,
+        handed to the port only and never recorded."""
+        try:
+            info = self._issue_info(work.get("issue")) or {}
+        except Exception:
+            info = {}
+        return "\n\n".join(str(info.get(k) or "")
+                           for k in ("title", "body")).strip()
+
+    def _issue_labels(self, work):
+        """The issue's current label names, or ``None`` (unknown, so
+        every labels matcher matches) when they cannot be read."""
+        try:
+            info = self._issue_info(work.get("issue"))
+        except Exception:
+            return None
+        return _label_names((info or {}).get("labels"))
+
+    def _head_gate_inputs(self, work, workspace, head):
+        """Gate facts for a head: the issue labels and the change from
+        the base branch to ``head`` in the bound workspace. A diff that
+        cannot be read leaves the files and counts unknown, never an
+        empty listing."""
+        labels = self._issue_labels(work)
+        listing = self._diff_listing(workspace, head)
+        files = lines = None
+        if listing is not None:
+            files, lines = listing
+        try:
+            facts = _policy_gates.GateFacts(
+                changed_files=files, listing_complete=files is not None,
+                labels=labels, changed_lines=lines,
+                changed_file_count=len(set(files))
+                if files is not None else None)
+        except (TypeError, ValueError):
+            files = None
+            facts = _policy_gates.GateFacts()
+        return {"facts": facts, "head_sha": head,
+                "changed_files": files,
+                "listing_complete": files is not None}
+
+    def _lane_gate_inputs(self, work, stages, workspace=None):
+        """The lane's gate facts (``ExecutionLane.gate_inputs``): labels
+        before dispatch (no change exists yet), and the workspace head
+        and diff at the review session boundary."""
+        answers = self._gate_answers(
+            work, _gates_before(self.effective, stages))
+        head = self._git(workspace, "rev-parse", "HEAD") \
+            if "review" in stages else None
+        if head:
+            inputs = self._head_gate_inputs(work, workspace, head)
+        else:
+            inputs = {"facts": _policy_gates.GateFacts(
+                labels=self._issue_labels(work))}
+        return dict(inputs, answers=answers)
+
+    def _diff_listing(self, workspace, head):
+        """``(files, lines)`` changed from the base branch's merge base
+        to ``head`` (``lines`` is ``None`` when a binary file has no
+        line count), or ``None`` when it cannot be read."""
+        if not workspace or not head:
+            return None
+        base = None
+        for ref in (f"origin/{self.base_branch}", self.base_branch):
+            base = self._git(workspace, "merge-base", head, ref)
+            if base:
+                break
+        if not base:
+            return None
+        raw = self._git_raw(workspace, "diff", "--numstat", "-z",
+                            "--no-renames", base, head)
+        if raw is None:
+            return None
+        files, lines = [], 0
+        for entry in raw.split("\0"):
+            if not entry:
+                continue
+            parts = entry.split("\t", 2)
+            if len(parts) != 3 or not parts[2]:
+                return None
+            added, deleted, path = parts
+            files.append(path)
+            if added == "-" or deleted == "-":
+                lines = None
+            elif lines is not None:
+                try:
+                    lines += int(added) + int(deleted)
+                except ValueError:
+                    return None
+        return files, lines
 
     def _stage_review(self, ctx, stages):
         """(b) — the independent review record bound to this head."""
@@ -735,6 +992,21 @@ class Driver:
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
         self._log(f"{work_key}: parked — {reason}")
+
+    def _git_raw(self, cwd, *argv):
+        """``_git`` that keeps the output as it is (an empty diff is
+        ``""``, not ``None``); ``None`` only when git cannot answer."""
+        if not cwd:
+            return None
+        try:
+            proc = subprocess.run(
+                [self.git_bin, "-C", str(cwd), *argv],
+                capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        return proc.stdout
 
     def _git(self, cwd, *argv):
         """Read-only worktree probe; ``None`` when it cannot answer —

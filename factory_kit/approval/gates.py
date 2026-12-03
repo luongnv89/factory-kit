@@ -5,7 +5,8 @@ A gate under ``flow.gates.<id>`` (#98) names the logins that must
 approve (``require``) before a stage (``before``) when a change matches
 it. :class:`GateService` owns the durable approval track behind that:
 it mints the one-use request, decides it from the operator CLI and
-spends it once. It adds no driver or lane hook (part 3 of #89).
+spends it once. :meth:`GateService.hold` is what the driver and the
+lane call before a gated stage (#100, part 3 of #89).
 
 **A track of its own.** ``ApprovalService.consume_tx``,
 ``MergeService.merge``, ``evaluate_merge_guard`` and the driver's
@@ -62,10 +63,12 @@ from factory_kit.approval.service import (
 from factory_kit.config import flow as _flow
 from factory_kit.config import schema
 from factory_kit.durable.store import _utcnow
+from factory_kit.events import schema as _events_schema
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 from factory_kit.policy import gates as _gates
 
-__all__ = ["GateService", "GATE_REQUEST_PREFIX", "CONTEXT_BOUND_STAGES"]
+__all__ = ["GateService", "GATE_REQUEST_PREFIX", "CONTEXT_BOUND_STAGES",
+           "GATE_PARK_REASONS"]
 
 #: Every gate request id starts with this, so an id is never mistaken
 #: for a merge request (``apr-``) by a person reading it.
@@ -74,6 +77,14 @@ GATE_REQUEST_PREFIX = "gate-"
 #: Stages before which there is no diff to bind: a gate before one of
 #: them binds the issue's ``context_fingerprint`` instead of a head.
 CONTEXT_BOUND_STAGES = ("triage", "plan", "implement")
+
+#: The reasons a gate hold (#100) parks work with, each followed by
+#: ``:<gate id>``: the latest request was rejected (``gate-rejected``),
+#: lapsed (``gate-lapsed``, then ``:<reason>`` from
+#: :data:`~factory_kit.events.schema.GATE_INVALIDATION_REASONS`), or
+#: could not be minted or spent (``gate-denied``, then the
+#: :meth:`GateService.request_gate` or ``consume_tx`` denial).
+GATE_PARK_REASONS = ("gate-rejected", "gate-lapsed", "gate-denied")
 
 
 def _files_digest(files):
@@ -398,6 +409,125 @@ class GateService:
                 "head_sha": req["head_sha"],
                 "context_fingerprint": req["context_fingerprint"],
                 "actor_ref": req["actor_ref"]}
+
+    # ------------------------------------------------------------------ #
+    # holding work before a stage (#100)
+    # ------------------------------------------------------------------ #
+
+    def hold(self, work_key, stages, *, facts=None, answers=None,
+             head_sha=None, changed_files=None, listing_complete=False):
+        """Whether ``work_key`` may start the next of ``stages`` (#100).
+
+        ``stages`` names the stages about to start: the lane passes
+        ``triage``, ``plan`` and ``implement`` at dispatch and
+        ``review`` at the session boundary, the driver one stage at a
+        time. The declared gates before any of them are evaluated with
+        :func:`factory_kit.policy.gates.required_gates` over ``facts``
+        (a :class:`~factory_kit.policy.gates.GateFacts`; ``None`` is every
+        fact unknown, so every matcher matches) and the classifier
+        ``answers`` (none: every ``when:`` gate applies). Each applying
+        gate, in id order, is one of:
+
+        - satisfied — its latest request was consumed under the binding
+          it would mint now (same policy, and same context, or same head
+          or matched set). A spent grant is never re-prompted, so the
+          driver can walk the same stage on every pass;
+        - approved — the live request is approved, and is spent below;
+        - waiting — the live request awaits a decision, or one is minted
+          through :meth:`request_gate`. A live request is reused
+          (``converged``), so a repeat hold mints nothing and records no
+          second ``gate_required`` event;
+        - a park — the latest request lapsed (``gate-lapsed:<id>:<reason>``)
+          or was rejected (``gate-rejected:<id>``), or minting was
+          denied (``gate-denied:<id>:<reason>``).
+
+        Outcomes: ``clear`` (nothing applies, or every applying gate is
+        satisfied: approved grants are consumed here, in one commit),
+        ``held`` (a gate waits; nothing is consumed while one waits;
+        ``stage`` is the earliest waiting gate's ``before`` in flow
+        order), ``parked`` (with ``reason``) and ``refused`` (the work
+        row is missing). This method writes gate rows only; the caller
+        moves the work and its queue row."""
+        result = {"outcome": "clear", "applying": [], "waiting": [],
+                  "consumed": [], "satisfied": [], "stage": None,
+                  "reason": None}
+        work = self.store.get_work(work_key)
+        if work is None:
+            return dict(result, outcome="refused", reason="unknown-work")
+        effective = self.configs.get(work["repo_id"])
+        declared = (_flow.flow_of(effective).get("gates") or {}) \
+            if effective is not None else {}
+        wanted = tuple(stages)
+        gates = {gate_id: gate for gate_id, gate in declared.items()
+                 if gate.get("before") in wanted}
+        if not gates:
+            return result
+        if facts is None:
+            facts = _gates.GateFacts()
+        applying = _gates.required_gates(gates, facts, answers or {})
+        result["applying"] = list(applying)
+        if not applying:
+            return result
+        policy = schema.policy_digest(effective)
+        head = {"head_sha": head_sha, "changed_files": changed_files,
+                "listing_complete": listing_complete}
+        approved = []
+        for gate_id in applying:
+            gate = gates[gate_id]
+            live = self.store.live_gate_request(work_key, gate_id)
+            if live is not None and live["state"] == "approved":
+                approved.append(live)
+                continue
+            if live is None:
+                rows = self.store.gate_request_rows(work_key, gate_id)
+                last = rows[-1] if rows else None
+                if last is not None and last["state"] == "consumed" and \
+                        self._same_binding(
+                            last, policy, head_sha,
+                            _files_digest(_matched(
+                                gate, changed_files, listing_complete)),
+                            work.get("context_fingerprint")):
+                    result["satisfied"].append(gate_id)
+                    continue
+                if last is not None and \
+                        last["state"] in ("expired", "invalidated"):
+                    return dict(result, outcome="parked",
+                                reason=f"gate-lapsed:{gate_id}:"
+                                       f"{last.get('reason')}")
+            out = self.request_gate(work_key, gate_id, **head)
+            if out["outcome"] in ("requested", "converged"):
+                result["waiting"].append(
+                    {"gate_id": gate_id, "request_id": out["request_id"],
+                     "before": gate["before"],
+                     "minted": out["outcome"] == "requested"})
+            elif out.get("reason") == "gate-rejected":
+                return dict(result, outcome="parked",
+                            reason=f"gate-rejected:{gate_id}")
+            else:
+                return dict(result, outcome="parked",
+                            reason=f"gate-denied:{gate_id}:"
+                                   f"{out.get('reason')}")
+        if result["waiting"]:
+            order = list(_flow.flow_of(effective).get("order") or ())
+            befores = [w["before"] for w in result["waiting"]]
+            befores.sort(key=lambda s: order.index(s)
+                         if s in order else len(order))
+            return dict(result, outcome="held", stage=befores[0])
+        if approved:
+            with self.store.transact() as tx:
+                for req in approved:
+                    out = self.consume_tx(tx, req["request_id"], **head)
+                    if out["outcome"] == "consumed":
+                        result["consumed"].append(req["request_id"])
+                        continue
+                    reason = out.get("reason")
+                    prefix = "gate-lapsed" if reason in \
+                        _events_schema.GATE_INVALIDATION_REASONS \
+                        else "gate-denied"
+                    return dict(result, outcome="parked",
+                                reason=f"{prefix}:{req['gate_id']}:"
+                                       f"{reason}")
+        return result
 
     # ------------------------------------------------------------------ #
     # lapses — recheck and sweep
