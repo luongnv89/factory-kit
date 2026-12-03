@@ -1,0 +1,255 @@
+#!/usr/bin/env python3
+"""The declared flow at run time — stage sequence and transition routing.
+
+Issue #88. :mod:`factory_kit.config.flow` validates the ``flow:`` group;
+this module is what the driver reads from it:
+
+- :func:`driver_stages` — the post-lane stages the driver runs, in the
+  effective flow's order. The lane (implement → review) hands off at
+  the ``reviewed`` queue state; the driver then records the review
+  and runs the kit stages.
+- :func:`post_lane_states` — the queue states that hand work to the
+  driver, derived from the enabled stages (``reviewed`` after the
+  review stage, ``awaiting-approval`` at the approve gate).
+- :class:`TransitionRouter` — evaluates a stage's declared transitions.
+  A ``when:`` rule is a closed yes/no question for a classifier port;
+  its answer is recorded as a typed ``flow_transition_decided`` event
+  and only *routes*. The target stage then checks its own
+  deterministic preconditions and refuses before any attempt starts
+  when they fail: live work parks with a named reason; work that is
+  missing or no longer live (blocked, parked, quarantined, canceled,
+  completed) is refused without being re-parked, so a terminal or
+  contained state is never overwritten. A
+  classifier error, timeout or unparseable answer takes the full,
+  non-skipping path.
+
+Semantic rules never authorize: authorization, the generation fence
+and the triage verdict are read from durable rows and typed values,
+never from the classifier.
+"""
+
+from __future__ import annotations
+
+from factory_kit.config import flow as _flow
+
+__all__ = [
+    "LANE_STAGES",
+    "DRIVER_STAGES",
+    "HANDOFF_STATES",
+    "LIVE_STATES",
+    "ANSWERS",
+    "TransitionRouter",
+    "driver_stages",
+    "parse_answer",
+    "post_lane_states",
+]
+
+#: Agent stages the execution lane owns end to end (dispatch + attempts).
+LANE_STAGES = ("triage", "plan", "implement")
+
+#: Stages the driver runs after the lane hand-off, by flow name. The
+#: driver's half of ``review`` records the finished review attempt
+#: against the exact head.
+DRIVER_STAGES = ("review", "publish", "verify", "preview", "approve",
+                 "merge")
+
+#: Queue states at which a stage hands work to the driver.
+HANDOFF_STATES = {"review": "reviewed", "approve": "awaiting-approval"}
+
+#: The closed answers a ``when:`` decision can record.
+ANSWERS = ("yes", "no", "unknown")
+
+#: Work states a stage may start from; every other state is not live.
+LIVE_STATES = ("pending", "active")
+
+#: Longest classifier reference recorded on an event.
+_REF_MAX = 120
+
+
+def driver_stages(effective):
+    """The driver's stage names, in the effective flow's order."""
+    return tuple(s for s in _flow.sequence(effective)
+                 if s in DRIVER_STAGES)
+
+
+def post_lane_states(effective):
+    """The queue states that hand work to the driver."""
+    return tuple(HANDOFF_STATES[s] for s in _flow.sequence(effective)
+                 if s in HANDOFF_STATES)
+
+
+def parse_answer(raw):
+    """``"yes"``/``"no"`` for a closed answer, else ``None``.
+
+    Strict: surrounding whitespace, case and one trailing period are
+    forgiven; anything else (a sentence, "probably", a non-string) is
+    unparseable and takes the full path."""
+    if not isinstance(raw, str):
+        return None
+    text = raw.strip().lower()
+    if text.endswith("."):
+        text = text[:-1].rstrip()
+    return text if text in ("yes", "no") else None
+
+
+class TransitionRouter:
+    """Route work out of a flow stage through its declared transitions.
+
+    - ``store`` — the :class:`IntakeStore` (work, fence and event rows).
+    - ``registrations`` — the :class:`RegistrationStore` (active
+      generation).
+    - ``effective`` — the validated effective config.
+    - ``classifier`` — the classifier port: ``classify(question,
+      subject)`` returns the answer text and ``ref`` names the
+      classifier (model + prompt revision). It enforces its own timeout
+      and raises :class:`TimeoutError` when it expires. ``None`` means
+      no classifier: every rule takes the full path.
+    - ``park`` — ``fn(work_key, reason, detail)`` that parks the work
+      durably (the driver's ``_park``); defaults to the same
+      transaction the driver commits.
+    """
+
+    def __init__(self, store, registrations, effective, *,
+                 classifier=None, park=None, log=None):
+        self.store = store
+        self.registrations = registrations
+        self.effective = effective
+        self.classifier = classifier
+        self._park_fn = park or self._park
+        self._log = log or (lambda msg: None)
+
+    # -- routing ---------------------------------------------------------
+
+    def route(self, work_key, from_stage, subject=None, *,
+              triage_verdict=None):
+        """Decide the next stage after ``from_stage`` for ``work_key``.
+
+        ``subject`` is the untrusted classifier input (issue text) —
+        handed to the port only, never recorded. ``triage_verdict`` is
+        the typed verdict a triage stage produced, if any.
+
+        Returns ``{"outcome": "routed", "target", "route", "rule_id"}``
+        or, when the target stage refuses, ``{"outcome": "parked",
+        "target", "reason", ...}`` for live work and ``{"outcome":
+        "refused", ...}`` (no state change) for work that is missing or
+        not live; ``target`` is ``None`` past the end of the flow.
+        """
+        seq = _flow.sequence(self.effective)
+        if from_stage not in seq:
+            raise ValueError(f"stage {from_stage!r} is not enabled in "
+                             "the effective flow")
+        flow = _flow.flow_of(self.effective)
+        nxt = seq.index(from_stage) + 1
+        target = seq[nxt] if nxt < len(seq) else None
+        route, chosen = "full", None
+        for rule_id in sorted(flow.get("transitions") or {}):
+            rule = flow["transitions"][rule_id]
+            if rule["from"] != from_stage:
+                continue
+            answer, cause = self._ask(rule["when"], subject)
+            skip_to = self._enabled_at_or_after(rule["to"], seq) \
+                if answer == "yes" else None
+            decided = "skip" if skip_to is not None else "full"
+            self._record(work_key, from_stage, rule_id, answer, cause,
+                         decided, skip_to if skip_to else target)
+            if skip_to is not None:
+                route, chosen, target = "skip", rule_id, skip_to
+                break
+        result = {"target": target, "route": route, "rule_id": chosen}
+        if target is not None:
+            ok, reason = self.preconditions(
+                work_key, target, triage_verdict=triage_verdict)
+            if not ok:
+                refused = f"flow-refused:{target}:{reason}"
+                work = self.store.get_work(work_key)
+                if work is None or work.get("state") not in LIVE_STATES:
+                    # Never overwrite a terminal/contained state.
+                    self._log(f"{work_key}: {refused} (not re-parked)")
+                    return {"outcome": "refused", "reason": refused,
+                            **result}
+                self._park_fn(work_key, refused,
+                              f"the {target!r} stage refused: {reason}")
+                return {"outcome": "parked", "reason": refused,
+                        **result}
+        return {"outcome": "routed", **result}
+
+    def _enabled_at_or_after(self, stage, seq):
+        order = _flow.flow_of(self.effective)["order"]
+        for name in order[order.index(stage):]:
+            if name in seq:
+                return name
+        return None
+
+    def _ask(self, question, subject):
+        """``(answer, cause)`` — a closed answer, or ``unknown`` with
+        the named cause. Never raises."""
+        if self.classifier is None:
+            return "unknown", "classifier-unavailable"
+        try:
+            raw = self.classifier.classify(question, subject)
+        except TimeoutError:
+            return "unknown", "classifier-timeout"
+        except Exception as exc:  # noqa: BLE001 — any failure is "unknown"
+            self._log(f"flow classifier error: {type(exc).__name__}")
+            return "unknown", "classifier-error"
+        answer = parse_answer(raw)
+        if answer is None:
+            return "unknown", "classifier-unparseable"
+        return answer, None
+
+    def _classifier_ref(self):
+        if self.classifier is None:
+            return "none"
+        ref = getattr(self.classifier, "ref", None) or \
+            type(self.classifier).__name__
+        return str(ref)[:_REF_MAX]
+
+    def _record(self, work_key, stage, rule_id, answer, cause, route,
+                target):
+        self.store.record_typed_event(
+            "flow_transition_decided", work_key=work_key,
+            properties={"stage": stage, "rule_id": rule_id,
+                        "answer": answer, "cause": cause,
+                        "classifier_ref": self._classifier_ref(),
+                        "route": route,
+                        "target_stage": target or "end"})
+
+    # -- the target stage's deterministic preconditions ------------------
+
+    def preconditions(self, work_key, stage, *, triage_verdict=None):
+        """``(ok, reason)`` — whether ``stage`` may start for the work.
+
+        Read from durable rows and typed values only: the work exists
+        and is live, execution is opted in and the work carries its
+        authorization evidence, its generation is the registration's
+        active one and is not fenced, and a triage verdict (when one
+        exists) is not ``needs-human``."""
+        work = self.store.get_work(work_key)
+        if work is None:
+            return False, "work-missing"
+        if work.get("state") not in LIVE_STATES:
+            return False, f"work-{work.get('state')}"
+        authz = (self.effective or {}).get("authorization") or {}
+        if authz.get("execution_opt_in") is not True or \
+                not work.get("authorization_evidence"):
+            return False, "not-authorized"
+        reg = self.registrations.get(work["repo_id"]) \
+            if self.registrations is not None else None
+        if reg is None or \
+                work.get("generation") != reg.get("active_generation"):
+            return False, "generation-superseded"
+        fence = self.store.fence_state(work_key)
+        if fence and fence.get("fenced"):
+            return False, "generation-fenced"
+        if triage_verdict == "needs-human":
+            return False, "triage-needs-human"
+        return True, None
+
+    def _park(self, work_key, reason, detail):
+        with self.store.transact() as tx:
+            tx.set_work_state(work_key, "parked", reason=reason)
+            tx.enqueue_work(work_key, tx.next_seq(), state="parked",
+                            reason=reason)
+            tx.record_event("work_parked", work_key=work_key,
+                            reason=reason, detail=detail)
+        self._log(f"{work_key}: parked — {reason}")

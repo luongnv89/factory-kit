@@ -29,4 +29,6 @@ VERSION = "0.2.0b1"
 
 #: Manifest schema versions this package can validate. Bump only with a
 #: recorded migration; the version is part of the registration record.
-SUPPORTED_SCHEMA_VERSIONS = (1,)
+#: Schema 2 adds the declared ``flow:`` group (#88); 1 → 2 is
+#: ``config.migrations.MIGRATIONS[(1, 2)]``.
+SUPPORTED_SCHEMA_VERSIONS = (1, 2)

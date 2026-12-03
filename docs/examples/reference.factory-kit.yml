@@ -121,3 +121,48 @@ endpoint:
     approval_expiry_minutes: 60
     max_smoke_age_minutes: 10
   disabled: [production_deploy, package_publish, autonomous_merge]
+
+# Declared flow (schema v2, issue #88 — docs/decisions/declared-flow.md).
+# This example is schema 1, so it runs the default flow: implement →
+# review → publish → verify → preview → approve → merge. A schema 2
+# manifest (factory-setup upgrade, MIGRATIONS[(1, 2)]) may declare the
+# flow as reviewed policy; leaving it out keeps the default.
+#
+#   - Agent stages (triage, plan, implement, review) bind a role from
+#     runtime.roles and may name a skill from skills.approved.
+#   - Kit stages (publish, verify, preview, approve, merge) are kit code:
+#     no role or skill, fixed relative order, never disabled.
+#   - Mandatory: implement, review, verify, approve, merge. Only the
+#     optional triage (#81) and plan (#82) stages may be disabled or
+#     skipped, and they stay disabled until their implementation lands.
+#   - A transition's "when" is a closed yes/no question. It only routes:
+#     the target stage still checks authorization, the generation fence
+#     and the triage verdict, and parks live work if they fail. A
+#     classifier error or unclear answer takes the full path.
+#   - yamlmini has no lists of mappings, so stages/transitions/gates are
+#     named maps plus an order list; "gates: {}" is the empty map (#89).
+#
+# factory_kit: 2
+# flow:
+#   order: [triage, plan, implement, review, publish, verify, preview, approve, merge]
+#   stages:
+#     triage:
+#       enabled: false
+#       role: triage
+#       skill: issue-triage
+#     plan:
+#       enabled: false
+#       role: implementation
+#       skill: issue-analysis
+#     implement:
+#       role: implementation
+#       skill: issue-resolver
+#     review:
+#       role: review
+#       skill: issue-pr-review
+#   transitions:
+#     skip-plan-when-small:
+#       from: triage
+#       to: implement
+#       when: "Is the issue small, unambiguous and limited to one module? (yes/no)"
+#   gates: {}

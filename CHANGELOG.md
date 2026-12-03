@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
+  stages, their order, transitions with closed yes/no `when:` rules, and
+  (empty until #89) gates. Without it, and for every v1 manifest, the
+  factory runs the default flow, which is today's lane. See
+  `docs/decisions/declared-flow.md`.
+- `flow_transition_decided` event kind recording a transition decision as
+  closed values only.
+
+### Changed
+
+- `SUPPORTED_SCHEMA_VERSIONS` is now `(1, 2)` with a recorded
+  `MIGRATIONS[(1, 2)]` hop; `factory-setup upgrade` lists it in
+  `migration_steps`. `flow` is a factory-owned key in `.factory-kit.yml`.
+- The driver derives its stage sequence and hand-off states from the
+  effective flow; `_POST_LANE_STATES` is removed. Default-flow digests and
+  stage records are unchanged.
+- The restricted-YAML parser accepts the empty inline map `{}`.
+
 ### Fixed
 
 - The scripted dogfood cohort probe (`tools/probes/dogfood_cohort.py`) now

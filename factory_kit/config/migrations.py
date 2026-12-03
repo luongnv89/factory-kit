@@ -20,16 +20,17 @@ name. This module is that registry:
   against the schema so a mid-chain transform cannot emit a map the
   contract rejects.
 
-Schema v1 is the only supported version today
-(``SUPPORTED_SCHEMA_VERSIONS``), so the registry carries no transforms
-yet; v1→v1 is the identity hop — a re-pin of kit/skill versions and
-manifest content under one schema, which is exactly what the F10
-upgrade path exercises. A future schema v2 lands by registering
-``MIGRATIONS[(1, 2)]`` here; upgrade plans then enumerate the hop in
+A same-version pair is the identity hop — a re-pin of kit/skill versions
+and manifest content under one schema. Schema v2 (#88) adds the
+optional declared ``flow:`` group; ``MIGRATIONS[(1, 2)]`` only bumps
+the version, because a v2 manifest without ``flow:`` runs the default
+flow, which is exactly the v1 lane. Upgrade plans enumerate each hop in
 ``migration_steps`` for review.
 """
 
 from __future__ import annotations
+
+import copy
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS
 
@@ -46,10 +47,22 @@ class MigrationError(Exception):
     invalid manifest map — a named, review-blocking failure."""
 
 
+def _v1_to_v2(raw):
+    """Schema 1 → 2: bump the version and add nothing else.
+
+    A v2 manifest without ``flow:`` runs ``schema.DEFAULT_FLOW`` —
+    the v1 lane — so the migrated manifest keeps its behaviour and its
+    effective flow. Pure: returns a deep copy, never mutates ``raw``.
+    """
+    out = copy.deepcopy(raw)
+    out["factory_kit"] = 2
+    return out
+
+
 #: Registered schema-version transforms: (from, to) -> fn(raw) -> raw.
-#: Empty on purpose — v1 is the only schema. The registry's emptiness is
-#: honest: there is no v1→v2 transform because v2 does not exist.
-MIGRATIONS = {}
+MIGRATIONS = {
+    (1, 2): _v1_to_v2,
+}
 
 
 def migration_path(from_version, to_version):

@@ -38,7 +38,8 @@ __all__ = [
     "SHARED_CONCEPTS",
 ]
 
-#: Top-level groups owned by ``.factory-kit.yml`` (schema v1).
+#: Top-level groups owned by ``.factory-kit.yml`` (schema v1; ``flow``
+#: is the schema-v2 declared flow, #88).
 FACTORY_OWNED = (
     "factory_kit",
     "identity",
@@ -51,6 +52,7 @@ FACTORY_OWNED = (
     "evidence",
     "secrets",
     "endpoint",
+    "flow",
 )
 
 #: First-segment namespaces owned by IDD inside ``.gitissue.yml``.
