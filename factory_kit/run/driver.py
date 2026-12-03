@@ -35,7 +35,7 @@ import subprocess
 import time
 from types import SimpleNamespace
 
-from factory_kit.approval import ApprovalService
+from factory_kit.approval import ApprovalService, GateService
 from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
@@ -98,6 +98,10 @@ def compose(*, store, registrations, effective, worker, remote,
         opt_in_label=opt_in_label, factory_actors=())
     approval = ApprovalService(store, registrations, cfgs, now=now,
                                alert_sink=alert_sink)
+    # Declared flow gates (#99): their own approval track, never a
+    # merge approval. No stage drives it yet (part 3 of #89).
+    gates = GateService(store, registrations, cfgs, now=now,
+                        alert_sink=alert_sink)
     verifier = VerificationService(store, now=now, approval=approval)
     preview = PreviewService(store, preview_port, registrations, cfgs,
                              now=now, approval=approval)
@@ -116,7 +120,7 @@ def compose(*, store, registrations, effective, worker, remote,
         merge=merge, issue_source=issue_source, remote=remote, now=now,
         alert_sink=alert_sink, notifier=notifier)
     return SimpleNamespace(
-        intake=intake, approval=approval, verifier=verifier,
+        intake=intake, approval=approval, gates=gates, verifier=verifier,
         preview=preview, lane=lane, merge=merge, notifier=notifier,
         broker=broker, recovery=recovery)
 

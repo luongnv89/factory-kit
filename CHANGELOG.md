@@ -51,6 +51,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   delete with the repo's history; the plan and file list are detail columns.
 - `plan_recorded` and `plan_invalidated` event kinds. Event schemas can now
   declare `enums`: closed values a property must take.
+- Gate approvals (#99, part 2 of #89): `GateService` mints, decides and
+  spends one-use approvals for declared gates in new `gate_requests` and
+  `gate_decisions` tables, apart from the merge approval, so a gate grant
+  can never authorize a merge. A request binds the work, generation, gate
+  and `policy_digest`, plus the head SHA and matched file set or, before
+  `implement`, the issue's `context_fingerprint`; a changed matched set,
+  an issue edit, a policy change or expiry invalidates it. Only a verified
+  login in the gate's `require` decides. `run approve`/`reject --request`
+  sends a `gate-…` id to the gate track and every other id to the merge
+  approval as before. Both tables export and delete with the repo's
+  history; matched files and rejection text are detail columns. No driver
+  or lane hook mints or spends a gate yet.
+- `gate_required`, `gate_decided` and `gate_invalidated` event kinds, with
+  enumerated reasons only.
 
 ### Changed
 

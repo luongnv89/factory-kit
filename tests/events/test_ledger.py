@@ -127,11 +127,82 @@ class TestEventSchema(unittest.TestCase):
             ("participant_agreement_recorded",
              {"scope": "pilot-export", "actor_ref": "telegram:1",
               "recorded_at": "t"}),
+            # #99 — declared flow gate approvals.
+            ("gate_required",
+             {"request_id": "gate-1", "work_key": "w", "gate_id": "g",
+              "before": "merge", "binding": "head",
+              "policy_digest": "p", "reason": "gate-applies",
+              "head_sha": "abc", "matched_digest": "d",
+              "matched_count": 1}),
+            ("gate_decided",
+             {"request_id": "gate-1", "decision_id": "gdec-1",
+              "actor_ref": "github:luongnv89", "outcome": "denied",
+              "reason": "not-required-approver", "verdict": "approve"}),
+            ("gate_invalidated",
+             {"request_id": "gate-1", "work_key": "w", "gate_id": "g",
+              "reason": "matched-files-changed"}),
         ]
         for kind, props in cases:
             with self.subTest(kind=kind):
                 self.assertTrue(
                     schema.validate_event(kind, props)["ok"], kind)
+
+
+class TestGateEventVocabulary(unittest.TestCase):
+    """#99 — gate events carry enumerated reasons only: every listed
+    value validates and anything else (free text) is refused."""
+
+    CASES = (
+        ("gate_required", "reason", schema.GATE_REQUIRED_REASONS,
+         {"request_id": "g", "work_key": "w", "gate_id": "x",
+          "before": "merge", "binding": "head", "policy_digest": "p"}),
+        ("gate_decided", "reason", schema.GATE_DECISION_REASONS,
+         {"request_id": "g", "decision_id": "d", "actor_ref": "github:x",
+          "outcome": "denied"}),
+        ("gate_invalidated", "reason", schema.GATE_INVALIDATION_REASONS,
+         {"request_id": "g", "work_key": "w", "gate_id": "x"}),
+    )
+
+    def test_each_enumerated_reason_validates_and_free_text_does_not(self):
+        for kind, field, values, base in self.CASES:
+            for value in values:
+                with self.subTest(kind=kind, value=value):
+                    self.assertTrue(schema.validate_event(
+                        kind, dict(base, **{field: value}))["ok"])
+            with self.subTest(kind=kind, value="free text"):
+                check = schema.validate_event(
+                    kind, dict(base, **{field: "the operator said no"}))
+                self.assertEqual(check["reason"], "invalid-value")
+
+    def test_reason_is_required(self):
+        for kind, _, _, base in self.CASES:
+            with self.subTest(kind=kind):
+                check = schema.validate_event(kind, base)
+                self.assertEqual(check["reason"], "missing-fields")
+                self.assertIn("reason", check["missing"])
+
+    def test_decision_outcome_and_binding_are_closed(self):
+        self.assertEqual(schema.validate_event("gate_decided", {
+            "request_id": "g", "decision_id": "d", "actor_ref": "a",
+            "outcome": "maybe", "reason": "replayed"})["reason"],
+            "invalid-value")
+        self.assertEqual(schema.validate_event("gate_required", {
+            "request_id": "g", "work_key": "w", "gate_id": "x",
+            "before": "merge", "binding": "branch", "policy_digest": "p",
+            "reason": "gate-applies"})["reason"], "invalid-value")
+
+    def test_store_refuses_an_unlisted_invalidation_reason(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = durable.IntakeStore(Path(tmp) / "in.db")
+            try:
+                with self.assertRaises(durable.IntakeStoreError):
+                    with store.transact() as tx:
+                        tx.invalidate_gate_tx(
+                            {"request_id": "g", "work_key": "w",
+                             "gate_id": "x", "state": "awaiting"},
+                            "head moved, probably")
+            finally:
+                store.close()
 
 
 class TestTypedEmit(LedgerFixture):

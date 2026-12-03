@@ -39,6 +39,12 @@ authority key rather than a work key; they carry closed values only
 (answers, verdict, engine name, title/body digest), so no column of
 theirs is detail-class.
 
+Gate approvals (``gate_requests``/``gate_decisions``, #99) ride the same
+payload, scoped by work key. A request's matched file list is
+repository paths and a decision's ``detail`` is the operator's
+rejection text, so both are detail columns; identities, digests, the
+binding, states and enumerated reasons always export.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """
@@ -78,6 +84,8 @@ DETAIL_COLUMNS = {
     "work_queue": ("detail",),
     "alerts": ("detail",),
     "plan_records": ("plan", "files"),
+    "gate_requests": ("matched_files",),
+    "gate_decisions": ("detail",),
 }
 
 

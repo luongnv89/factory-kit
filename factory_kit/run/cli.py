@@ -10,6 +10,8 @@ factory_kit.run``).
     python3 -m factory_kit.run status --repo /path [--json]
     python3 -m factory_kit.run approve --repo /path --request ID
                                        [--actor LOGIN]
+        (ID is a merge request id or a gate request id, ``gate-…``;
+        each goes to its own approval track)
     python3 -m factory_kit.run reject --repo /path --request ID
                                       [--actor LOGIN] [--reason TEXT]
     python3 -m factory_kit.run retry --repo /path --issue N
@@ -346,7 +348,14 @@ def _decide(args, verdict):
     except RemoteError:
         verified = None
     actor = args.actor or verified
-    out = driver.services.approval.decide_operator(
+    # A gate request id (#99) resolves only in gate_requests and goes to
+    # the gate track; every other id goes to the merge approval exactly
+    # as before, so an unknown id is still denied there.
+    if driver.store.get_gate_request(args.request) is not None:
+        service = driver.services.gates
+    else:
+        service = driver.services.approval
+    out = service.decide_operator(
         request_id=args.request, github_login=actor,
         verified_login=verified, verdict=verdict,
         detail=getattr(args, "reason", None))
@@ -434,7 +443,8 @@ def main(argv=None):
     p = sub.add_parser("approve", help="operator decision on a request")
     p.add_argument("--repo", required=True)
     p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--request", required=True, help="request id")
+    p.add_argument("--request", required=True,
+                   help="merge or gate request id")
     p.add_argument("--actor", help="GitHub login (default: the "
                                    "credential's verified login)")
     p.set_defaults(func=cmd_approve)
