@@ -184,7 +184,7 @@ def _path(raw, field):
         raise PlanError("bad-type", field)
     if len(raw) > MAX_PATH_CHARS:
         raise PlanError("oversize", field)
-    if not raw or not _PATH_CHARS_RE.match(raw) or raw.startswith("/"):
+    if not raw or not _PATH_CHARS_RE.fullmatch(raw) or raw.startswith("/"):
         raise PlanError("bad-path", field)
     for part in raw.split("/"):
         # An empty segment is "//" or a trailing "/"; "." and ".." are
@@ -204,13 +204,13 @@ def _task(raw, field):
         if key not in raw:
             raise PlanError("missing-section", f"{field}.{key}")
     tid = raw["id"]
-    if not isinstance(tid, str) or not _TASK_ID_RE.match(tid):
+    if not isinstance(tid, str) or not _TASK_ID_RE.fullmatch(tid):
         raise PlanError("bad-id", f"{field}.id")
     crit = _list(raw["criteria"], f"{field}.criteria",
                  cap=MAX_CRITERIA_PER_TASK, allow_empty=True)
     ids = []
     for j, cid in enumerate(crit):
-        if not isinstance(cid, str) or not _CRITERION_RE.match(cid):
+        if not isinstance(cid, str) or not _CRITERION_RE.fullmatch(cid):
             raise PlanError("bad-id", f"{field}.criteria[{j}]")
         if cid in ids:
             raise PlanError("duplicate-id", f"{field}.criteria[{j}]")
@@ -284,12 +284,13 @@ def plan_digest(plan) -> str:
 _MD_ESCAPES = {"&": "&amp;", "<": "&lt;", ">": "&gt;", "@": "&#64;",
                "`": "&#96;", "[": "&#91;", "]": "&#93;",
                "*": "&#42;", "_": "&#95;", "|": "&#124;", "#": "&#35;",
-               "~": "&#126;", "!": "&#33;"}
+               "~": "&#126;", "!": "&#33;", ":": "&#58;", ".": "&#46;"}
 
 
 def _md(text) -> str:
-    """Inline-safe markdown: no HTML, mention, link, image, emphasis
-    or heading can come out of a plan field."""
+    """Inline-safe markdown: no HTML, mention, link, autolink, image,
+    emphasis or heading can come out of a plan field. ':' and '.' are
+    entities so GFM never sees a URL scheme or a "www." prefix."""
     return "".join(_MD_ESCAPES.get(ch, ch) for ch in text)
 
 

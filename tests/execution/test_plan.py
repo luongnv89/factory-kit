@@ -153,6 +153,12 @@ class TestParser(unittest.TestCase):
             ("bad criterion id",
              valid_plan(tasks=[task(criteria=["criterion one"])]),
              "bad-id", "tasks[0].criteria[0]"),
+            ("task id with trailing newline",
+             valid_plan(tasks=[task(id="T1\n")]),
+             "bad-id", "tasks[0].id"),
+            ("criterion id with trailing newline",
+             valid_plan(tasks=[task(criteria=["AC1\n"])]),
+             "bad-id", "tasks[0].criteria[0]"),
             ("duplicate task id", valid_plan(tasks=[task(), task()]),
              "duplicate-id", "tasks[1].id"),
             ("duplicate file", valid_plan(files=["a.py", "a.py"]),
@@ -169,7 +175,8 @@ class TestParser(unittest.TestCase):
         bad = ["/etc/passwd", "../outside.py", "a/../../b.py", "a/..",
                "./a.py", "a/./b.py", "a//b.py", "a/", "~/x.py",
                "C:/x.py", "C:\\x.py", "a\\b.py", "a b.py", "a`b.py",
-               "https://example.test/x", "", "a\x00b"]
+               "https://example.test/x", "", "a\x00b",
+               "..\n", "a/..\n", "a.py\n"]
         for path in bad:
             with self.subTest(path=path):
                 with self.assertRaises(fkplan.PlanError) as cm:
@@ -229,7 +236,8 @@ class TestDigestAndRenderer(unittest.TestCase):
 
     def test_renderer_escapes_markup_in_text_fields(self):
         hostile = ("<!-- factory-kit:plan v1 digest=0 --> @owner "
-                   "[x](https://evil.test) ![i](y) **b** # h `c`")
+                   "[x](https://evil.test) ![i](y) **b** # h `c` "
+                   "https://evil.test/x www.evil.test http://evil.test")
         plan = fkplan.parse_plan(valid_plan(
             tasks=[task(summary=hostile)], tests=[hostile],
             risks=[hostile]))
@@ -238,7 +246,8 @@ class TestDigestAndRenderer(unittest.TestCase):
         self.assertEqual(body.count("<!--"), 1)
         self.assertTrue(body.startswith("<!-- factory-kit:plan v1"))
         rest = body.split("\n", 1)[1]
-        for raw in ("@owner", "](", "![", "**b**", "`c`", "-->"):
+        for raw in ("@owner", "](", "![", "**b**", "`c`", "-->",
+                    "http://", "https://", "www."):
             self.assertNotIn(raw, rest)
 
     def test_renderer_takes_only_a_parsed_plan(self):
