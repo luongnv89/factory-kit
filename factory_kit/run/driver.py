@@ -33,11 +33,11 @@ import json
 import os
 import subprocess
 import time
-from datetime import datetime, timezone
 from types import SimpleNamespace
 
 from factory_kit.approval import ApprovalService
 from factory_kit.config import schema
+from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
 from factory_kit.intake import service as intake_service
@@ -81,17 +81,6 @@ def _err_tail(exc):
         text = pattern.sub("[redacted]", text)
     return text[:200]
 
-
-def _watermark_since_iso(wm):
-    """Best-effort ISO timestamp for ``remote <state> since <iso>`` —
-    the stale-episode anchor when one exists, else the last attempt,
-    else the row's own update time."""
-    epoch = wm.get("stale_since_epoch") or \
-        wm.get("last_attempt_epoch")
-    if epoch is not None:
-        return datetime.fromtimestamp(
-            float(epoch), timezone.utc).isoformat(timespec="seconds")
-    return str(wm.get("updated_at") or "unknown")
 
 
 def compose(*, store, registrations, effective, worker, remote,
@@ -153,7 +142,8 @@ class Driver:
 
     def __init__(self, repo, *, store, registrations, effective,
                  services, worker, remote, base_branch="main",
-                 git_bin="git", check_grace_s=900.0, now=None,
+                 git_bin="git",
+                 check_grace_s=_views.DEFAULT_CHECK_GRACE_S, now=None,
                  log=None, classifier=None):
         self.repo = os.path.abspath(repo)
         self.store = store
@@ -210,12 +200,9 @@ class Driver:
         # reconcile marks the evidence it minted stale and invalidates
         # any request bound to it (the verify → request → invalidate
         # flap seen live). Pause until a pass observes the remote.
-        watermark = self.store.reconcile_watermark() or {}
-        remote_state = watermark.get("remote_state")
-        if remote_state != "fresh":
-            self._log(f"remote {remote_state or 'unknown'} since "
-                      f"{_watermark_since_iso(watermark)} — evidence "
-                      f"stages paused until reconciliation succeeds")
+        banner = _views.remote_banner(self.store.reconcile_watermark())
+        if banner is not None:
+            self._log(banner)
             return report
 
         in_flight = self._post_lane_rows()
@@ -763,6 +750,15 @@ class Driver:
     # ------------------------------------------------------------------ #
     # status surface
     # ------------------------------------------------------------------ #
+
+    def stage_view(self):
+        """The flow view ``run status`` prints — every work grouped by
+        stage with age, attempts, last event and the stuck rules
+        (:func:`factory_kit.diagnostics.views.stage_view`). Pure: it
+        reads durable rows at the driver's clock and writes nothing."""
+        return _views.stage_view(self.store, self.effective,
+                                 now=self._now(),
+                                 check_grace_s=self.check_grace_s)
 
     def status(self):
         """One block per known work — durable state only."""
