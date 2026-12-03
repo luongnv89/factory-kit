@@ -478,9 +478,21 @@ class TestBanner(StageFixture):
                         .startswith("FACTORY STATUS:"))
 
     def test_driver_logs_the_same_line(self):
-        from factory_kit.run import driver
-        self.assertIs(driver._watermark_since_iso,
-                      views.watermark_since_iso)
+        """The driver's pause log and the status banner are one
+        function — byte-identical for the same watermark."""
+        from factory_kit.run.driver import Driver
+        self.store.update_reconcile_watermark(
+            remote_state="stale", last_attempt_epoch=NOW - 900,
+            stale_since_epoch=NOW - 600)
+        logs = []
+        driver = Driver("/x", store=self.store, registrations=None,
+                        effective=self.eff, services=mock.MagicMock(),
+                        worker=mock.Mock(log=None), remote=None,
+                        now=lambda: NOW, log=logs.append)
+        driver.tick()
+        self.assertEqual(logs, [self.view()["banner"]])
+        self.assertEqual(driver.stage_view()["banner"],
+                         self.view()["banner"])
 
 
 # ---------------------------------------------------------------------------

@@ -82,11 +82,6 @@ def _err_tail(exc):
     return text[:200]
 
 
-#: Best-effort ISO timestamp for ``remote <state> since <iso>`` — kept
-#: under its old name; the format lives in :mod:`factory_kit.diagnostics.
-#: views` so ``run status`` prints the exact line the driver logs.
-_watermark_since_iso = _views.watermark_since_iso
-
 
 def compose(*, store, registrations, effective, worker, remote,
             preview_port, issue_source, workspace_root, readings=None,
@@ -147,7 +142,8 @@ class Driver:
 
     def __init__(self, repo, *, store, registrations, effective,
                  services, worker, remote, base_branch="main",
-                 git_bin="git", check_grace_s=900.0, now=None,
+                 git_bin="git",
+                 check_grace_s=_views.DEFAULT_CHECK_GRACE_S, now=None,
                  log=None, classifier=None):
         self.repo = os.path.abspath(repo)
         self.store = store

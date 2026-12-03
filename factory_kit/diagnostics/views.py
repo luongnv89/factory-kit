@@ -151,8 +151,8 @@ DONE_BUCKETS = ("completed", "canceled")
 STUCK_RULES = ("parked", "quarantined", "approval-expired",
                "checks-overdue", "no-recent-event")
 
-#: The driver's default check grace (``Driver.check_grace_s``) — used
-#: when the caller has no driver to ask.
+#: The default check grace — ``Driver.check_grace_s`` defaults to it, and
+#: :func:`stage_view` uses it when the caller has no driver to ask.
 DEFAULT_CHECK_GRACE_S = 900.0
 
 #: The attempt role that runs each lane-owned agent stage
