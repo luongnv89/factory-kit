@@ -370,6 +370,12 @@ class RequiredGatesTable(unittest.TestCase):
         self.assertEqual(required_gates(g, facts(labels=["x"]), {}),
                          ("alpha", "mid", "zeta"))
 
+    def test_a_gate_with_neither_matcher_nor_question_applies(self):
+        # Validation never accepts one; evaluation still fails closed.
+        self.assertEqual(
+            required_gates({"bare": gate()}, EMPTY, {"bare": "no"}),
+            ("bare",))
+
     def test_a_gate_that_is_not_a_mapping_raises(self):
         with self.assertRaises(TypeError):
             required_gates({"bad": ["labels"]}, EMPTY, {})

@@ -790,6 +790,24 @@ class GatesArePolicy(unittest.TestCase):
                          schema.effective_digest(with_empty))
 
 
+class MalformedAuthorization(unittest.TestCase):
+    """A broken authorization group reports gate approvers as problems,
+    never a crash."""
+
+    def test_require_is_checked_against_no_actors(self):
+        for label, authz in (("not a mapping", ["luongnv89"]),
+                             ("actors not a list", {
+                                 "execution_opt_in": True,
+                                 "github_actors": "luongnv89"})):
+            with self.subTest(case=label):
+                raw = v2(flow_group={"gates": {"g": _GOOD_GATE}})
+                raw["authorization"] = authz
+                with self.assertRaises(schema.ConfigError) as ctx:
+                    schema.validate(raw)
+                self.assertIn("flow.gates.g.require[0]",
+                              {p["path"] for p in ctx.exception.problems})
+
+
 class RequireLogins(unittest.TestCase):
     """P12 — ``require`` is stored in its github_actors spelling, the
     exact value the approval path compares."""
