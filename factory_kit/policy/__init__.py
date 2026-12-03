@@ -38,7 +38,8 @@ I/O and no import from ``factory_kit.config`` (config.flow imports
 them, never the reverse):
 
 - :mod:`factory_kit.policy.globs` — the one glob matcher over
-  repo-relative POSIX paths, shared with #85's ``review.path_rules``.
+  repo-relative POSIX paths, which #85's ``review.path_rules`` is
+  meant to reuse.
 - :mod:`factory_kit.policy.gates` — the gate matchers and
   :func:`~factory_kit.policy.gates.required_gates`, which can only add
   a gate, never satisfy or remove one.
