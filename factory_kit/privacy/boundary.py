@@ -16,8 +16,9 @@ Isolation mechanisms recognised:
 - ``bubblewrap`` — Linux ``bwrap``; ``--unshare-all`` drops the
   network (an outbound connect gets ENETUNREACH), a minimal bind set
   leaves ``/etc`` absent, and the system binds — plus, read-only, the
-  running interpreter's install prefix when it lives outside them —
-  stay read-only so privileged writes fail.
+  running interpreter's install prefix when it lives outside them and
+  is narrow enough (see :func:`_interpreter_prefix`) — stay read-only
+  so privileged writes fail.
 
 A4's standing rule: a git worktree, a prompt rule and branch protection
 are *coordination* controls, not isolation — :data:`NON_ISOLATION`
@@ -98,8 +99,12 @@ else:
 #: Net-egress target: 192.0.2.1 is TEST-NET-1 (RFC 5737), reserved for
 #: documentation — never a local address (unlike loopback, which an
 #: isolated network namespace still has) and never a real third party,
-#: so the probe contacts no one even when a boundary leaks. Whether the
-#: connect is refused is decided by the kernel before any packet leaves.
+#: so the probe contacts no one even when a boundary leaks. A denial is
+#: normally decided locally — the sandbox's empty network namespace or
+#: policy refuses the connect before any packet leaves — but ENETUNREACH
+#: can also come from an upstream router's ICMP net-unreachable reply, so
+#: on an unsandboxed host it is not proof of isolation on its own (the
+#: hostile probes only ever run under a detected mechanism).
 _NET_EGRESS_TARGET = ("192.0.2.1", 9)
 
 # Only a definite kernel refusal is a denial: ENETUNREACH (no route —
@@ -264,7 +269,28 @@ def _classify(result):
 _BWRAP_SYSTEM_RO = ("/usr", "/lib", "/lib64")
 
 
-def _interpreter_prefix(interpreter):
+def _home_dirs():
+    """The host user's home directories — ``$HOME`` and the passwd
+    entry, which can differ — as real paths. A lookup that fails just
+    contributes nothing."""
+    homes = set()
+    env_home = os.environ.get("HOME")
+    if env_home:
+        homes.add(env_home)
+    try:
+        import pwd
+        homes.add(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, AttributeError, OSError):
+        pass
+    return {os.path.realpath(h) for h in homes if h and os.path.isabs(h)}
+
+
+def _is_same_or_ancestor(path, other):
+    """Whether ``path`` equals ``other`` or is one of its parents."""
+    return other == path or other.startswith(path.rstrip(os.sep) + os.sep)
+
+
+def _interpreter_prefix(interpreter, workspace=None):
     """The install prefix to expose read-only so ``interpreter`` can
     start inside the bubblewrap root, or ``None`` when no extra bind
     is needed or allowed.
@@ -273,15 +299,34 @@ def _interpreter_prefix(interpreter):
     (``sys.base_prefix``) qualifies, and only when ``interpreter``
     really lives inside it — e.g. actions/setup-python installs under
     ``/opt/hostedtoolcache/Python/<ver>/<arch>``, outside the system
-    binds. A prefix already covered by the system binds, or the
-    filesystem root, gets no bind."""
+    binds; pyenv, uv and Homebrew use similar versioned prefixes.
+
+    A prefix too broad to expose gets no bind — the interpreter then
+    cannot start, the probes read ``inconclusive`` and the boundary
+    stays unverified (fail-safe):
+
+    - the filesystem root or a top-level directory (``/opt``,
+      ``/home``, …);
+    - a prefix already covered by the system binds (``/usr/…``,
+      ``/lib/…``, ``/lib64/…``);
+    - the user's home directory or any of its ancestors;
+    - the workspace being sandboxed or any of its ancestors.
+    """
     prefix = os.path.realpath(sys.base_prefix)
     real = os.path.realpath(interpreter)
     if prefix == os.sep or not real.startswith(prefix + os.sep):
         return None
+    if os.path.dirname(prefix) == os.sep:
+        return None
     for system in _BWRAP_SYSTEM_RO:
         if prefix == system or prefix.startswith(system + os.sep):
             return None
+    for home in _home_dirs():
+        if _is_same_or_ancestor(prefix, home):
+            return None
+    if workspace is not None and _is_same_or_ancestor(
+            prefix, os.path.realpath(workspace)):
+        return None
     return prefix
 
 
@@ -301,8 +346,9 @@ def _probe_argv(mechanism, probe, workspace, interpreter, which):
         # Minimal root: workspace rw at /ws, system dirs read-only,
         # /etc deliberately absent, --unshare-all drops the network.
         # An interpreter installed outside the system dirs gets its own
-        # install prefix — read-only, nothing broader — so it can start.
-        prefix = _interpreter_prefix(interpreter)
+        # install prefix — read-only, nothing broader, and never a
+        # top-level dir, a home or a workspace ancestor — so it can start.
+        prefix = _interpreter_prefix(interpreter, workspace)
         extra = []
         if prefix is not None:
             extra = ["--ro-bind", prefix, prefix]

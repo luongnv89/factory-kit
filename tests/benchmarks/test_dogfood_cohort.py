@@ -276,6 +276,43 @@ class TestWallClockIndependence(unittest.TestCase):
             dc._iso_to_epoch(report["environment"]["simulated_clock_start"]), start
         )
 
+    def test_clock_start_is_the_declared_window_start(self):
+        declared = "2026-10-05T00:00:00Z"
+        self.assertEqual(
+            dc._simulated_clock_start(
+                {"observation_window": {"declared_start": declared}}
+            ),
+            dc._iso_to_epoch(declared),
+        )
+
+    def test_missing_or_unparseable_declared_start_raises(self):
+        for protocol in (
+            {},
+            {"observation_window": None},
+            {"observation_window": {}},
+            {"observation_window": {"declared_start": ""}},
+            {"observation_window": {"declared_start": None}},
+            {"observation_window": {"declared_start": "not-a-date"}},
+            {"observation_window": {"declared_start": "2026-13-45T00:00:00Z"}},
+        ):
+            with self.assertRaises(dc.CohortError, msg=protocol) as ctx:
+                dc._simulated_clock_start(protocol)
+            self.assertIn("declared_start", str(ctx.exception))
+
+    def test_run_refuses_fixture_without_declared_start(self):
+        """The scripted run fails closed (CohortError, CLI exit 4)
+        rather than falling back to the wall clock."""
+        cohort = json.loads((dc.FIXTURES / "cohort.json").read_text())
+        del cohort["protocol"]["observation_window"]["declared_start"]
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "cohort.json").write_text(json.dumps(cohort))
+            Path(tmp, "baseline.json").write_text(
+                (dc.FIXTURES / "baseline.json").read_text()
+            )
+            with self.assertRaises(dc.CohortError) as ctx:
+                dc.run(fixture_dir=tmp)
+        self.assertIn("declared_start", str(ctx.exception))
+
 
 class TestExportBoundary(unittest.TestCase):
     """A5's export: reproducible inputs, no secret or identifying

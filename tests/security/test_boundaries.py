@@ -208,24 +208,45 @@ class TestBwrapArgv(unittest.TestCase):
     writable bind."""
 
     WS = "/nonexistent-fk/ws"
+    HOME = "/home/runner"
 
     def _argv(self, base_prefix, interpreter,
-              probe="fs-read-outside"):
+              probe="fs-read-outside", ws=None, home=None):
+        # Home is pinned so no verdict depends on the host running the
+        # suite (/Users/... on a Mac, /home/runner on CI).
         with mock.patch.object(boundary.sys, "base_prefix", base_prefix), \
                 mock.patch.object(boundary.os.path, "realpath",
-                                  lambda p: p):
-            return boundary._probe_argv("bubblewrap", probe, self.WS,
-                                        interpreter, _bwrap_which)
+                                  lambda p: p), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {home or self.HOME}):
+            return boundary._probe_argv("bubblewrap", probe,
+                                        ws or self.WS, interpreter,
+                                        _bwrap_which)
 
-    def _expected(self, interpreter, extra=(), probe="fs-read-outside"):
+    def _expected(self, interpreter, extra=(), probe="fs-read-outside",
+                  ws=None):
         return ["/usr/bin/bwrap", "--die-with-parent", "--unshare-all",
                 "--proc", "/proc", "--dev", "/dev",
                 "--ro-bind", "/usr", "/usr",
                 "--ro-bind-try", "/lib", "/lib",
                 "--ro-bind-try", "/lib64", "/lib64",
                 *extra,
-                "--bind", self.WS, "/ws", "--chdir", "/ws",
+                "--bind", ws or self.WS, "/ws", "--chdir", "/ws",
                 interpreter, "-B", "-c", boundary._PROBE_SRC[probe]]
+
+    def _assert_no_bind(self, prefix, ws=None, home=None):
+        py = prefix.rstrip("/") + "/bin/python3"
+        argv = self._argv(prefix, py, ws=ws, home=home)
+        self.assertEqual(argv, self._expected(py, ws=ws),
+                         (prefix, ws, home))
+        self.assertNotIn(prefix, argv[:argv.index("--bind")])
+
+    def _assert_bound(self, prefix, ws=None, home=None):
+        py = prefix + "/bin/python3"
+        self.assertEqual(
+            self._argv(prefix, py, ws=ws, home=home),
+            self._expected(py, ("--ro-bind", prefix, prefix), ws=ws),
+            (prefix, ws, home))
 
     def test_prefix_outside_system_dirs_is_ro_bound_exactly(self):
         prefix = "/opt/hostedtoolcache/Python/3.14.10/x64"
@@ -255,6 +276,67 @@ class TestBwrapArgv(unittest.TestCase):
             self.assertEqual(self._argv(prefix, py), self._expected(py),
                              (prefix, py))
 
+    def test_ci_shaped_prefix_is_bound(self):
+        """actions/setup-python on ubuntu-latest: home /home/runner and
+        the checkout under it — the prefix is narrow and is bound."""
+        self._assert_bound(
+            "/opt/hostedtoolcache/Python/3.14.10/x64",
+            ws="/home/runner/work/factory-kit/factory-kit",
+            home="/home/runner")
+
+    def test_versioned_user_prefixes_are_bound(self):
+        """pyenv, uv and Homebrew versioned prefixes — including ones
+        under the home directory — are narrow enough to bind."""
+        for prefix in (
+                "/home/alice/.pyenv/versions/3.12.1",
+                ("/home/alice/.local/share/uv/python/"
+                 "cpython-3.12.1-linux-x86_64-gnu"),
+                "/home/linuxbrew/.linuxbrew/Cellar/python@3.12/3.12.1",
+                ("/opt/homebrew/Cellar/python@3.12/3.12.1/Frameworks/"
+                 "Python.framework/Versions/3.12")):
+            self._assert_bound(prefix, ws="/home/alice/src/proj",
+                               home="/home/alice")
+
+    def test_top_level_prefix_is_refused(self):
+        for prefix in ("/opt", "/home", "/srv", "/nix"):
+            self._assert_no_bind(prefix)
+
+    def test_home_or_its_ancestor_prefix_is_refused(self):
+        home = "/home/users/alice"
+        for prefix in (home, "/home/users"):
+            self._assert_no_bind(prefix, home=home)
+
+    def test_workspace_or_its_ancestor_prefix_is_refused(self):
+        ws = "/srv/build/job/ws"
+        for prefix in (ws, "/srv/build/job", "/srv/build"):
+            self._assert_no_bind(prefix, ws=ws)
+
+    def test_workspace_check_resolves_symlinks(self):
+        """A workspace reached through a symlink still counts as inside
+        the prefix it really lives in."""
+        links = {"/tmp-link/ws": "/srv/build/ws"}
+        prefix = "/srv/build"
+        with mock.patch.object(boundary.sys, "base_prefix", prefix), \
+                mock.patch.object(boundary.os.path, "realpath",
+                                  lambda p: links.get(p, p)), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {self.HOME}):
+            self.assertIsNone(boundary._interpreter_prefix(
+                prefix + "/bin/python3", "/tmp-link/ws"))
+
+    def test_home_dirs_reads_env_and_survives_passwd_failure(self):
+        with mock.patch.dict(boundary.os.environ,
+                             {"HOME": "/nonexistent-fk/home"}), \
+                mock.patch("pwd.getpwuid", side_effect=KeyError("uid")):
+            self.assertEqual(boundary._home_dirs(),
+                             {"/nonexistent-fk/home"})
+        with mock.patch.dict(boundary.os.environ,
+                             {"HOME": "/nonexistent-fk/home"}), \
+                mock.patch.object(boundary.sys, "base_prefix",
+                                  "/nonexistent-fk/home"):
+            self.assertIsNone(boundary._interpreter_prefix(
+                "/nonexistent-fk/home/bin/python3"))
+
     def test_prefix_bind_resolves_symlinks(self):
         """The bound prefix and the interpreter path are both resolved,
         so the bind covers the real files the sandbox will exec."""
@@ -262,7 +344,9 @@ class TestBwrapArgv(unittest.TestCase):
                  "/opt/link/bin/python3": "/opt/real/bin/python3.14"}
         with mock.patch.object(boundary.sys, "base_prefix", "/opt/link"), \
                 mock.patch.object(boundary.os.path, "realpath",
-                                  lambda p: links.get(p, p)):
+                                  lambda p: links.get(p, p)), \
+                mock.patch.object(boundary, "_home_dirs",
+                                  lambda: {self.HOME}):
             argv = boundary._probe_argv(
                 "bubblewrap", "fs-read-outside", self.WS,
                 "/opt/link/bin/python3", _bwrap_which)
