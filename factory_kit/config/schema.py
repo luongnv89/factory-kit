@@ -34,6 +34,7 @@ from factory_kit import SUPPORTED_SCHEMA_VERSIONS
 from . import flow as _flow
 from . import flow_extends as _extends
 from . import yamlmini
+from ..triage import questions as _tq
 
 __all__ = [
     "ConfigError",
@@ -47,6 +48,9 @@ __all__ = [
     "preview_required",
     "SUPPORTED_MERGE_METHODS",
     "APPROVAL_CHANNELS",
+    "DEFAULT_CLAIM",
+    "CLAIM_LABEL_RE",
+    "claim_settings",
     "REQUIRED_ROLES",
     "OPTIONAL_ROLES",
     "REQUIRED_DISABLED",
@@ -244,7 +248,7 @@ _GROUP_KEYS = {
     "verification": {"acceptance_commands", "required_checks"},
     "limits": set(DEFAULT_LIMITS),
     "evidence": set(DEFAULT_EVIDENCE) | {"export", "tombstones"},
-    "endpoint": {"preview", "merge", "disabled"},
+    "endpoint": {"preview", "merge", "disabled", "claim"},
 }
 _SUB_KEYS = {
     "runtime.roles": {"model", "profile"},
@@ -262,6 +266,7 @@ _SUB_KEYS = {
         "method", "approval_expiry_minutes", "max_smoke_age_minutes",
         "approval_channels",
     },
+    "endpoint.claim": {"label", "status_comment"},
 }
 
 #: The approval decision channels a manifest may enable (Task 3.2 +
@@ -270,6 +275,14 @@ _SUB_KEYS = {
 #: deciding from the local driver CLI. The effective set is inside the
 #: policy digest, so enabling a channel rekeys every contract.
 APPROVAL_CHANNELS = ("telegram", "operator-cli")
+
+#: The issue claim (#83): the label the lane puts on an issue while it
+#: works on it, and whether it keeps one status comment there. The label
+#: lands in ``gh`` argv and a URL path, so its shape is a GitHub label
+#: name (at most 50 characters) of plain characters only.
+DEFAULT_CLAIM = {"label": "agent:working", "status_comment": True}
+CLAIM_LABEL_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9:._/ -]{0,48}[A-Za-z0-9:._/-])?")
 
 _REVISION_RE = re.compile(
     r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$")
@@ -737,6 +750,22 @@ def _v_endpoint(problems, node):
                          f"endpoint.merge.approval_channels[{i}]",
                          f"unsupported channel {item!r} — supported: "
                          f"{', '.join(APPROVAL_CHANNELS)}")
+    claim = node.get("claim")
+    if claim is not None:
+        claim = _require_map(problems, claim, "endpoint.claim")
+    if claim is not None:
+        _check_unknown(problems, claim, "endpoint.claim",
+                       _SUB_KEYS["endpoint.claim"])
+        label = claim.get("label", DEFAULT_CLAIM["label"])
+        if not isinstance(label, str) or \
+                CLAIM_LABEL_RE.fullmatch(label) is None:
+            _err(problems, "endpoint.claim.label",
+                 "must be a label name of at most 50 characters: "
+                 "letters, digits, ':', '.', '_', '/', '-' and inner "
+                 "spaces, starting with a letter or digit")
+        if type(claim.get("status_comment", True)) is not bool:
+            _err(problems, "endpoint.claim.status_comment",
+                 "must be true or false")
     disabled = node.get("disabled", list(REQUIRED_DISABLED))
     disabled = _require_list(problems, disabled, "endpoint.disabled",
                              allow_empty=True)
@@ -845,7 +874,40 @@ def validate(raw, *, flow_base=None):
     }
     if provenance is not None:
         effective["flow"]["extends"] = dict(provenance)
+    _v_claim_label(effective)
     return effective
+
+
+def _v_claim_label(effective):
+    """The claim label must be no label another rule reads (#83): not
+    the opt-in label (removing the claim would revoke the issue) and not
+    a triage label (triage would rewrite it). Compared casefolded, as
+    GitHub compares label names."""
+    label = claim_settings(effective)["label"]
+    key = label.strip().casefold()
+    problems = []
+    if key == _tq.OPT_IN_LABEL.casefold():
+        _err(problems, "endpoint.claim.label",
+             f"must not be the opt-in label {_tq.OPT_IN_LABEL!r}")
+    triage = ((effective.get("flow") or {}).get("stages") or {}) \
+        .get("triage") or {}
+    labels = {**_tq.DEFAULT_LABELS, **(triage.get("labels") or {})}
+    for verdict, name in sorted(labels.items()):
+        if str(name).strip().casefold() == key:
+            _err(problems, "endpoint.claim.label",
+                 f"must not be the triage label for {verdict!r} "
+                 f"({name!r})")
+    if problems:
+        raise ConfigError(problems)
+
+
+def claim_settings(effective):
+    """The effective ``endpoint.claim`` settings (#83) with the
+    defaults filled in — the group is in the effective config only when
+    the manifest declares it."""
+    declared = ((effective or {}).get("endpoint") or {}).get("claim") \
+        or {}
+    return {**DEFAULT_CLAIM, **declared}
 
 
 def _v_flow(problems, raw, version, flow_base):
@@ -1026,6 +1088,11 @@ def _eff_endpoint(node):
         "disabled": sorted(
             set(node.get("disabled", REQUIRED_DISABLED)) |
             set(REQUIRED_DISABLED)),
+        # Set only when the manifest names it (the approval_channels
+        # rule): an unconditional key would rekey every manifest
+        # written before the claim existed.
+        **({"claim": {**DEFAULT_CLAIM, **node["claim"]}}
+           if node.get("claim") is not None else {}),
     }
 
 
