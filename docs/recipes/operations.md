@@ -132,7 +132,14 @@ python3 -m factory_kit.run reject --repo /path/to/project \
   asked again for the same binding. `--reason` stays in the decision
   row's detail column, which the default history export leaves out.
   To try again, authorize a new generation with
-  `python3 -m factory_kit.run retry --repo /path/to/project --issue N`.
+  `python3 -m factory_kit.run retry --repo /path/to/project --issue N
+  [--actor <login>]`. `retry` applies the same decider rule as
+  `approve`/`reject`: an unreadable credential login, an `--actor` that
+  differs from it, or a login outside `authorization.github_actors` is
+  denied `forged-actor`, a login the execution policy does not authorize
+  `not-authorized`, and no usable login `no-actor`. Each denial is a
+  typed `retry_denied` event under the issue's latest work row. Exit `0`
+  retry authorized (or already queued), `1` denied.
 - A request lapses when it expires (`endpoint.merge.approval_expiry_minutes`),
   when the issue is edited (a gate before `implement` or earlier), when
   a new head changes the gate's matched files, and when the policy

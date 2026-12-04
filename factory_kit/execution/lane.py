@@ -1546,6 +1546,58 @@ class ExecutionLane:
     # Operator retry — fresh authorization → new generation (A5)
     # ------------------------------------------------------------------
 
+    def operator_retry(self, repo_id, issue, *, login, verified_login):
+        """An operator CLI retry (``run retry``), checked by the rule
+        approve/reject apply before :meth:`request_retry` runs (#119).
+
+        ``login`` is the presented GitHub login (the CLI's ``--actor``,
+        else the verified one); ``verified_login`` is the credential's
+        login from ``RemotePort.actor_identity``, or ``None`` when it
+        could not be read. Fails closed, before any generation is minted:
+
+        - ``no-actor`` — an empty or malformed login;
+        - ``forged-actor`` / ``not-authorized`` — the denial
+          :func:`factory_kit.approval.service.operator_permit` returns
+          (no verified login, one that differs from ``login``, a login
+          off ``authorization.github_actors``, or one the execution
+          policy does not authorize).
+
+        Each denial is a typed ``retry_denied`` event recorded under the
+        issue's latest work row. With no work row there is nothing to
+        retry and nothing to scope the event by, so the denial is
+        returned unrecorded (an unscoped event would survive the repo's
+        history delete). An authorized login goes on to
+        :meth:`request_retry`, attributed to its allowlisted spelling."""
+        # Lazy: approval imports execution.
+        from ..approval.service import _GITHUB_LOGIN_RE, operator_permit
+        login = str(login or "").strip()
+        if not _GITHUB_LOGIN_RE.match(login):
+            return self._deny_retry(repo_id, issue, "no-actor", None)
+        effective = self.configs.get(repo_id)
+        denied = operator_permit(effective, login, verified_login)
+        if denied is not None:
+            return self._deny_retry(repo_id, issue, denied,
+                                    f"github:{login}")
+        allowlisted = next(
+            str(a) for a in effective["authorization"]["github_actors"]
+            if str(a).lower() == login.lower())
+        return self.request_retry(repo_id, issue, authorized_by=allowlisted)
+
+    def _deny_retry(self, repo_id, issue, reason, actor_ref):
+        reg = self._reg(repo_id)
+        priors = [w for w in self.store.work_rows()
+                  if reg is not None
+                  and w["authority_key"] == reg["authority_key"]
+                  and w["issue"] == int(issue)]
+        if priors:
+            latest = max(priors, key=lambda w: w["generation"])
+            self.store.record_typed_event(
+                "retry_denied",
+                properties={"issue": int(issue), "reason": reason,
+                            "actor_ref": actor_ref},
+                work_key=latest["work_key"])
+        return {"outcome": "denied", "reason": reason}
+
     def request_retry(self, repo_id, issue, *, authorized_by,
                       new_effective=None):
         """An explicit, attributable operator retry.

@@ -205,6 +205,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `run retry` no longer fails open (#119). An unreadable credential login
+  let any `--actor` through, and a readable one was never checked against
+  `authorization.github_actors` or the execution policy, so an unverified
+  principal could mint a new generation. The retry now applies the rule
+  `approve`/`reject` apply through `operator_permit`, before any
+  generation is minted, and records each refusal as a typed
+  `retry_denied` event (`no-actor`, `forged-actor`, `not-authorized`).
+
 - The scripted dogfood cohort probe (`tools/probes/dogfood_cohort.py`) now
   runs on a clock anchored to the fixture's declared observation-window
   start, so `human_approved_merged_30d` no longer flips to `fail` once the
