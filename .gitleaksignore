@@ -1,0 +1,12 @@
+# Accepted Gitleaks findings (#80), one fingerprint per line:
+#   <commit>:<file>:<rule>:<line>
+# Change only through a reviewed PR; see docs/recipes/security-scanning.md.
+#
+# validate.md (commit 2585c7f) cites 40-hex commit SHAs as "API-observed
+# head" values; generic-api-key reads them as keys. They are not secrets.
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:231
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:237
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:239
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:240
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:244
+2585c7f978d9491e8fc89ad6a81ea604be8f9287:validate.md:generic-api-key:250

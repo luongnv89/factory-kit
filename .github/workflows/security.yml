@@ -1,0 +1,129 @@
+name: Security scans
+
+# Free security scanners as required checks (#80). Each job name is a
+# required status-check context; .factory-kit.yml and branch protection
+# reference "Gitleaks", "Semgrep" and "OSV-Scanner" by these names.
+#
+# Copy-in recipe: docs/recipes/security-scanning.md. Only free tools and
+# public downloads; no account, licence key or token beyond the default
+# GITHUB_TOKEN, which needs only contents: read here.
+#
+# The jobs run on every pull request, with no paths filter and no skip
+# conditions: a required check must always report, and the factory's
+# verification contract accepts only the success conclusion.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    # Secrets in the commits the pull request adds (full history on a
+    # push to main). Gitleaks has no severity levels: every finding fails.
+    # Accepted findings: .gitleaksignore (fingerprints).
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+      BASE_REF: ${{ github.base_ref }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install Gitleaks (pinned, checksum-verified)
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" gitleaks
+      - name: Scan for secrets
+        run: |
+          if [ -n "$BASE_REF" ]; then
+            git fetch --no-tags origin "$BASE_REF"
+            range="FETCH_HEAD..HEAD"
+          else
+            range="HEAD"
+          fi
+          "$RUNNER_TEMP/gitleaks" git . --log-opts="$range" \
+            --redact --no-banner --exit-code 1
+
+  semgrep:
+    # Injectable patterns and other code findings from the OSS rule pack.
+    # Findings at or above SEMGREP_THRESHOLD fail. Accepted findings:
+    # .semgrep-baseline.json, matched by tools/security/scan_gate.py.
+    # No Semgrep login: --metrics=off and a registry pack need none.
+    name: Semgrep
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      SEMGREP_VERSION: "1.186.0"
+      SEMGREP_CONFIG: "p/default"
+      SEMGREP_THRESHOLD: "ERROR"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install Semgrep (pinned)
+        run: python -m pip install --disable-pip-version-check "semgrep==${SEMGREP_VERSION}"
+      - name: Scan the code
+        # A non-zero exit here is a scan or registry error and fails the
+        # check; findings are judged by the gate step.
+        run: |
+          semgrep scan --config "$SEMGREP_CONFIG" --metrics=off \
+            --json --output "$RUNNER_TEMP/semgrep.json" .
+      - name: Apply severity threshold and baseline
+        run: |
+          python3 tools/security/scan_gate.py semgrep "$RUNNER_TEMP/semgrep.json" \
+            --threshold "$SEMGREP_THRESHOLD" --baseline .semgrep-baseline.json
+
+  osv-scanner:
+    # Known-vulnerable dependencies in lockfiles and manifests. A repo
+    # with none (stdlib-only) passes. Vulnerabilities whose CVSS score is
+    # at or above OSV_THRESHOLD fail; one without a score fails too.
+    # Accepted findings: osv-scanner.toml, passed with --config so it
+    # applies to every manifest in the repo.
+    name: OSV-Scanner
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      OSV_SCANNER_VERSION: "2.7.1"
+      OSV_SCANNER_SHA256: "fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8"
+      OSV_THRESHOLD: "HIGH"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OSV-Scanner (pinned, checksum-verified)
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/osv-scanner" \
+            "https://github.com/google/osv-scanner/releases/download/v${OSV_SCANNER_VERSION}/osv-scanner_linux_amd64"
+          echo "${OSV_SCANNER_SHA256}  $RUNNER_TEMP/osv-scanner" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/osv-scanner"
+      - name: Scan dependencies
+        # Exit 0 (none found) and 1 (vulnerabilities found) go to the
+        # gate; any other exit is a scanner error and fails the check.
+        run: |
+          set +e
+          "$RUNNER_TEMP/osv-scanner" scan source -r --allow-no-lockfiles \
+            --config osv-scanner.toml --format json \
+            --output "$RUNNER_TEMP/osv.json" .
+          code=$?
+          set -e
+          if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+            echo "osv-scanner failed with exit $code"
+            exit "$code"
+          fi
+      - name: Apply severity threshold
+        run: |
+          python3 tools/security/scan_gate.py osv "$RUNNER_TEMP/osv.json" \
+            --threshold "$OSV_THRESHOLD"

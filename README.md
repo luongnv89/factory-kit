@@ -126,7 +126,7 @@ future PRD, explicit owner adoption and independent evidence; see
 - [External-pilot study](docs/measurements/external-study.md) — scripted three-environment install + repeat-use rehearsal under the consent gate, named live-observation blockers
 - [Usefulness evaluation](docs/measurements/pilot-evaluation.md) — cross-checked evidence table over the recorded archives; narrow/consolidate disposition
 - [Continue/narrow/stop record](docs/decisions/continue-narrow-stop.md) — measured recommendation pending owner confirmation
-- [Tested support recipe](docs/recipes/) — installation, operations, backup/restore, upgrade/repair/rollback, support matrix
+- [Tested support recipe](docs/recipes/) — installation, operations, backup/restore, upgrade/repair/rollback, security scanning, support matrix
 - [Pilot consent and workload-trust admission](docs/pilot/consent-admission.md) — obligations record, consent gate, boundary probes, named blockers
 - [External-pilot observations](docs/pilot/observations.md) — per-participant minimized evidence log
 - [v1.1 release package](docs/releases/v1.1/) — conditional evidence + onboarding + release checklist; `release-withheld`, recipe-scoped

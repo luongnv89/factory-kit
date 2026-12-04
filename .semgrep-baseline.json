@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "_comment": "Accepted Semgrep findings (#80). Keyed on rule + path + sha256 of the matched source lines, so a new finding of the same rule in the same file still fails. Change only through a reviewed PR; see docs/recipes/security-scanning.md.",
+  "accepted": [
+    {
+      "rule": "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+      "path": "factory_kit/durable/store.py",
+      "lines_sha256": "89a15b002b07d400184c8b42e082c96f765bc276d2eb7e4afa8c431ff06f7d41",
+      "reason": "ALTER TABLE with a column name from a fixed tuple in the migration code, not from input; sqlite3, not SQLAlchemy."
+    },
+    {
+      "rule": "trailofbits.python.tarfile-extractall-traversal.tarfile-extractall-traversal",
+      "path": "factory_kit/preview/port.py",
+      "lines_sha256": "bcb0d75b3e067c8623c91cd0fb987305ed4735396f47113e4fe27c1810add0af",
+      "reason": "Extracts a tar that git archive just built from a verified commit of the operator's own repository; no third-party archive."
+    },
+    {
+      "rule": "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+      "path": "tools/probes/endpoint_walkthrough.py",
+      "lines_sha256": "12a8a944c84188a2318c48441183bd5a64fa7766772974556fd3280068eb5210",
+      "reason": "Probe dump(): table names come from a fixed tuple in the code; sqlite3, not SQLAlchemy."
+    },
+    {
+      "rule": "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+      "path": "tools/probes/endpoint_walkthrough.py",
+      "lines_sha256": "e2375f9b378e6162e75324829126fbe86d02f4ba02a405b88791df15eb760df2",
+      "reason": "Probe dump(): table names come from a fixed tuple in the code; sqlite3, not SQLAlchemy."
+    },
+    {
+      "rule": "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+      "path": "tools/probes/fenced_effects.py",
+      "lines_sha256": "e38da7dd7db0252c9edd34d1b3f81c50079352d786fcfb571d1622b1d126f2ff",
+      "reason": "Probe dump(): table names come from a fixed tuple in the code; sqlite3, not SQLAlchemy."
+    },
+    {
+      "rule": "python.sqlalchemy.security.sqlalchemy-execute-raw-query.sqlalchemy-execute-raw-query",
+      "path": "tools/probes/fenced_effects.py",
+      "lines_sha256": "f64a0f4f1db85835dc5c0072b0f4e44d66f6e4d4cdbb07f69214a073541749cc",
+      "reason": "Probe dump(): table names come from a fixed tuple in the code; sqlite3, not SQLAlchemy."
+    }
+  ]
+}

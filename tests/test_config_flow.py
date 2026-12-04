@@ -104,10 +104,12 @@ def v2(raw=None, flow_group=None):
 
 def own_v1():
     """The repo's own manifest as it was before #101 added its gates:
-    the same file at schema 1, with no flow group."""
+    the same file at schema 1, with no flow group, and with the single
+    required check it had before #80 added the security scanners."""
     raw = yamlmini.load_file(OWN)
     raw["factory_kit"] = 1
     raw.pop("flow", None)
+    raw["verification"]["required_checks"]["contexts"] = ["Unit tests"]
     return raw
 
 
