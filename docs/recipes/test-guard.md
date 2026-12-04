@@ -177,6 +177,27 @@ jobs:
 The step passes every event value through `env:`; the head branch name
 is chosen by whoever opened the pull request.
 
+**In a target project.** The file above is this repository's own, where
+the checkout already contains `factory_kit`. A target project's
+checkout does not, and the kit is not a package its CI can install
+([installation.md](installation.md)). Check the kit out beside the
+project and put it on `PYTHONPATH`; the guard still runs against the
+project's checkout, its working directory. Add after the first
+checkout step:
+
+```yaml
+      - uses: actions/checkout@v4
+        with:
+          repository: luongnv89/factory-kit
+          ref: <40-hex factory-kit commit SHA>
+          path: .factory-kit-src
+```
+
+and `PYTHONPATH: ${{ github.workspace }}/.factory-kit-src` to the
+guard step's `env:`. Pin the kit to a commit as the manifest pins
+skills: a moving ref would change the guard under the project's review.
+This variant is not exercised by the test suite or a live run yet.
+
 ## Operator steps
 
 1. Add the workflow above, and `"Test guard"` to
