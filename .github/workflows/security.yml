@@ -116,7 +116,7 @@ jobs:
           set +e
           "$RUNNER_TEMP/osv-scanner" scan source -r --allow-no-lockfiles \
             --config osv-scanner.toml --format json \
-            --output "$RUNNER_TEMP/osv.json" .
+            --output-file "$RUNNER_TEMP/osv.json" .
           code=$?
           set -e
           if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then

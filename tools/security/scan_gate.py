@@ -143,10 +143,13 @@ def semgrep_gate(report, threshold, baseline, root="."):
             report.get("results"), list):
         raise GateError('semgrep report has no "results" list')
     level = semgrep_threshold(threshold)
-    keys = {}
+    # Each entry accepts one finding: a copy of an accepted line in the
+    # same file is a new finding and still blocks.
+    entries = {}
     for entry in baseline:
-        keys[(entry["rule"], entry["path"], entry["lines_sha256"])] = entry
-    used = set()
+        key = (entry["rule"], entry["path"], entry["lines_sha256"])
+        entries.setdefault(key, []).append(entry)
+    unused = {key: list(group) for key, group in entries.items()}
     blocking, accepted = [], []
     for result in report["results"]:
         if not isinstance(result, dict):
@@ -157,12 +160,12 @@ def semgrep_gate(report, threshold, baseline, root="."):
         if finding["level"] is not None and finding["level"] < level:
             continue
         key = (finding["rule"], finding["path"], finding["lines_sha256"])
-        if finding["lines_sha256"] is not None and key in keys:
-            used.add(key)
-            accepted.append(dict(finding, reason=keys[key]["reason"]))
+        if finding["lines_sha256"] is not None and unused.get(key):
+            entry = unused[key].pop(0)
+            accepted.append(dict(finding, reason=entry["reason"]))
             continue
         blocking.append(finding)
-    stale = [entry for key, entry in keys.items() if key not in used]
+    stale = [entry for group in unused.values() for entry in group]
     return blocking, accepted, stale
 
 

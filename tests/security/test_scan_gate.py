@@ -189,6 +189,25 @@ class TestSemgrepBaseline(_Repo):
         self.assertEqual([f["line"] for f in blocking], [11])
         self.assertEqual([f["line"] for f in accepted], [8])
 
+    def test_a_copy_of_an_accepted_line_still_fails(self):
+        # Same rule, same file, identical source text: one entry accepts
+        # one finding, so the copy blocks.
+        text = SEEDED_APP + "\ndef again():\n" + \
+            "    return subprocess.check_output(cmd, shell=True)\n"
+        Path(self.root, "app.py").write_text(text, encoding="utf-8")
+        entry = self.entry(8)
+        copy = len(text.splitlines())
+        self.assertEqual(
+            scan_gate.lines_digest(self.root, "app.py", copy, copy),
+            entry["lines_sha256"])
+        report = {"results": [_result(SHELL_RULE, "app.py", 8, "ERROR"),
+                              _result(SHELL_RULE, "app.py", copy, "ERROR")]}
+        blocking, accepted, stale = scan_gate.semgrep_gate(
+            report, "ERROR", [entry], self.root)
+        self.assertEqual([f["line"] for f in accepted], [8])
+        self.assertEqual([f["line"] for f in blocking], [copy])
+        self.assertEqual(stale, [])
+
     def test_editing_an_accepted_line_fails_and_reports_stale(self):
         entry = self.entry(8)
         text = SEEDED_APP.replace("check_output(cmd, shell=True)",

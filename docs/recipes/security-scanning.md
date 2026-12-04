@@ -142,7 +142,8 @@ same matched source lines: `scan_gate.py` reads lines
 and hashes them with SHA-256. Semgrep without a login writes
 "requires login" in its own fingerprint and lines fields, so the gate never
 uses them. A new finding of the same rule in the same file therefore still
-fails, and editing an accepted line makes its entry stale (reported, not
+fails, and so does a copy of an accepted line: each entry accepts one
+finding. Editing an accepted line makes its entry stale (reported, not
 fatal) and the finding fail again. A finding whose lines cannot be read
 never matches. Every entry needs a non-empty `reason`.
 
@@ -201,7 +202,7 @@ git add -A && git commit -q -m seeded
 gitleaks git . --log-opts="HEAD~1..HEAD" --redact --no-banner --exit-code 1; echo "Gitleaks exit $?"
 semgrep scan --config p/default --metrics=off --json --output semgrep.json . \
   && python3 "$gate" semgrep semgrep.json --threshold ERROR; echo "Semgrep gate exit $?"
-osv-scanner scan source -r --allow-no-lockfiles --format json --output osv.json .
+osv-scanner scan source -r --allow-no-lockfiles --format json --output-file osv.json .
 python3 "$gate" osv osv.json --threshold HIGH; echo "OSV gate exit $?"
 ```
 
