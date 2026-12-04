@@ -58,6 +58,7 @@ import uuid
 from factory_kit.execution.limits import HEARTBEAT_TIMEOUT_S, TERMINAL_WORK_STATES
 from factory_kit.intake.reconcile import reconcile_observations
 from factory_kit.intake.service import IntakeUnavailable
+from factory_kit.publication.intents import CLAIM_OPERATIONS
 from factory_kit.publication.remote import RemoteError
 
 from .backoff import (
@@ -323,7 +324,8 @@ class RecoveryService:
         # failure leaves the intents recorded for the next pass.
         if self.broker is not None:
             remote_attempted = any(
-                i.get("work_key") for i in self.store.pending_intents())
+                i.get("work_key") for i in self.store.pending_intents()
+                if i["operation"] not in CLAIM_OPERATIONS)
             try:
                 outcomes = self.broker.reconcile_pending()
                 report["intents"] = outcomes
@@ -347,6 +349,12 @@ class RecoveryService:
                         task_id=intent.get("task_id"),
                         reused_identity=out.get("remote_ref")
                         or out.get("intent_id"))
+
+        # 2.1 — the issue claim (#83): a claim intent the crash left
+        # recorded/applied is settled by reading the label, and every
+        # claim no live work holds is released. It never parks work.
+        if self.broker is not None:
+            report["claims"] = self.broker.reconcile_claims()
 
         # 2.5 — merge intents committed before their remote outcome
         # resolved (F12 A6): the merge owner reconciles by authoritative
@@ -713,12 +721,17 @@ class RecoveryService:
         #     pass; the remote never sees a blind repeat.
         if self.broker is not None:
             had_pending = any(i.get("work_key")
-                              for i in self.store.pending_intents())
+                              for i in self.store.pending_intents()
+                              if i["operation"] not in CLAIM_OPERATIONS)
             try:
                 report["intents"] = self.broker.reconcile_pending()
                 observed = observed or had_pending
             except RemoteError as exc:
                 note_failure("intents", exc)
+            # c.1 — the issue claim (#83): settle crashed claim intents,
+            #     re-add a failed claim and release every claim no live
+            #     work holds. Its reads never count as an observation.
+            report["claims"] = self.broker.reconcile_claims()
 
         # c.5 — merge intents: the merge owner resolves its crash
         #     window and parked unknowns by read-back on this same
