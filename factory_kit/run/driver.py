@@ -43,6 +43,7 @@ import time
 from types import SimpleNamespace
 
 from factory_kit.approval import ApprovalService, GateService
+from factory_kit.approval.service import binding_checks
 from factory_kit.config import flow as _config_flow
 from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
@@ -64,9 +65,8 @@ from factory_kit.run import override as _run_override
 from factory_kit.triage import engine as _triage_engine
 from factory_kit.triage.service import TriageService, triage_stage
 from factory_kit.verification import VerificationService
-from factory_kit.approval.service import binding_checks
 from factory_kit.verification.contract import (
-    contract_from_effective, evaluate_checks)
+    contract_digest, contract_from_effective, evaluate_checks)
 
 #: Merge-gate denials whose cause is stale preview evidence — the
 #: documented F12 recovery is re-observe the smoke, invalidate the
@@ -943,8 +943,9 @@ class Driver:
                 ev.get("head_sha") != head:
             return False
         contract = contract_from_effective(self.effective)
-        if contract is None:
-            return False
+        if contract is None or \
+                ev.get("contract_digest") != contract_digest(contract):
+            return False          # verify() records contract-changed
         try:
             runs = self.remote.check_runs(head)
         except RemoteError:

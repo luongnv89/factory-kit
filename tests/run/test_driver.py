@@ -940,6 +940,32 @@ class TestSmokeAwareApproval(DriverWorld):
         self.assertIsNone(
             self.services.approval.status(work_key)["live_request"])
 
+    def test_contract_change_still_voids_the_request(self):
+        """A changed verification contract on an unchanged head and
+        unchanged checks still re-verifies (``contract-changed``)."""
+        work_key, live = self._to_awaiting()
+        self.eff["verification"]["required_checks"]["conclusions"] = \
+            ["success", "neutral"]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        ev = self.store.latest_evidence(work_key)
+        self.assertEqual((ev["status"], ev["reason"]),
+                         ("stale", "contract-changed"))
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+
+    def test_check_order_does_not_move_the_evidence(self):
+        """The same required runs listed in another order are the same
+        evidence — no re-verify, the request stays."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        self.remote.checks[self._head(work_key)] = list(reversed(GREEN))
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self._evidence_count(work_key), rows)
+        self.assertEqual(self.services.approval.status(
+            work_key)["live_request"]["request_id"], live["request_id"])
+
     def test_invalidated_request_reverifies_on_the_next_tick(self):
         """Once the live request dies (here: evidence marked stale by
         a reconcile), the next tick verifies afresh."""

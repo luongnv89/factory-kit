@@ -161,15 +161,18 @@ def binding_checks(checks):
     """The check runs an approval binds: the contract's required
     contexts only (#74). A non-required run (a third-party app
     finishing after the evidence was captured) is recorded on the row
-    for information but never moves the digest. A row written before
-    runs were tagged ``required`` binds every run, as it always did,
-    so a request live across an upgrade keeps its digest."""
+    for information but never moves the digest. Tagged runs are sorted
+    by (name, id) so the order GitHub lists them in never matters. A
+    row written before runs were tagged ``required`` binds every run
+    in its stored order, as it always did; the first tagged row after
+    an upgrade therefore voids a request bound to a legacy row once."""
     if not isinstance(checks, list) or \
             not any(isinstance(c, dict) and "required" in c
                     for c in checks):
         return checks
-    return [c for c in checks
-            if isinstance(c, dict) and c.get("required")]
+    return sorted((c for c in checks
+                   if isinstance(c, dict) and c.get("required")),
+                  key=lambda c: (str(c.get("name")), str(c.get("id"))))
 
 
 def _evidence_digest(ev) -> str:
