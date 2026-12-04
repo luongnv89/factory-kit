@@ -97,6 +97,19 @@ class TestLiveDriverRecipe(unittest.TestCase):
         for command in DRIVER_COMMANDS:
             self.assertRegex(out.stdout, rf"\b{command}\b")
 
+    def test_names_every_build_refusal(self):
+        cli = (ROOT / "factory_kit" / "run" / "cli.py").read_text(
+            encoding="utf-8")
+        codes = set(re.findall(r'Refusal\(\s*"([a-z-]+)"', cli))
+        codes.update(schema.FLOW_BASE_CODES)
+        self.assertIn("identity-unreadable", codes)
+        for code in sorted(codes):
+            self.assertIn(f"`{code}`", self.text, code)
+
+    def test_exit_codes_match_the_cli(self):
+        self.assertNotIn("`3` invalid input", self.text)
+        self.assertNotIn("before any remote call", self.text)
+
     def test_operator_cli_channel_and_trust_caveat(self):
         self.assertIn("operator-cli", schema.APPROVAL_CHANNELS)
         self.assertIn("approval_channels: [operator-cli]", self.text)

@@ -14,24 +14,30 @@ added after that run and are tested by the suite only.
   [installation.md](installation.md) steps 1–3 end with
   `verdict: ready` and `dispatch: allowed`. Run every command from the
   factory-kit source checkout.
-- **Exit codes** (all subcommands): `0` ok · `1` refused or denied ·
-  `2` usage error · `3` invalid input · `4` unable to complete.
+- **Exit codes** (`tick`, `watch`, `status`, `approve`, `reject`,
+  `retry`): `0` ok · `1` refused or denied, including every refusal in
+  section 1 (a missing, invalid or unreadable manifest exits `1`) ·
+  `2` usage error. Only `override` also exits `4` (unable: the store
+  refused the write); no subcommand exits `3`.
 
 ## 1 — What the driver checks before it runs
 
 Every subcommand loads `<repo>/.factory-kit.yml` and the registration,
-then refuses by name before any remote call when a prerequisite is
-missing:
+then refuses by name, before it opens the store or dispatches anything,
+when a prerequisite is missing. The manifest and registration checks are
+local; the identity check and the Pages check call GitHub:
 
 | Refusal | Cause |
 |---|---|
-| `manifest-missing`, `manifest-invalid`, `manifest-unreadable` | `.factory-kit.yml` is absent or fails schema validation |
+| `manifest-missing`, `manifest-invalid`, `manifest-unreadable` | `.factory-kit.yml` is absent, fails schema validation, or cannot be read or parsed |
+| `flow-base-missing`, `flow-base-digest-mismatch`, `flow-base-invalid` | the manifest's `flow.extends` base is not in setup's cache, does not match its pinned digest, or is not a valid flow; the driver never fetches it (re-run setup) |
 | `registration-not-enabled` | readiness has not passed for this repository |
+| `identity-unreadable` | the repository identity could not be read from GitHub |
 | `identity-mismatch` | the remote serves a different repository node id than `identity.repo_id` |
 | `missing-worker-profile` | a role's Hermes profile directory does not exist |
 | `pages-not-configured` | `github-pages` provider, but Pages does not serve `gh-pages` at `/` ([github-pages-preview.md](github-pages-preview.md)) |
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
-| `driver-already-running` | `tick`/`watch` only: another driver holds `<state-dir>/run.lock` |
+| `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
 
 `--profile <name>` and `--state-dir <dir>` choose the state directory
 (`--state-dir` wins). They go **before** the subcommand:
