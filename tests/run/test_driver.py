@@ -58,6 +58,9 @@ READINGS = {
     "skills": {"issue-resolver": "0.19.0", "issue-pr-review": "0.19.0"},
 }
 BODY = "Intent.\n\n## Acceptance Criteria\n\n- [ ] A1. it works\n"
+# The opt-in label's timeline event: the poller's sender (#68).
+LABELED = [{"label": "factory-kit", "actor": "luongnv89",
+            "created_at": "2026-10-05"}]
 GREEN = [
     {"id": "1", "name": "Code Quality & Build", "status": "completed",
      "conclusion": "success", "app": "github-actions",
@@ -195,6 +198,7 @@ class DriverWorld(unittest.TestCase):
             issues={42: {"title": "Add the thing", "body": BODY,
                          "labels": ["factory-kit"], "state": "open",
                          "author": "luongnv89",
+                         "timeline": LABELED,
                          "updated_at": "2026-10-05"}})
         self.worker = DriverWorker()
         self.services = compose(
@@ -312,6 +316,7 @@ class TestLifecycle(DriverWorld):
                                   "labels": ["factory-kit"],
                                   "state": "open",
                                   "author": "luongnv89",
+                                  "timeline": LABELED,
                                   "updated_at": "x"}
         env = {"delivery_id": "d-43", "channel": "reconciliation",
                "repo_id": self.repo_id, "repository": self.full_name,

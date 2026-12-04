@@ -11,9 +11,10 @@ that re-observes an already-accepted issue converges on its existing row
 channels can never disagree.
 
 An observation carries what the poller read *now*: labels, title, body,
-revision and the actor attribution when known (the labeler for opt-in
-labels, else the issue author). Reconciliation events skip the webhook
-HMAC — the channel is authenticated by the poller's own local GitHub
+revision and the actor who applied the opt-in label — never the issue
+author (#68); an unreadable label actor is denied, not guessed.
+Reconciliation events skip the webhook HMAC — the channel is
+authenticated by the poller's own local GitHub
 credentials, which is exactly why webhook, polling and restart agree:
 authorization decisions never depend on transport proof, only on the
 persisted registration and the effective configuration.
@@ -32,8 +33,8 @@ def observation_envelope(observation) -> dict:
     ``observation`` keys: ``delivery_id`` (poller-minted, unique per poll
     pass — distinct deliveries stay separately inspectable), ``repo_id``,
     ``repository``, ``issue``, ``issue_title``, ``issue_body``,
-    ``issue_revision``, ``labels``, ``sender`` (the observed actor — the
-    label applier when known, else the issue author).
+    ``issue_revision``, ``labels``, ``sender`` (the opt-in label's actor)
+    and ``sender_unavailable`` (that actor could not be read).
     """
     fields = dict(observation)
     fields["channel"] = "reconciliation"

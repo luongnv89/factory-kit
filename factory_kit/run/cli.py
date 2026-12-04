@@ -74,6 +74,7 @@ from factory_kit.preview.port import (NullPreview, PreviewError,
 from factory_kit.publication.remote import GhCliRemote, RemoteError
 from factory_kit.recovery.poller import GhIssuePoller
 from factory_kit.setup import readiness as readiness_mod
+from factory_kit.triage.questions import OPT_IN_LABEL
 
 from .driver import Driver, compose
 
@@ -256,8 +257,10 @@ def build(args, *, log=None, recover=True):
         repo, full_name, profiles, board=args.board,
         acceptance_commands=((effective.get("verification") or {})
                              .get("acceptance_commands") or ()))
-    issue_source = GhIssuePoller(repo_id, full_name)
+    issue_source = GhIssuePoller(repo_id, full_name,
+                                 opt_in_label=OPT_IN_LABEL)
     services = compose(
+        opt_in_label=OPT_IN_LABEL,
         store=store, registrations=registrations, effective=effective,
         worker=worker, remote=remote, preview_port=preview_port,
         issue_source=issue_source, workspace_root=workspace_root,

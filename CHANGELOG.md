@@ -243,6 +243,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Polling intake authorizes the opt-in label's actor, not the issue author
+  (#68). The reconciliation channel set `sender` to the issue author, so
+  an allowlisted author's issue was accepted once anyone labeled it, and
+  an outside contributor's issue was denied `unauthorized-actor` even
+  when a maintainer applied the label. `GhIssuePoller` now reads the
+  issue timeline (`gh api …/timeline --paginate`) for issues that carry
+  the opt-in label and uses the actor of the latest `labeled` event for
+  that exact label as `sender`. When the timeline cannot be read, or
+  holds no such event with an actor, intake denies the observation
+  `label-actor-unavailable` and never falls back to the author. A
+  timeline failure stays with its issue and does not fail the pass.
+  `ScriptedIssueSource` rows script the label actor as a `timeline`
+  event list, with a `timeline` fault.
 - `setup migrate` clears a pending policy it authorizes (#116). After
   `setup apply` or `setup readiness` on a changed manifest recorded the
   policy as pending, `RegistrationStore.authorize_generation` minted the
