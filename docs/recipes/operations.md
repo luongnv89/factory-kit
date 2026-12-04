@@ -48,6 +48,10 @@ bodies, signatures or secrets.
 | `parked: revoked-registration` | Registration-side revocation (policy/ownership change) | Re-register or remove |
 | `parked: ambiguous-outcome` | Pending remote intent, no matching remote object — cannot prove what happened | Operator inspects remote, then re-recovers |
 | `parked: duplicate-remote-pr` | More than one remote object claims the identity | Operator resolves the duplicates |
+| `parked: attempts-exhausted` | `limits.implementation_attempts` is spent; the queue detail lists the open review findings (id, severity, `path:line`) (#84) | Operator reads the findings, then authorizes a retry or removes |
+| `parked: open-blocking-findings` | A critical or major review finding is still open: the review approved without resolving it, or the approval request was denied (#84) | Operator reads the findings in the queue detail, then authorizes a retry or removes |
+| `parked: review-findings-invalid:<reason>` | A changes-requested review gave no valid `structured_findings`, or resolved an id that is not open (#84) | Operator retries; the reviewer must use the closed findings shape |
+| `parked: review-head-mismatch` | The review did not read the head it must bind (the fix head in the lane, the workspace head in the driver) | Operator retries |
 | `quarantined` | Fenced attempt whose descendant termination is uncertain | Explicit operator `resolved` before replacement eligibility |
 | `upgrading` / `parked` (migration) | Reviewed upgrade in flight / migration parked on a named conflict — dispatch denied throughout | `repair` restores the validated checkpoint; `rollback` restores the previous digests; see `upgrade-repair.md` |
 | `deferred: task-binding-unpublished` | Hermes kanban association still down | Next recovery pass retries the same reserved task ID |
@@ -60,7 +64,7 @@ bodies, signatures or secrets.
 | Bound | Value | Enforcer |
 |---|---|---|
 | Active tasks | 1 | single execution lane (`lane_state`, at-most-one active attempt) |
-| Implementation attempts | 2 (initial + one fix) | attempt ledger |
+| Implementation attempts | 2 (initial + one fix); `limits.implementation_attempts` (1–5) bounds every fix round | attempt ledger |
 | Active worker execution | 60 min per task | attempt liveness/usage records |
 | Wall-clock task age | 24 h | work lifecycle sweep |
 | Observation freshness | 15 min | evidence currency checks |
