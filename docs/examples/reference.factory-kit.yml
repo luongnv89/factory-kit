@@ -54,7 +54,8 @@ runtime:
     deny: [workspace.dir-ambient]
 
 # CFG04 — skills. Approved skill IDs with immutable revisions; newly
-# discovered skills never execute (auto_discover stays false).
+# discovered skills never execute (auto_discover stays false). These are
+# fixture pins; the live host pins are in docs/recipes/support-matrix.md.
 skills:
   auto_discover: false
   approved:
@@ -101,9 +102,11 @@ secrets:
   webhook_signing_key: "env:FACTORY_KIT_WEBHOOK_SECRET"
   telegram_bot_token: "hermes-secrets:factory-kit/telegram-bot-token"
 
-# CFG09 — endpoint policy. One preview provider (Vercel previews only), one
-# merge method (squash), 60-minute approval expiry, 10-minute maximum merge
-# smoke age. production_deploy, package_publish and autonomous_merge are
+# CFG09 — endpoint policy. One preview provider (vercel here; github-pages
+# is the other, see docs/recipes/github-pages-preview.md), one merge method
+# (squash), 60-minute approval expiry, 10-minute maximum merge smoke age.
+# endpoint.merge.approval_channels is absent, so approvals use telegram;
+# [operator-cli] is in docs/recipes/live-driver.md. production_deploy, package_publish and autonomous_merge are
 # disabled and carry no key that could enable them.
 endpoint:
   preview:

@@ -79,7 +79,9 @@ recovery guidance.
 `python3 -m factory_kit.run tick` run by a `hermes cron` job through
 `tools/hermes/factory-kit-tick.sh`; see
 [Live cadence](recipes/operations.md#live-cadence--hermes-cron-runs-tick-72)
-for setup, the script timeout, inspection and removal. Pause that job
+for setup, the script timeout, inspection and removal, and
+[recipes/live-driver.md](recipes/live-driver.md) for the driver end to end,
+including operator-CLI approvals. Pause that job
 before a manual `watch` pass, or one of them exits
 `driver-already-running`.
 
