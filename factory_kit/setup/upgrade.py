@@ -501,12 +501,14 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
 
     # -- secret hygiene over candidate bytes ---------------------------------------
     # The validated flow.extends pins (#91) are provenance hex, not key
-    # material: only those exact values are masked before the scan.
+    # material: only those exact values are masked before the scan. They
+    # come from the raw text, so a candidate that fails to load (a base
+    # missing from the cache, say) is not also reported as a secret.
     canaries = []
     if candidate_bytes is not None:
+        candidate_text = candidate_bytes.decode("utf-8", "replace")
         canaries = plan_mod.canary_scan(flow_extends.mask_pins(
-            candidate_bytes.decode("utf-8", "replace"),
-            ((new_effective or {}).get("flow") or {}).get("extends")))
+            candidate_text, flow_extends.pins_in(candidate_text)))
     if canaries:
         _conflict(conflicts, "secret-canary",
                   "candidate manifest matches a secret canary — store "

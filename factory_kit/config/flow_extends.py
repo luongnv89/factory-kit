@@ -50,6 +50,7 @@ __all__ = [
     "mask_pins",
     "merge_flow",
     "parse_base",
+    "pins_in",
     "split_source",
     "store_base",
     "validate_drop",
@@ -254,6 +255,8 @@ def _merge_stages(problems, base_stages, local, drop):
     for name in drop["stages"]:
         if isinstance(stages.get(name), dict):
             stages[name] = {**stages[name], "enabled": False}
+        elif name not in stages and _base_enables(base_stages, name):
+            stages[name] = {"enabled": False}
     return stages
 
 
@@ -274,9 +277,13 @@ def merge_flow(problems, base, local, drop):
     base_gates = base.get("gates") \
         if isinstance(base.get("gates"), dict) else {}
     for i, name in enumerate(drop["stages"]):
-        if name not in base_stages:
+        # A stage the base leaves out keeps its default, so a default-on
+        # stage is still one the base enables and can be dropped.
+        if name not in base_stages and \
+                not _base_enables(base_stages, name):
             _err(problems, f"flow.drop.stages[{i}]",
-                 f"the base flow declares no stage {name!r}")
+                 f"the base flow declares no stage {name!r} and does not "
+                 "enable it by default")
     for i, gate_id in enumerate(drop["gates"]):
         if gate_id not in base_gates:
             _err(problems, f"flow.drop.gates[{i}]",
@@ -291,7 +298,7 @@ def merge_flow(problems, base, local, drop):
     if "order" in local or "order" in base:
         merged["order"] = copy.deepcopy(
             local["order"] if "order" in local else base["order"])
-    if "stages" in local or "stages" in base:
+    if "stages" in local or "stages" in base or drop["stages"]:
         merged["stages"] = _merge_stages(problems, base_stages, local,
                                          drop)
     if "transitions" in local or "transitions" in base:
@@ -339,6 +346,20 @@ def store_base(state_dir, provenance, data):
     partial.write_bytes(data)
     os.replace(partial, target)
     return True
+
+
+def pins_in(text):
+    """The validated ``flow.extends`` pins of raw manifest ``text``, or
+    ``None`` when it does not parse or has no well-formed pins. Used to
+    mask the pins when the manifest itself fails to load."""
+    try:
+        raw = yamlmini.load(text)
+    except yamlmini.ParseError:
+        return None
+    node = raw.get("flow") if isinstance(raw, dict) else None
+    if not isinstance(node, dict) or "extends" not in node:
+        return None
+    return validate_provenance([], node["extends"])
 
 
 def mask_pins(text, provenance):

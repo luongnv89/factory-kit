@@ -574,9 +574,12 @@ gates included.
 - A local `order` replaces the base order.
 - The merge never deletes. A base gate is removed only by listing it
   under `flow.drop.gates`, and a stage the base enables is disabled only
-  by listing it under `flow.drop.stages`. A local `enabled: false` on
-  such a stage without `drop` fails at `flow.stages.<name>.enabled`, and
-  a `drop` entry the base does not declare fails at its index. Mandatory
+  by listing it under `flow.drop.stages`. A stage the base leaves out
+  keeps its default, so a default-on stage counts as enabled by the
+  base. A local `enabled: false` on such a stage without `drop` fails at
+  `flow.stages.<name>.enabled`, and a `drop` entry for a gate the base
+  does not declare, or a stage it neither declares nor enables by
+  default, fails at its index. Mandatory
   stages still cannot be disabled. `drop` without `extends` fails.
 
 So weakening a shared flow always shows in the repo's own review.

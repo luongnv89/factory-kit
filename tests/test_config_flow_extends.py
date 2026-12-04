@@ -333,6 +333,26 @@ class MergeTable(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertIs(merged["stages"]["triage"]["enabled"], False)
 
+    def test_a_default_on_stage_the_base_omits_can_be_dropped(self):
+        # The base leaves preview out, so it keeps its default (on):
+        # disabling it needs drop, and drop accepts it.
+        merged, problems = merge({"stages": {"preview": {
+            "enabled": False}}})
+        self.assertEqual([p["path"] for p in problems],
+                         ["flow.stages.preview.enabled"])
+        for local in ({"stages": {"preview": {"enabled": False}}}, {}):
+            with self.subTest(local=local):
+                merged, problems = merge(local, {"stages": ["preview"]})
+                self.assertEqual(problems, [])
+                self.assertIs(merged["stages"]["preview"]["enabled"], False)
+
+    def test_drop_alone_disables_a_default_stage_of_a_stageless_base(self):
+        problems = []
+        drop = flow_extends.validate_drop(problems, {"stages": ["preview"]})
+        merged = flow_extends.merge_flow(problems, {"gates": {}}, {}, drop)
+        self.assertEqual(problems, [])
+        self.assertEqual(merged["stages"], {"preview": {"enabled": False}})
+
     def test_drop_must_name_a_base_entry(self):
         merged, problems = merge({}, {"gates": ["no-such-gate"],
                                       "stages": ["triage"]})

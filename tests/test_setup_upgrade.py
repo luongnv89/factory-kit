@@ -899,6 +899,10 @@ class TestFlowBaseRepin(UpgradeFixture):
                      if c["source"] == "flow-base"]
         self.assertEqual([c["code"] for c in conflicts],
                          ["flow-base-missing"])
+        # The pins are masked from the raw text, so a candidate that
+        # fails to load is not also reported as a secret.
+        self.assertNotIn("secret-canary",
+                         [c["source"] for c in plan["conflicts"]])
 
     def test_an_installed_base_missing_from_the_cache_is_a_conflict(self):
         plan = self._bumped_plan()
