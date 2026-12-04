@@ -37,7 +37,9 @@ Triage verdict rows (``triage_verdicts``, #102) ride the same payload.
 They exist before opt-in, so the store scopes them by the repo's
 authority key rather than a work key; they carry closed values only
 (answers, verdict, engine name, title/body digest), so no column of
-theirs is detail-class.
+theirs is detail-class. Triage re-confirmations
+(``triage_reconfirmations``, #104) are scoped the same way and hold the
+digest, the operator's ``github:<login>`` reference and a timestamp only.
 
 Gate approvals (``gate_requests``/``gate_decisions``, #99) ride the same
 payload, scoped by work key. A request's matched file list is

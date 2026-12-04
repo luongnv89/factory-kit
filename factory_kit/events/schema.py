@@ -42,6 +42,7 @@ __all__ = [
     "GATE_BINDINGS",
     "TRIAGE_ENGINE_CAUSES",
     "TRIAGE_COMMENT_OUTCOMES",
+    "TRIAGE_RECONFIRM_DENIALS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -131,6 +132,16 @@ TRIAGE_ENGINE_CAUSES = ("engine-error", "engine-timeout",
 
 #: What the triage comment upsert did (#103).
 TRIAGE_COMMENT_OUTCOMES = ("created", "updated", "unchanged")
+
+#: Why an operator's triage re-confirmation (#104) was denied: no
+#: usable login, a login other than the credential's verified one, a
+#: login the execution policy does not authorize, no stored verdict, or
+#: a stored verdict that is not ``needs-human`` (nothing to re-confirm).
+#: ``registration-inactive`` is returned but never recorded — without an
+#: active registration there is no authority key to scope an event by.
+TRIAGE_RECONFIRM_DENIALS = ("no-actor", "forged-actor", "not-authorized",
+                            "registration-inactive", "no-verdict",
+                            "not-needs-human")
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -423,6 +434,22 @@ EVENT_SCHEMAS = {
         "required": ("issue", "comment_id", "outcome", "verdict", "label",
                      "issue_digest"),
         "enums": {"outcome": TRIAGE_COMMENT_OUTCOMES},
+    },
+    # Issue #104 — an authorized operator re-confirmed an opted-in issue
+    # whose stored verdict is ``needs-human``, so the lane may dispatch
+    # it. Bound to the verdict's title/body digest; the actor is the
+    # verified ``github:<login>`` reference (a key named ``login`` would
+    # be redacted). Closed values only.
+    "triage_reconfirmed": {
+        "required": ("issue", "issue_digest", "verdict", "actor_ref"),
+    },
+    # Issue #104 — a re-confirmation was denied, with the enumerated
+    # reason. The actor reference, digest and verdict are recorded when
+    # known.
+    "triage_reconfirm_denied": {
+        "required": ("issue", "reason"),
+        "nullable": ("actor_ref", "issue_digest", "verdict"),
+        "enums": {"reason": TRIAGE_RECONFIRM_DENIALS},
     },
 }
 
