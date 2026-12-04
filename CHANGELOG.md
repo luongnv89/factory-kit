@@ -55,6 +55,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   verdict too and returns `held` instead of parking (a `needs-human`
   passed to it with no stored verdict behind it still parks). Adds the
   `triage_reconfirmed` and `triage_reconfirm_denied` event kinds.
+- Permission-prose backstop (#105, part 4 of #81): with
+  `flow.stages.triage` enabled, the intake regex filter becomes a backstop
+  instead of a silent denial. The triage pass runs the same filter: a
+  matched rule routes the issue to `needs-human` whatever the engine
+  answers, including `injection: no` and an engine error. The rule name,
+  never the matched text, is stored on the verdict (a new
+  `triage_verdicts.backstop` column), carried as `backstop` on
+  `triage_verdict_recorded` and shown in the triage comment. Intake
+  accepts the hit once that `needs-human` verdict is stored for the
+  issue's current title and body, and denies it `permission-prose` until
+  then. The #104 hold keeps the work back until `triage-confirm`, so
+  descriptive copy such as #69's "credentials that cannot bypass required
+  checks" can be routed and recovered instead of rejected. With triage
+  disabled, intake is unchanged.
 - Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
   `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
   `before` and `require`, and declared gates are in the effective flow and

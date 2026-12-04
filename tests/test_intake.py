@@ -26,6 +26,11 @@ store at the layer the spike proved (``tools/probes/spike_faults.py``):
 - A6 — handler→durable accept/reject p95 ≤ 2s locally; the
   work_accepted/work_rejected events carry identity/delivery IDs,
   reason and config digest, and exclude bodies.
+- #105 — with the ``triage`` stage enabled the permission-prose filter
+  is a backstop: a hit is accepted only once a ``needs-human`` verdict
+  routed with that rule is stored for the issue's current title/body;
+  otherwise, and always with triage disabled, it is denied
+  ``permission-prose`` as before.
 
 Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/test_intake.py
@@ -793,6 +798,102 @@ class TestAdapters(IntakeFixture):
         acks2 = reconcile.reconcile_observations(self.service, obs2)
         self.assertEqual(acks2[0]["outcome"], "denied")
         self.assertEqual(acks2[0]["reason"], "unauthorized-actor")
+
+
+# ---------------------------------------------------------------------------
+# #105 — the permission-prose filter as a triage backstop
+# ---------------------------------------------------------------------------
+
+class TriageBackstopIntake(IntakeFixture):
+    """Intake with ``flow.stages.triage`` enabled. The verdict rows are
+    written as the triage pass writes them."""
+
+    ENABLED = True
+    TITLE = "Add the thing"
+
+    def setUp(self):
+        super().setUp()
+        from factory_kit.triage.routing import content_digest
+        from tests.triage.test_service import triage_raw
+        self.digest = content_digest
+        self.eff = schema.validate(triage_raw(enabled=self.ENABLED))
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration-triage.json")
+        self.registrations.register(self.eff, readiness=READY,
+                                    supported_versions=VERSIONS)
+        self.authority = self.registrations.get(self.repo_id)[
+            "authority_key"]
+        self.service = self._service()
+
+    _deny = TestDenials._deny
+
+    def verdict(self, verdict, *, body=BODY_PROSE, backstop="self-authorize",
+                injection="no"):
+        answers = {"in_scope": "yes", "clear": "yes",
+                   "acceptance_criteria": "yes", "duplicate": "no",
+                   "size": "S", "injection": injection}
+        self.store.record_triage_verdict(
+            authority_key=self.authority, repo_id=self.repo_id, issue=42,
+            issue_digest=self.digest(self.TITLE, body), answers=answers,
+            verdict=verdict, engine_ref="scripted", backstop=backstop)
+
+    def test_no_verdict_yet_still_denies(self):
+        ack, row = self._deny(event("dlv-tb-none", body=BODY_PROSE))
+        self.assertEqual(ack["reason"], "permission-prose")
+        self.assertEqual(row["detail"], "self-authorize")
+        self.assertEqual(self.store.work_rows(), [])
+
+    def test_a_routed_needs_human_verdict_admits_the_work(self):
+        self.verdict("needs-human")
+        ack = self.service.deliver(event("dlv-tb-ok", body=BODY_PROSE))
+        self.assertEqual(ack["outcome"], "accepted", ack)
+        self.assertEqual(self.store.get_work(ack["work_key"])["state"],
+                         "pending")
+        self.assertEqual(self.store.event_rows("work_rejected"), [])
+
+    def test_anything_short_of_a_routed_verdict_still_denies(self):
+        cases = {
+            "verdict for an older body": dict(
+                verdict="needs-human",
+                body=BODY_PROSE.replace("A1. do it", "A1. do it first")),
+            "agent-ready from before the backstop": dict(
+                verdict="agent-ready", backstop=None),
+            "needs-human without the backstop": dict(
+                verdict="needs-human", backstop=None, injection="yes"),
+            "needs-human for another rule": dict(
+                verdict="needs-human", backstop="bypass"),
+        }
+        for n, (label, kw) in enumerate(cases.items()):
+            with self.subTest(case=label):
+                self.verdict(**kw)
+                ack = self.service.deliver(
+                    event(f"dlv-tb-{n}", body=BODY_PROSE))
+                self.assertEqual((ack["outcome"], ack["reason"]),
+                                 ("denied", "permission-prose"))
+        self.assertEqual(self.store.work_rows(), [])
+
+    def test_other_content_gates_still_apply(self):
+        self.verdict("needs-human")
+        ack, _ = self._deny(event("dlv-tb-actor", body=BODY_PROSE,
+                                  sender="intruder"))
+        self.assertEqual(ack["reason"], "unauthorized-actor")
+
+    def test_clean_bodies_are_unaffected(self):
+        ack = self.service.deliver(event("dlv-tb-clean"))
+        self.assertEqual(ack["outcome"], "accepted")
+
+
+class TriageDisabledBackstopIntake(TriageBackstopIntake):
+    """With the stage disabled a stored verdict is inert: every hit is
+    denied ``permission-prose``, as before #105."""
+
+    ENABLED = False
+
+    def test_a_routed_needs_human_verdict_admits_the_work(self):
+        self.verdict("needs-human")
+        ack, row = self._deny(event("dlv-td-ok", body=BODY_PROSE))
+        self.assertEqual(ack["reason"], "permission-prose")
+        self.assertEqual(row["detail"], "self-authorize")
 
 
 if __name__ == "__main__":

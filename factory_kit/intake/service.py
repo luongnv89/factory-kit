@@ -31,7 +31,15 @@ event — reason code + identities + config digest, never bodies):
 7. ``opt-in-revoked`` / ``unauthorized-actor`` — deny-by-default via
    :func:`schema.is_execution_authorized`.
 8. ``missing-acceptance-criteria`` / ``permission-prose`` — content
-   gates: prose can never grant authority (A3).
+   gates: prose can never grant authority (A3). While the ``triage``
+   flow stage is enabled the permission-prose filter is a backstop
+   (#105): a hit is accepted only when the store already holds a
+   ``needs-human`` triage verdict, routed with that rule, for the
+   issue's current title/body (the triage pass records one for every
+   hit). The lane's triage hold (#104) then keeps the work back until an
+   authorized operator re-confirms. Until that verdict exists the hit is
+   still denied ``permission-prose``, so no path can dispatch it
+   unreviewed; with triage disabled nothing changes.
 9. Work exists for the logical key → ``reconciled`` (an ``edited`` action
    refreshes the pending fingerprint or flags active work for
    re-evaluation — never a second row, never parallel work).
@@ -57,9 +65,11 @@ import hashlib
 import hmac as _hmac
 import json as _json
 
+from ..config import flow as _flow
 from ..config import schema as _schema
 from ..durable.store import IntakeStoreError, work_key_for
 from ..execution import plan as _plan
+from ..triage.routing import content_digest as _content_digest
 from .envelope import EDIT_ACTIONS, REVOKE_ACTIONS, normalize
 
 __all__ = [
@@ -262,7 +272,7 @@ class IntakeService:
                     tx, env, seq,
                     (reason if closed else "not-opted-in", None))
 
-            denied = self._evaluate_policy(env)
+            denied = self._evaluate_policy(env, tx)
             if denied is not None:
                 return self._deny_txn(tx, env, seq, denied)
 
@@ -389,10 +399,11 @@ class IntakeService:
             return ("config-unavailable", None)
         return None
 
-    def _evaluate_policy(self, env):
+    def _evaluate_policy(self, env, tx):
         """Authorization + content denies (after the opt-in label check):
         revoked opt-in, unauthorized actor, missing acceptance criteria,
-        permission-granting prose."""
+        permission-granting prose (unless triage routed it, see
+        :meth:`_backstop_routed`)."""
         effective = self.configs[env["repo_id"]]
         authz = effective.get("authorization") or {}
         if authz.get("execution_opt_in") is not True:
@@ -402,9 +413,25 @@ class IntakeService:
             return ("unauthorized-actor", None)
         if not env["has_acceptance_criteria"]:
             return ("missing-acceptance-criteria", None)
-        if env["permission_prose"]:
+        if env["permission_prose"] and \
+                not self._backstop_routed(tx, env, effective):
             return ("permission-prose", env["permission_prose"])
         return None
+
+    @staticmethod
+    def _backstop_routed(tx, env, effective):
+        """Whether triage has taken a permission-prose hit over (#105):
+        the ``triage`` stage is enabled (the same test as the lane's
+        hold, :func:`factory_kit.run.flow.triage_hold`) and the stored
+        verdict for this issue's current title/body is ``needs-human``
+        routed with this very rule. Read inside the intake transaction."""
+        if "triage" not in _flow.sequence(effective):
+            return False
+        row = tx.current_triage_verdict(
+            env["repo_id"], env["issue"],
+            _content_digest(env.get("issue_title"), env.get("issue_body")))
+        return row is not None and row["verdict"] == "needs-human" and \
+            row.get("backstop") == env["permission_prose"]
 
     def _config_digest(self, repo_id):
         effective = self.configs.get(repo_id)

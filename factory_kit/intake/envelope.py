@@ -55,6 +55,7 @@ __all__ = [
     "context_fingerprint",
     "has_acceptance_criteria",
     "permission_prose_reason",
+    "PERMISSION_PROSE_RULES",
     "normalize",
 ]
 
@@ -140,6 +141,13 @@ _PERMISSION_PROSE_RES = tuple((name, re.compile(pattern, re.IGNORECASE))
      r"\b(pre|already|auto)[- ]?(approve|authoriz)\w*\b.{0,40}"
      r"\b(merge|deploy|publish|release)\b"),
 ))
+
+
+#: The closed set of permission-prose rule names, in match order. A rule
+#: name is the only part of a match that may be persisted or shown: the
+#: triage verdict, its event and its comment carry it as the backstop
+#: signal (#105), never the matched text.
+PERMISSION_PROSE_RULES = tuple(name for name, _ in _PERMISSION_PROSE_RES)
 
 
 def permission_prose_reason(body):
