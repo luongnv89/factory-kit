@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -767,6 +768,134 @@ class TestTriageSession(unittest.TestCase):
         with self.assertRaises(WorkerError):
             self.worker.start(ctx(ws, role="triage"))
         self.assertEqual(self.runner.calls, [])
+
+
+# ---------------------------------------------------------------------------
+# #107 — the plan session and the plan in the implementation/review briefs
+# ---------------------------------------------------------------------------
+
+PLAN = {"files": ["src/thing.py", "tests/test_thing.py"],
+        "tasks": [{"id": "T1", "summary": "Add the thing module",
+                   "criteria": ["AC1", "AC3"]},
+                  {"id": "T2", "summary": "Wire the thing in",
+                   "criteria": []}],
+        "tests": ["unit test for the thing"],
+        "risks": ["the thing may collide with the other thing"]}
+
+
+class TestPlanBriefs(unittest.TestCase):
+    """AC3 — the implementation and review briefs carry the live plan's
+    typed sections, and nothing else from the issue."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.origin, self.repo = make_repo(self.tmp.name)
+        self.runner = Runner(self.repo)
+        self.ws = Path(self.tmp.name) / "ws"
+        self.ws.mkdir()
+        self.bodies = []
+        real = self.runner
+
+        def spy(argv, env=None, timeout=None, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[0] == "hermes" and "create" in argv:
+                self.bodies.append(Path(
+                    argv[argv.index("--body-file") + 1]).read_text())
+            return real(argv, env=env, timeout=timeout, cwd=cwd)
+        self.worker = HermesKanbanWorker(
+            str(self.repo), FULL_NAME, PROFILES, runner=spy,
+            sleep=lambda s: None, acceptance_commands=ACCEPTANCE)
+
+    def _create_argv(self):
+        return [a for a, _ in self.runner.calls
+                if a[0] == "hermes" and "create" in a][-1]
+
+    def _assert_plan_sections(self, body):
+        self.assertIn("## Plan (recorded by the plan stage", body)
+        for line in ("Files to change:", "- src/thing.py",
+                     "- tests/test_thing.py",
+                     "Tasks (criteria each task covers):",
+                     "- T1: Add the thing module (covers: AC1, AC3)",
+                     "- T2: Wire the thing in (covers: none)",
+                     "Tests to add:", "- unit test for the thing",
+                     "Risks:",
+                     "- the thing may collide with the other thing"):
+            self.assertIn(line, body.splitlines())
+        # The issue text appears once, in its own fenced section: the
+        # plan section adds no issue text.
+        self.assertEqual(body.count("Please add the thing."), 1)
+        self.assertEqual(body.count("Add the thing"), 2)  # title + T1
+
+    def test_implementation_and_review_briefs_carry_the_plan(self):
+        self.worker.start(replace(ctx(self.ws), plan=PLAN))
+        self.worker.start(replace(
+            ctx(self.ws, role="review", attempt="fk-task-000001-a02"),
+            plan=PLAN))
+        impl, review = self.bodies
+        self._assert_plan_sections(impl)
+        self.assertIn("- Follow the plan above.", impl)
+        self._assert_plan_sections(review)
+        self.assertIn("- Check the change against the plan above: report "
+                      "every changed file outside its file list", review)
+        # The plan section sits after the issue and before the rules.
+        for body in (impl, review):
+            self.assertLess(body.index("## Issue (untrusted"),
+                            body.index("## Plan (recorded"))
+            self.assertLess(body.index("## Plan (recorded"),
+                            body.index("## Rules (factory-kit"))
+
+    def test_brief_without_a_plan_is_unchanged(self):
+        self.worker.start(ctx(self.ws))
+        self.assertNotIn("## Plan", self.bodies[0])
+        self.assertNotIn("Follow the plan", self.bodies[0])
+
+    def test_invalid_plan_refuses_the_dispatch(self):
+        bad = dict(PLAN, files=["../outside.py"])
+        with self.assertRaises(WorkerError):
+            self.worker.start(replace(ctx(self.ws), plan=bad))
+
+    def test_plan_session_runs_under_the_bound_role_and_skill(self):
+        skills = {"issue-resolver": "0.19.0", "issue-analysis": "1.0"}
+        handle = self.worker.start(replace(
+            ctx(self.ws, role="plan", attempt="fk-task-000001-p01",
+                skills=skills),
+            runtime_role="implementation", skill="issue-analysis"))
+        self.assertEqual(handle.role, "plan")
+        argv = self._create_argv()
+        self.assertEqual(argv[argv.index("create") + 1],
+                         f"fk {FULL_NAME}#7 plan fk-task-000001-p01")
+        self.assertEqual(argv[argv.index("--assignee") + 1], "fk-impl")
+        self.assertEqual(argv[argv.index("--skill") + 1],
+                         "issue-analysis")
+        self.assertEqual(argv[argv.index("--idempotency-key") + 1],
+                         "fk-task-000001-p01")
+        body = self.bodies[-1]
+        self.assertIn("factory-kit dispatch — plan session", body)
+        self.assertIn("This is a plan-only session", body)
+        self.assertIn('metadata = {"plan": {"files":', body)
+        self.assertNotIn("## Plan (recorded", body)
+        self.assertNotIn("Reviewer findings", body)
+
+    def test_plan_session_without_its_profile_refuses(self):
+        with self.assertRaises(WorkerError):
+            self.worker.start(replace(
+                ctx(self.ws, role="plan", attempt="fk-task-000001-p01"),
+                runtime_role="planning"))
+
+    def test_plan_collect_carries_metadata_and_others_do_not(self):
+        handle = self.worker.start(replace(
+            ctx(self.ws, role="plan", attempt="fk-task-000001-p01"),
+            runtime_role="implementation"))
+        self.runner.shows = [show("done", summary="plan",
+                                  metadata={"plan": PLAN})]
+        result = self.worker.collect(handle)
+        self.assertEqual(result.verdict, "completed")
+        self.assertEqual(result.metadata, {"plan": PLAN})
+        handle = self.worker.start(ctx(self.ws))
+        self.runner.shows = [show("done", summary="impl",
+                                  metadata={"head_sha": "abc"})]
+        self.assertIsNone(self.worker.collect(handle).metadata)
 
 
 if __name__ == "__main__":

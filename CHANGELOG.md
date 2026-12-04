@@ -135,6 +135,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stage with its request ids, and flags an expired request with the new
   `gate-expired` stuck rule. Without a classifier, as in the live CLI,
   every `when:` gate applies.
+- Plan stage (#107, part 2 of #82): `flow.stages.plan.enabled: true` now
+  validates. With it enabled, a dispatch that would start at implementation
+  first runs a plan-only session under the stage's bound role and skill
+  (`issue-analysis` by default; `runtime.roles.planning` is a new optional
+  role, or bind `implementation`). The typed plan is recorded as the live
+  plan record and posted as the issue's one plan comment through
+  `RemotePort.upsert_issue_comment`. Its comment id goes on the record.
+  A live plan for the issue's current content is never re-planned. After
+  an edit invalidates it, the next dispatch plans again and edits the same
+  comment in place. Plan attempts are ledgered as role `plan` with
+  `<task>-pNN` ids, so they spend no `limits.implementation_attempts`
+  and leave implementation numbering unchanged. The implementation and
+  review briefs carry the live plan's files, tasks with the criteria each
+  covers, tests and risks, and the reviewer checks the change against it.
+  A failed planning session parks with `plan-failed`, `plan-blocked`,
+  `plan-invalid:<reason>` or `plan-unavailable` and starts no
+  implementation. An unreadable issue or a failed comment write leaves
+  the work pending (`plan-binding-pending`, `plan-comment-pending`) and
+  retries without planning again. `run status` shows an open plan
+  attempt under `plan`. The plan comment's first line is now the stable
+  `<!-- factory-kit:plan v1 -->`, with the digest on the second line.
+  Adds the `plan_comment_upserted` event kind. With the stage disabled
+  (the default), the lane is unchanged.
 
 ### Changed
 

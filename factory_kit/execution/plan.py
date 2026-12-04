@@ -17,6 +17,10 @@ I/O, no store, no GitHub:
   same plan has the same digest whatever key order the worker used.
 - :func:`render_plan_comment` — the plan comment body, built from the
   typed fields only. It takes no issue text, so it cannot echo any.
+  Its first line is the stable :data:`PLAN_MARKER`, so a re-plan edits
+  the same comment in place (#107); the digest rides the second line.
+- :func:`render_plan_brief` — the plan section of an implementation or
+  review brief (#107), from the typed fields only.
 - :func:`binding_fingerprint` — the issue-content fingerprint a plan
   is bound to: title, body and the labels the kit did not apply. It
   leaves out the revision (``updatedAt``) and the kit's own labels,
@@ -38,6 +42,10 @@ __all__ = [
     "PLAN_SECTIONS",
     "TASK_KEYS",
     "PLAN_MARKER",
+    "PLAN_DIGEST_LINE",
+    "PLAN_ROLE",
+    "PLAN_SKILL",
+    "PLAN_FAILURE_REASONS",
     "MAX_FILES",
     "MAX_TASKS",
     "MAX_TESTS",
@@ -52,6 +60,7 @@ __all__ = [
     "plan_from_metadata",
     "plan_digest",
     "render_plan_comment",
+    "render_plan_brief",
     "binding_fingerprint",
 ]
 
@@ -70,8 +79,30 @@ PLAN_SECTIONS = ("files", "tasks", "tests", "risks")
 #: Keys a task object must carry, and the only ones it may.
 TASK_KEYS = ("id", "summary", "criteria")
 
-#: First line of a rendered plan comment. Carries the digest only.
-PLAN_MARKER = "<!-- factory-kit:plan v1 digest={digest} -->"
+#: First line of a rendered plan comment: stable for every plan of an
+#: issue, so the comment upsert (``RemotePort.upsert_issue_comment``)
+#: finds the kit's one plan comment and a re-plan edits it in place.
+PLAN_MARKER = "<!-- factory-kit:plan v1 -->"
+
+#: Second line of a rendered plan comment. Carries the digest only.
+PLAN_DIGEST_LINE = "<!-- factory-kit:plan-digest {digest} -->"
+
+#: The attempt-ledger role of a planning session (#107). It is the plan
+#: stage's own name, never the runtime role the stage binds: a plan
+#: attempt never counts as an implementation attempt.
+PLAN_ROLE = "plan"
+
+#: The skill a planning session force-loads when the stage names none.
+PLAN_SKILL = "issue-analysis"
+
+#: Why the plan stage parked work (#107). ``plan-failed``: the session
+#: did not start, could not be collected or reported failure;
+#: ``plan-blocked``: the session blocked; ``plan-invalid:<reason>``:
+#: its plan did not parse (``<reason>`` is a :class:`PlanError`
+#: reason); ``plan-unavailable``: the plan stage is enabled but the
+#: lane has no remote or binding seam to plan with.
+PLAN_FAILURE_REASONS = ("plan-failed", "plan-blocked", "plan-invalid",
+                        "plan-unavailable")
 
 MAX_FILES = 50
 MAX_TASKS = 30
@@ -300,7 +331,8 @@ def render_plan_comment(plan) -> str:
     a backtick) and text goes through :func:`_md`."""
     if not isinstance(plan, Plan):
         raise TypeError("render_plan_comment takes a parsed Plan")
-    lines = [PLAN_MARKER.format(digest=plan_digest(plan)),
+    lines = [PLAN_MARKER,
+             PLAN_DIGEST_LINE.format(digest=plan_digest(plan)),
              "## Plan", "", "### Files to change", ""]
     lines += [f"- `{path}`" for path in plan.files]
     lines += ["", "### Tasks", ""]
@@ -312,6 +344,26 @@ def render_plan_comment(plan) -> str:
     lines += [f"- {_md(t)}" for t in plan.tests]
     lines += ["", "### Risks", ""]
     lines += [f"- {_md(r)}" for r in plan.risks] or ["- none stated"]
+    return "\n".join(lines) + "\n"
+
+
+def render_plan_brief(plan) -> str:
+    """The plan section of an implementation or review brief (#107).
+    Built from the typed fields of a parsed :class:`Plan` only — it
+    takes no issue text — with each task's criterion ids, so the
+    session sees which acceptance criteria each task covers."""
+    if not isinstance(plan, Plan):
+        raise TypeError("render_plan_brief takes a parsed Plan")
+    lines = ["Files to change:"]
+    lines += [f"- {path}" for path in plan.files]
+    lines += ["", "Tasks (criteria each task covers):"]
+    for task in plan.tasks:
+        covers = ", ".join(task.criteria) if task.criteria else "none"
+        lines.append(f"- {task.id}: {task.summary} (covers: {covers})")
+    lines += ["", "Tests to add:"]
+    lines += [f"- {t}" for t in plan.tests]
+    lines += ["", "Risks:"]
+    lines += [f"- {r}" for r in plan.risks] or ["- none stated"]
     return "\n".join(lines) + "\n"
 
 

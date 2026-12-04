@@ -35,6 +35,7 @@ __all__ = [
     "EVENT_SCHEMAS",
     "INTERVENTION_CATEGORIES",
     "PLAN_INVALIDATION_REASONS",
+    "PLAN_COMMENT_OUTCOMES",
     "GATE_REQUIRED_REASONS",
     "GATE_INVALIDATION_REASONS",
     "GATE_DECISION_REASONS",
@@ -76,6 +77,11 @@ INTERVENTION_CATEGORIES = (
 #: issue's title, body or non-kit labels changed (``issue-edited``), or
 #: an operator steer rewrote the work's context (``steered``).
 PLAN_INVALIDATION_REASONS = ("issue-edited", "steered")
+
+#: What the plan comment upsert did (#107): the kit's one plan comment
+#: on the issue was created, edited in place by a re-plan, or already
+#: carried this plan.
+PLAN_COMMENT_OUTCOMES = ("created", "updated", "unchanged")
 
 #: Why a gate request (#99) was minted: the first request for its work
 #: and gate (``gate-applies``), or a replacement for a live request
@@ -380,6 +386,14 @@ EVENT_SCHEMAS = {
         "required": ("plan_id", "work_key", "reason"),
         "nullable": ("plan_digest", "generation"),
         "enums": {"reason": PLAN_INVALIDATION_REASONS},
+    },
+    # Issue #107 — the lane posted (or edited in place) the issue's one
+    # plan comment and bound its id to the live plan record. Identities,
+    # the digest and a closed outcome only: no plan text rides it.
+    "plan_comment_upserted": {
+        "required": ("plan_id", "work_key", "plan_digest", "comment_id",
+                     "outcome"),
+        "enums": {"outcome": PLAN_COMMENT_OUTCOMES},
     },
     # Issue #99 — declared flow gate approvals, a track separate from
     # the merge approval's. Identities, digests, counts and enumerated

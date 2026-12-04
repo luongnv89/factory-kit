@@ -35,6 +35,25 @@ work in the ``awaiting-gate`` queue state (``gate:lane:<stage>``) without
 changing its state, so it is skipped until every request is decided; a
 rejected or lapsed gate parks it (:meth:`GateService.hold`).
 
+Plan stage (#107): while ``flow.stages.plan`` is enabled, a dispatch
+that would start at implementation first runs the plan stage. When the
+work has no live plan for the issue's current content
+(:meth:`IntakeStore.live_plan` with the binding fingerprint the
+``plan_binding`` seam reads), a plan-only session runs under the
+stage's bound role and skill. It is ledgered as role ``plan`` with its
+own attempt ids (``<task>-pNN``), so it never counts against
+``limits.implementation_attempts`` or shifts implementation numbering.
+Its typed plan is recorded as the live plan and posted as the issue's
+one plan comment through ``RemotePort.upsert_issue_comment`` (a stable
+marker, so a re-plan edits the same comment); the comment id goes on
+the record. Implementation and review briefs then carry the live plan.
+A live plan whose comment is posted needs no worker and no remote call.
+A failed planning session parks with an enumerated reason
+(:data:`factory_kit.execution.plan.PLAN_FAILURE_REASONS`) and starts no
+implementation; an unreadable issue or a failed comment write leaves the
+work ``pending`` (``plan-binding-pending`` / ``plan-comment-pending``)
+to retry on the next pass without re-planning.
+
 Triage hold (#104): while the triage stage is enabled, pending work
 whose issue's stored verdict is ``needs-human`` is not eligible until an
 operator re-confirms that verdict (:func:`factory_kit.run.flow.triage_hold`).
@@ -61,6 +80,7 @@ from ..config import schema as _schema
 from ..durable.store import work_key_for
 from ..run import flow as _run_flow
 from . import limits as _limits
+from . import plan as _plan
 from .preflight import dispatch_gate
 from .worker import DispatchContext, WorkerError, new_session_id
 
@@ -104,6 +124,13 @@ class ExecutionLane:
       ``gate_inputs`` (a seam the driver installs) supplies the gate
       facts and classifier answers; without it every fact is unknown
       and every gate applies.
+    - ``remote`` — the :class:`~factory_kit.publication.remote.RemotePort`
+      the plan stage (#107) posts its one plan comment through.
+      ``plan_binding`` (a seam the composition installs) reads the
+      issue and returns its plan binding fingerprint, computed exactly
+      as intake computes it. Neither is touched while the plan stage is
+      disabled; enabled without both, the plan stage parks the work
+      (``plan-unavailable``).
     """
 
     #: The stages whose gates hold a dispatch, before the lane is
@@ -112,7 +139,7 @@ class ExecutionLane:
 
     def __init__(self, store, registrations, configs, *, worker,
                  workspace_root, readings=None, lane_id="main",
-                 now=None, gates=None):
+                 now=None, gates=None, remote=None):
         self.store = store
         self.registrations = registrations
         self.configs = dict(configs)
@@ -131,6 +158,10 @@ class ExecutionLane:
         #: ``fn(work, stages, workspace) -> {facts, answers, head_sha,
         #: changed_files, listing_complete}``, installed by the driver.
         self.gate_inputs = None
+        #: The plan stage's remote (#107) and its binding seam:
+        #: ``fn(work) -> binding fingerprint | None``.
+        self.remote = remote
+        self.plan_binding = None
         self._handles = {}            # attempt_id -> live SessionHandle
         self._first_dispatch = {}     # work_key -> epoch of first attempt
         # Optional post-apply hook for steering's service-level
@@ -209,7 +240,7 @@ class ExecutionLane:
                         self._gate_waiting(work["work_key"]):
                     continue
             elif work["state"] == "active" and \
-                    self.store.count_attempts(work["work_key"]) == 0:
+                    self._lane_attempts(work["work_key"]) == 0:
                 pass                    # crashed pre-claim — safe to retry
             elif work["state"] == "active" and \
                     self.store.pending_steer(work["work_key"]) is not \
@@ -233,6 +264,16 @@ class ExecutionLane:
                 continue                # held at a stage boundary (2.7)
             out.append(work)
         return out
+
+    def _lane_attempts(self, work_key):
+        """Attempt records the lane's crash-window rules count: every
+        implementation and review attempt, and a plan attempt (#107)
+        only while it has no durable end, because its worker may still
+        run. A finished plan attempt never makes a re-dispatch unsafe:
+        the next dispatch finds its live plan and starts no second
+        planning session."""
+        return sum(1 for r in self.store.attempt_record_rows(work_key)
+                   if r["role"] != _plan.PLAN_ROLE or not r.get("ended"))
 
     def _gate_waiting(self, work_key):
         """Whether a gate request of ``work_key`` awaits a decision."""
@@ -339,7 +380,7 @@ class ExecutionLane:
                 return report
             work = eligible[0]
             if work["state"] == "pending" or \
-                    self.store.count_attempts(work["work_key"]) == 0:
+                    self._lane_attempts(work["work_key"]) == 0:
                 # Gates before the lane's first stages hold the work
                 # before the lane is acquired: no attempt starts (#100).
                 gate = self._gate_hold(work, self.DISPATCH_GATE_STAGES)
@@ -536,11 +577,13 @@ class ExecutionLane:
                                          "the whole spend")
 
     def _run_sessions(self, work, base, limits, start_stage=None):
-        """implementation → review, sequentially, with at most
+        """[plan →] implementation → review, sequentially, with at most
         ``limits.implementation_attempts`` implementation attempts —
         the default 2 is *initial + one fix* (A2/A4). Every attempt is a
         fresh session_id on the shared runtime; the worker's verdict is
-        a request the lane commits or denies."""
+        a request the lane commits or denies. With the plan stage
+        enabled (#107), a dispatch that would start at implementation
+        runs the plan stage first (:meth:`_plan_ready`)."""
         work_key = work["work_key"]
         self._first_dispatch.setdefault(work_key, self._now())
         # Resume lands on the durably recorded boundary stage — a
@@ -551,6 +594,19 @@ class ExecutionLane:
             if pause["pause_state"] == "resumed" else "implementation"
         if start_stage is not None:
             stage = start_stage
+        plan_spec = self._plan_spec(self.configs.get(work["repo_id"]))
+        if plan_spec is None:
+            if stage == _plan.PLAN_ROLE:
+                stage = "implementation"    # the stage was turned off
+        else:
+            if stage == "implementation":
+                stage = _plan.PLAN_ROLE
+            # A dispatch resuming at review still briefs the live plan.
+            live = self.store.live_plan(work_key,
+                                        generation=work["generation"])
+            if live is not None and live.get("plan") is not None:
+                base = dict(base, plan=live["plan"])
+        plan_binding = None
         final = None
         fix_permitted = True
         while stage is not None:
@@ -609,6 +665,13 @@ class ExecutionLane:
                 if applied["outcome"] == "applied":
                     work, base = self._steered_dispatch(
                         work_key, base, applied)
+                    if plan_spec is not None:
+                        # The steer retired the live plan (#106): the
+                        # replacement is planned again before it
+                        # implements, and never briefed the old plan.
+                        base.pop("plan", None)
+                        if stage == "implementation":
+                            stage = _plan.PLAN_ROLE
             status = self._budget(work_key, limits)
             # Emit every crossing warning — even when the same
             # checkpoint is already exhausted, the 80% crossing still
@@ -616,7 +679,7 @@ class ExecutionLane:
             # single alert per budget identity).
             if status["warnings"] or status["usage_unknown"]:
                 self._warn_budget(work_key, status)
-            if stage == "implementation" and \
+            if stage in ("implementation", _plan.PLAN_ROLE) and \
                     status["attempts_used"] >= \
                     limits.implementation_attempts:
                 self.store.emit_alert("budget", work_key, "high",
@@ -649,7 +712,33 @@ class ExecutionLane:
                     return {"outcome": "parked",
                             "reason": gate.get("reason"),
                             "final": "parked"}
-            result = self._run_attempt(work_key, base, stage, limits)
+            attempt_base, attempt_kw = base, {}
+            if stage == _plan.PLAN_ROLE:
+                ready = self._plan_ready(work, plan_spec)
+                if "final" in ready:
+                    return ready
+                if ready.get("plan") is not None:
+                    # A live plan for the current issue content with its
+                    # comment posted: nothing is re-planned.
+                    base = dict(base, plan=ready["plan"])
+                    stage = "implementation"
+                    continue
+                plan_binding = ready["binding"]
+                attempt_base = {k: v for k, v in base.items()
+                                if k != "plan"}
+                attempt_kw = {"runtime_role": plan_spec.get("role"),
+                              "skill": plan_spec.get("skill") or
+                              _plan.PLAN_SKILL}
+            result = self._run_attempt(work_key, attempt_base, stage,
+                                       limits, **attempt_kw)
+            if stage == _plan.PLAN_ROLE and \
+                    result["outcome"] == "blocked" and \
+                    str(result["reason"]).startswith(
+                        ("worker-start:", "worker-collect:")):
+                # The planning session never ran or never reported: an
+                # enumerated park, never the transport's free text.
+                return self._finish(work_key, "parked", "plan-failed",
+                                    final="parked")
             if result["outcome"] == "blocked":
                 if str(result["reason"]).startswith("claim-work-") \
                         and (self.store.pending_steer(work_key) or
@@ -721,6 +810,18 @@ class ExecutionLane:
                                     final="parked")
             verdict = result["verdict"]
 
+            if stage == _plan.PLAN_ROLE:
+                if verdict != "completed":
+                    reason = "plan-blocked" if verdict == "blocked" \
+                        else "plan-failed"
+                    return self._finish(work_key, "parked", reason,
+                                        final="parked")
+                committed = self._commit_plan(work, result, plan_binding)
+                if "final" in committed:
+                    return committed
+                base = dict(base, plan=committed["plan"])
+                stage = "implementation"
+                continue
             if stage == "implementation":
                 if verdict in ("failed", "blocked"):
                     return self._finish(work_key, "parked",
@@ -762,17 +863,29 @@ class ExecutionLane:
             return self._finish(work_key, "parked",
                                 f"review-{verdict}", final="parked")
 
-    def _run_attempt(self, work_key, base, role, limits):
+    def _run_attempt(self, work_key, base, role, limits, *,
+                     runtime_role=None, skill=None):
         """One role session: durable claim → worker start → collect →
         durable finish. The worker cannot commit — its verdict is a
         candidate recorded through ``accept_result`` before the attempt
-        record closes."""
-        n = self.store.count_attempts(work_key) + 1
-        attempt_id = f"{base['task_id']}-a{n:02d}"
-        model = self._role_model(base["work_key"], role)
+        record closes.
+
+        Implementation and review attempts are numbered ``<task>-aNN``
+        over their own records; plan attempts (#107) ``<task>-pNN``
+        over theirs, so planning never shifts implementation numbering.
+        ``runtime_role`` is the ``runtime.roles`` entry whose profile
+        and model a plan session runs under."""
+        plans = self.store.count_attempts(work_key, role=_plan.PLAN_ROLE)
+        if role == _plan.PLAN_ROLE:
+            attempt_id = f"{base['task_id']}-p{plans + 1:02d}"
+        else:
+            n = self.store.count_attempts(work_key) - plans + 1
+            attempt_id = f"{base['task_id']}-a{n:02d}"
+        model = self._role_model(base["work_key"], runtime_role or role)
         ctx = DispatchContext(
             attempt_id=attempt_id, role=role,
-            session_id=new_session_id(), model=model, **base)
+            session_id=new_session_id(), model=model,
+            runtime_role=runtime_role, skill=skill, **base)
         started_epoch = self._now()
         begun = self.store.begin_execution_attempt(
             work_key, attempt_id=attempt_id, role=role,
@@ -845,13 +958,129 @@ class ExecutionLane:
             active_seconds=result.active_seconds, usage=result.usage,
             duration_s=duration)
         return {"outcome": "completed", "verdict": result.verdict,
-                "detail": result.detail}
+                "detail": result.detail, "attempt_id": attempt_id,
+                "metadata": result.metadata}
 
     def _role_model(self, work_key, role):
         work = self.store.get_work(work_key)
         effective = self.configs.get(work["repo_id"]) if work else None
         return ((effective or {}).get("runtime", {})
                 .get("roles", {}).get(role, {}) or {}).get("model")
+
+    # -- the plan stage (#107) ------------------------------------------------
+
+    @staticmethod
+    def _plan_spec(effective):
+        """The plan stage's effective settings when ``effective``'s flow
+        runs it, else ``None`` (the default: no plan attempt, no
+        comment, no remote call)."""
+        if effective is None or \
+                _plan.PLAN_ROLE not in _config_flow.sequence(effective):
+            return None
+        return (_config_flow.flow_of(effective).get("stages") or {}) \
+            .get(_plan.PLAN_ROLE) or {}
+
+    def _plan_ready(self, work, spec):
+        """Decide whether this dispatch needs a planning session.
+
+        Returns ``{"plan": mapping}`` when the work has a live plan for
+        the issue's current content and its comment is posted (posting
+        it first when a previous pass could not), ``{"binding": fp}``
+        when a planning session must run, or a terminal/held outcome
+        (with ``final``)."""
+        work_key = work["work_key"]
+        if self.remote is None or self.plan_binding is None or \
+                not spec.get("role"):
+            self.store.emit_alert("plan", work_key, "high",
+                                  detail="plan-unavailable")
+            return self._finish(work_key, "parked", "plan-unavailable",
+                                final="parked")
+        try:
+            binding = self.plan_binding(work)
+        except Exception:               # unreadable issue: retry later
+            binding = None
+        if not isinstance(binding, str) or not binding:
+            return self._plan_hold(work_key, "plan-binding-pending")
+        live = self.store.live_plan(work_key,
+                                    generation=work["generation"],
+                                    binding_fingerprint=binding)
+        if live is None or live.get("plan") is None:
+            return {"binding": binding}
+        if live.get("comment_id") is None:
+            posted = self._post_plan_comment(work, live)
+            if "final" in posted:
+                return posted
+        return {"plan": live["plan"], "binding": binding}
+
+    def _commit_plan(self, work, result, binding):
+        """Parse a finished planning session's plan, record it as the
+        live plan and post its comment. Returns ``{"plan": mapping}``
+        or a terminal/held outcome (with ``final``)."""
+        work_key = work["work_key"]
+        try:
+            plan = _plan.plan_from_metadata(result.get("metadata"))
+        except _plan.PlanError as exc:
+            return self._finish(work_key, "parked",
+                                f"plan-invalid:{exc.reason}",
+                                final="parked")
+        recorded = self.store.record_plan(
+            f"plan-{result['attempt_id']}", work_key=work_key,
+            generation=work["generation"], binding_fingerprint=binding,
+            plan_digest=_plan.plan_digest(plan), files=list(plan.files),
+            plan=plan.as_dict())
+        live = recorded["plan"]
+        if live.get("comment_id") is None:
+            posted = self._post_plan_comment(work, live)
+            if "final" in posted:
+                return posted
+        return {"plan": plan.as_dict()}
+
+    def _post_plan_comment(self, work, live):
+        """Upsert the issue's one plan comment for the live plan ``live``
+        and bind its id to the record. The marker is the same for every
+        plan, so a re-plan edits the comment an earlier plan posted; the
+        newest stored comment id of this work is passed as the hint. A
+        remote failure holds the work for the next pass: the plan stays
+        recorded and is not made again."""
+        from ..publication.remote import RemoteError   # lane-local import
+        work_key = work["work_key"]
+        body = _plan.render_plan_comment(_plan.parse_plan(live["plan"]))
+        hint = None
+        for row in self.store.plan_rows(work_key):
+            if row.get("comment_id"):
+                hint = row["comment_id"]
+        try:
+            out = self.remote.upsert_issue_comment(
+                work["issue"], _plan.PLAN_MARKER, body, comment_id=hint)
+        except RemoteError:
+            return self._plan_hold(work_key, "plan-comment-pending")
+        comment_id = (out or {}).get("id")
+        if comment_id is None or str(comment_id) == "":
+            return self._plan_hold(work_key, "plan-comment-pending")
+        self.store.set_plan_comment(live["plan_id"], str(comment_id))
+        self.store.record_typed_event(
+            "plan_comment_upserted", work_key=work_key,
+            properties={"plan_id": live["plan_id"],
+                        "plan_digest": live["plan_digest"],
+                        "comment_id": str(comment_id),
+                        "outcome": out.get("outcome")})
+        return {"comment_id": str(comment_id)}
+
+    def _plan_hold(self, work_key, reason):
+        """Return the work to ``pending`` with a visible queue reason so
+        the next pass retries the plan stage's remote step; no attempt
+        is spent and the work is not parked. A fence that committed
+        meanwhile wins."""
+        with self.store.transact() as tx:
+            fence = tx.fence_state(work_key)
+            if fence is not None and fence["fenced"]:
+                return {"outcome": "fenced",
+                        "reason": fence["fence_reason"],
+                        "final": "parked"}
+            tx.set_work_state(work_key, "pending", reason=reason)
+            tx.enqueue_work(work_key, tx.next_seq(), state="queued",
+                            reason=reason)
+        return {"outcome": "held", "reason": reason, "final": "held"}
 
     # -- terminal bookkeeping -------------------------------------------------
 
@@ -1195,7 +1424,7 @@ class ExecutionLane:
                 self.store.set_work_state(work_key, "pending")
                 self._mark_queued(work_key, "queued",
                                   reason="lane-recovered-steer")
-            elif self.store.count_attempts(work_key) == 0:
+            elif self._lane_attempts(work_key) == 0:
                 self.store.set_work_state(work_key, "pending")
                 self._mark_queued(work_key, "queued",
                                   reason="lane-recovered")

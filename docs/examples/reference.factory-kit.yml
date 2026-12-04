@@ -134,7 +134,7 @@ endpoint:
 #     no role or skill, fixed relative order, never disabled.
 #   - Mandatory: implement, review, verify, approve, merge. Only the
 #     optional triage (#81) and plan (#82) stages may be disabled or
-#     skipped; plan stays disabled until its implementation lands.
+#     skipped. Both are disabled by default.
 #   - A transition's "when" is a closed yes/no question. It only routes:
 #     the target stage still checks authorization, the generation fence
 #     and the triage verdict, and parks live work if they fail. A
@@ -165,6 +165,19 @@ endpoint:
 #     While it is enabled (#104), an opted-in issue whose verdict is
 #     needs-human stays pending until an authorized operator runs
 #       python3 -m factory_kit.run triage-confirm --repo <path> --issue N
+#   - The plan stage (#82, #107), when enabled, runs one plan-only
+#     session before the first implementation attempt, under the role it
+#     binds (implementation, or the optional runtime.roles.planning) and
+#     its skill (default issue-analysis; it must be in skills.approved to
+#     be force-loaded). The typed plan (files, tasks with the acceptance
+#     criteria each covers, tests, risks) is recorded and posted as one
+#     plan comment on the issue. An issue edit makes the next dispatch
+#     plan again and edit that comment in place. The implementation and
+#     review sessions get the plan; the review checks the change against
+#     it. A plan attempt never counts against
+#     limits.implementation_attempts. A failed planning session parks the
+#     work (plan-failed, plan-blocked, plan-invalid:<reason>,
+#     plan-unavailable) before any implementation starts.
 #   - flow.gates (#89) names who must approve before a stage when a
 #     change matches. Each gate is a named map with these keys:
 #       paths — non-empty list of globs over the changed files. "**" as
