@@ -30,8 +30,10 @@ this module is what the driver reads from it:
   its answer is recorded as a typed ``flow_transition_decided`` event
   and only *routes*. The target stage then checks its own
   deterministic preconditions and refuses before any attempt starts
-  when they fail: a triage hold leaves the work as it is (``held``),
-  other live work parks with a named reason; work that is
+  when they fail: a durable triage hold (:func:`triage_hold`) keeps
+  the work ``pending`` (``held``), other live work parks with a named
+  reason — including a ``needs-human`` verdict passed in with no
+  stored one behind it, which no lane pass would hold; work that is
   missing or no longer live (blocked, parked, quarantined, canceled,
   completed) is refused without being re-parked, so a terminal or
   contained state is never overwritten. A
@@ -230,13 +232,18 @@ class TransitionRouter:
         "refused", ...}`` (no state change) for work that is missing or
         not live; ``target`` is ``None`` past the end of the flow.
 
-        A ``triage-needs-human`` refusal of work about to be freshly
-        dispatched is an eligibility hold, not a park (#104):
-        ``{"outcome": "held", "reason": "triage-needs-human", ...}``. The
-        work state is left alone and its queue reason becomes
-        ``triage-needs-human``, so the lane dispatches it once the
-        verdict is re-confirmed. In-flight work refused by a
-        ``needs-human`` ``triage_verdict`` argument still parks.
+        A ``triage-needs-human`` refusal backed by the durable hold
+        (:func:`triage_hold`: a stored, unconfirmed ``needs-human``
+        verdict on work about to be freshly dispatched) is an
+        eligibility hold, not a park (#104): ``{"outcome": "held",
+        "reason": "triage-needs-human", ...}``. The work is left (or, from
+        the activation crash window, put back) ``pending`` with queue
+        reason ``triage-needs-human``; the lane skips it on the same
+        stored verdict and dispatches it once that verdict is
+        re-confirmed. A ``needs-human`` ``triage_verdict`` argument
+        with no durable hold behind it — no stored verdict, or work
+        already in flight — parks, since nothing would keep the lane
+        from dispatching it.
         """
         seq = _flow.sequence(self.effective)
         if from_stage not in seq:
@@ -271,8 +278,8 @@ class TransitionRouter:
                     self._log(f"{work_key}: {refused} (not re-parked)")
                     return {"outcome": "refused", "reason": refused,
                             **result}
-                if reason == TRIAGE_HOLD_REASON and \
-                        _fresh(self.store, work):
+                if reason == TRIAGE_HOLD_REASON and triage_hold(
+                        self.store, self.effective, work) is not None:
                     self._hold(work)
                     return {"outcome": "held", "reason": reason,
                             **result}
@@ -359,16 +366,25 @@ class TransitionRouter:
         return True, None
 
     def _hold(self, work):
-        """Record a triage hold on the work's queue entry — written only
-        when it differs, so a repeated hold rewrites nothing."""
+        """Record a triage hold as the lane does: an ``active`` row from
+        the activation crash window returns to ``pending``, and the
+        queue entry reads ``queued`` / ``triage-needs-human`` —
+        written only when it differs, so a repeated hold rewrites
+        nothing."""
+        revert = work.get("state") == "active"
         queued = self.store.queue_entry(work["work_key"]) or {}
-        if queued.get("state") == "queued" and \
-                queued.get("reason") == TRIAGE_HOLD_REASON and \
-                queued.get("detail") is None:
+        requeue = not (queued.get("state") == "queued" and
+                       queued.get("reason") == TRIAGE_HOLD_REASON and
+                       queued.get("detail") is None)
+        if not revert and not requeue:
             return
         with self.store.transact() as tx:
-            tx.enqueue_work(work["work_key"], tx.next_seq(),
-                            state="queued", reason=TRIAGE_HOLD_REASON)
+            if revert:
+                tx.set_work_state(work["work_key"], "pending")
+            if requeue:
+                tx.enqueue_work(work["work_key"], tx.next_seq(),
+                                state="queued",
+                                reason=TRIAGE_HOLD_REASON)
         self._log(f"{work['work_key']}: held — {TRIAGE_HOLD_REASON}")
 
     def _park(self, work_key, reason, detail):

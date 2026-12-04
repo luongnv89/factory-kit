@@ -52,7 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that rides history export and delete), so an edit that yields a new
   `needs-human` verdict holds the work again. Other verdicts, and a
   disabled stage, dispatch as before. The flow router reads the stored
-  verdict too and returns `held` instead of parking. Adds the
+  verdict too and returns `held` instead of parking (a `needs-human`
+  passed to it with no stored verdict behind it still parks). Adds the
   `triage_reconfirmed` and `triage_reconfirm_denied` event kinds.
 - Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
   `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,

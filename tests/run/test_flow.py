@@ -6,14 +6,15 @@
   runs today's stages.
 - AC6/AC7 — a ``when:`` answer is recorded as a typed
   ``flow_transition_decided`` event and only routes: a target stage
-  whose deterministic preconditions fail (not authorized, fenced or
+  whose deterministic preconditions fail (not authorized, triage
+  ``needs-human`` passed in with no stored verdict, fenced or
   superseded generation) refuses, the work parks with a named reason,
   and no attempt starts.
-- #104 — a triage ``needs-human`` verdict is an eligibility hold, not a
-  park: the stored verdict holds work about to be dispatched (the
+- #104 — a stored triage ``needs-human`` verdict is an eligibility
+  hold, not a park: it holds work about to be dispatched (the
   ``triage_verdict`` argument can only add the block), the work stays
-  ``pending`` with queue reason ``triage-needs-human``, and a
-  re-confirmed verdict routes.
+  ``pending`` with queue reason ``triage-needs-human`` and is not
+  eligible for the lane, and a re-confirmed verdict routes.
 - AC8 — a classifier error, timeout or unparseable answer takes the
   full, non-skipping path.
 
@@ -276,6 +277,9 @@ class TargetPreconditions(RouterWorld):
         drv.effective["authorization"]["execution_opt_in"] = False
         return {}
 
+    def _needs_human(self, work_key, drv):
+        return {"triage_verdict": "needs-human"}
+
     def _fenced(self, work_key, drv):
         work = self.store.get_work(work_key)
         self.store.fence_work(work_key, "operator-cancel",
@@ -300,6 +304,8 @@ class TargetPreconditions(RouterWorld):
          "flow-refused:implement:not-authorized"),
         ("no authorization evidence", "_missing_evidence",
          "flow-refused:implement:not-authorized"),
+        ("triage needs-human", "_needs_human",
+         "flow-refused:implement:triage-needs-human"),
         ("fenced generation", "_fenced",
          "flow-refused:implement:generation-fenced"),
         ("superseded generation", "_superseded",
@@ -398,7 +404,17 @@ class TargetPreconditions(RouterWorld):
 
 
 class TriageHoldRouting(RouterWorld):
-    """#104 — ``needs-human`` holds before dispatch; it is not a park."""
+    """#104 — a stored ``needs-human`` holds before dispatch; it is not
+    a park. The lane is bound to the router's flow, so its eligibility
+    reads the same hold."""
+
+    def _router_driver(self, classifier):
+        drv = super()._router_driver(classifier)
+        self.services.lane.configs[self.repo_id] = self.flow_eff
+        return drv
+
+    def _eligible(self):
+        return [w["work_key"] for w in self.services.lane.eligible_work()]
 
     def _verdict(self, issue, verdict="needs-human", body="b"):
         authority = self.registrations.get(self.repo_id)["authority_key"]
@@ -419,9 +435,28 @@ class TriageHoldRouting(RouterWorld):
         self.assertEqual((queued["state"], queued["reason"]),
                          ("queued", "triage-needs-human"))
         self.assertEqual(self.store.count_attempts(work_key), 0)
+        # The lane reads the same durable hold: it does not dispatch.
+        self.assertNotIn(work_key, self._eligible())
 
-    def test_a_needs_human_argument_holds_pending_work(self):
+    def test_a_needs_human_argument_alone_parks(self):
+        # No stored verdict, so no lane pass would hold the work: a hold
+        # would let the next tick dispatch it. It parks, as before #104.
         work_key = self._accept(42)
+        calls_before = self.worker.calls
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="needs-human")
+        self.assertEqual(out["outcome"], "parked")
+        self.assertEqual(out["reason"],
+                         "flow-refused:implement:triage-needs-human")
+        self.assertEqual(self.store.get_work(work_key)["state"], "parked")
+        self.assertEqual(self.store.count_attempts(work_key), 0)
+        self.assertEqual(self.worker.calls, calls_before)
+        self.assertNotIn(work_key, self._eligible())
+
+    def test_the_stored_verdict_holds_pending_work(self):
+        work_key = self._accept(42)
+        self._verdict(42)
         calls_before = self.worker.calls
         drv = self._router_driver(ScriptedClassifier("yes"))
         out = drv.route(work_key, "triage", subject="s",
@@ -431,6 +466,16 @@ class TriageHoldRouting(RouterWorld):
         [event] = self._decisions(work_key)
         self.assertEqual((event["answer"], event["route"]),
                          ("yes", "skip"))
+
+    def test_a_hold_returns_an_unclaimed_active_row_to_pending(self):
+        # The activation crash window: active with no attempt record.
+        work_key = self._accept(42)
+        self._verdict(42)
+        self.store.set_work_state(work_key, "active")
+        self.assertEqual(self.store.count_attempts(work_key), 0)
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s")
+        self._assert_held(work_key, out)
 
     def test_the_stored_verdict_holds_without_an_argument(self):
         work_key = self._accept(42)
@@ -479,6 +524,7 @@ class TriageHoldRouting(RouterWorld):
         drv = self._router_driver(ScriptedClassifier("yes"))
         out = drv.route(work_key, "triage", subject="s")
         self.assertEqual(out["outcome"], "routed")
+        self.assertIn(work_key, self._eligible())
 
     def test_other_verdicts_route(self):
         for issue, verdict in enumerate(
