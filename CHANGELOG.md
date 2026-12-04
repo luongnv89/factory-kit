@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Test guard (#79): `python3 -m factory_kit.verification.testguard --base
+  <sha> --head <sha>` fails a pull request that deletes or renames away a
+  test file (`test-deleted`), adds a skip or focus marker
+  (`skip-marker-added`) or lowers a test file's assertion count
+  (`assertions-lowered`), naming each file and rule. Stdlib-only: git
+  from the merge base plus regexes. Globs and patterns come from the base
+  revision's optional `verification.test_guard` (Python and JS/TS
+  defaults when absent; omitting it keeps every manifest's digests). An
+  authorized actor's `test-change-approved` label passes the current
+  head only: it must be newer than the latest head-change run of the
+  guard workflow. Ships `.github/workflows/test-guard.yml` and
+  `docs/recipes/test-guard.md`; the reference manifest and this
+  repository's `.factory-kit.yml` require the `Test guard` context,
+  which rekeys this repository's `policy_digest` (branch protection must
+  list it), and the `security-areas` gate now covers
+  `factory_kit/verification/**` and `.github/workflows/**`.
+
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
   gates. Without it, and for every v1 manifest, the
@@ -247,6 +264,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Verification judges a context that ran more than once on one head by its
+  newest run, the highest numeric check-run id, instead of the last one
+  listed (#79: the test guard reruns when a label changes). With any
+  non-numeric id, the last listed run still wins.
 - `python3 -m factory_kit.run status` prints the stage view as plain text,
   starting with the driver's pause line when the remote is not `fresh`.
   The new `--json` flag prints the stage view plus the previous per-work
