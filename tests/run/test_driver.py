@@ -16,7 +16,11 @@ first), the registration-not-enabled refusal and the F12 stale-smoke →
 resmoke → fresh-approval path.
 """
 
+import contextlib
+import fcntl
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -1406,6 +1410,70 @@ class TestStageDisabledKeepsTodaysFindings(OutOfPlanWorld):
         self.assertIn("b.py", self._changed_files(work_key))
         review = self.store.latest_review(work_key, self._head(work_key))
         self.assertEqual(self._findings(review), REVIEWER_FINDINGS)
+
+
+class TestRunLock(unittest.TestCase):
+    """``tick`` under ``hermes cron`` (#72): a tick that still holds
+    ``<state-dir>/run.lock`` makes the next one exit 1
+    ``driver-already-running`` before it builds anything, so a long lane
+    session never runs beside a second driver."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "state"
+        self.argv = ["--state-dir", str(self.state), "tick",
+                     "--repo", str(Path(tmp.name) / "repo")]
+
+    def _tick(self, build):
+        err = io.StringIO()
+        with mock.patch.object(run_cli, "build", build), \
+                contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = run_cli.main(self.argv)
+        return rc, err.getvalue()
+
+    def test_held_lock_refuses_before_build(self):
+        self.state.mkdir()
+        fd = os.open(self.state / "run.lock", os.O_CREAT | os.O_RDWR,
+                     0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        build = mock.Mock(side_effect=AssertionError("build reached"))
+        rc, err = self._tick(build)
+        self.assertEqual(rc, 1)
+        self.assertIn("✗ driver-already-running: another driver holds "
+                      f"{self.state / 'run.lock'}", err)
+        build.assert_not_called()
+
+    def test_running_tick_blocks_the_next_until_it_exits(self):
+        driver = mock.MagicMock()
+        driver.tick.return_value = {"lane": None, "stages": []}
+        build = mock.Mock(return_value=driver)
+        held = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        real_locked = run_cli._locked
+
+        def locked(args, log):
+            fd = real_locked(args, log)
+            held.append(fd)
+            return fd
+
+        with mock.patch.object(run_cli, "_locked", locked):
+            rc, _ = self._tick(build)
+            self.assertEqual(rc, 0)
+            self.assertEqual(build.call_count, 1)
+            # The first tick's lock is still held, as while its lane
+            # session runs: the next tick is refused.
+            rc, err = self._tick(build)
+            self.assertEqual(rc, 1)
+            self.assertIn("driver-already-running", err)
+            self.assertEqual(build.call_count, 1)
+            os.close(held.pop())    # the first tick exits
+            rc, _ = self._tick(build)
+            self.assertEqual(rc, 0)
+            self.assertEqual(build.call_count, 2)
+            os.close(held.pop())
 
 
 if __name__ == "__main__":
