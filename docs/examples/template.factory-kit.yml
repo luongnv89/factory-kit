@@ -1,0 +1,97 @@
+# .factory-kit.yml — default manifest template (schema v1)
+#
+# The starting point for a new factory-managed project: copy this file to
+# the project's repo root as .factory-kit.yml, replace every <...>
+# placeholder, then run factory-setup plan. It is valid as written, so a
+# placeholder left in place shows up in review, not as a parse error.
+#
+# The annotated reference for every field is docs/examples/reference.factory-kit.yml;
+# its values are a test fixture, this file's values are the defaults a new
+# manifest starts from. Syntax is the kit's restricted-YAML subset
+# (factory_kit.config.yamlmini).
+
+factory_kit: 1
+
+# CFG01 — repo_id is the GitHub repository node ID, the only authority key.
+identity:
+  repo_id: "<repository node ID>"
+  owner: "<owner>"
+  name: "<repository>"
+
+registration:
+  owner: "<owner>"
+
+# CFG02 — deny by default: nothing runs until execution_opt_in is true and
+# the acting principal is listed. Empty Telegram lists deny everyone.
+authorization:
+  execution_opt_in: false
+  github_actors: ["<maintainer login>"]
+  github_roles: [maintainer]
+  telegram_users: []
+  telegram_chats: []
+
+runtime:
+  name: hermes-kanban
+  roles:
+    implementation:
+      model: "<implementation model>"
+    review:
+      model: "<review model>"
+  tools:
+    allow: [git, gh, hermes]
+    deny: []
+  capabilities:
+    allow: [workspace.scratch, workspace.worktree]
+    deny: [workspace.dir-ambient]
+
+# CFG04 — pin the revisions the operator host runs
+# (docs/recipes/support-matrix.md).
+skills:
+  auto_discover: false
+  approved:
+    issue-resolver: "0.20.0"
+    issue-pr-review: "2.8.0"
+
+# CFG05 — verification. Keep the project's own CI contexts in front of the
+# three free security scanners from the recipe workflow
+# (docs/recipes/security-scanning.md, #80). Every context must also be
+# required by the base branch's protection rule, or readiness reports
+# verification-contract-unmet.
+verification:
+  acceptance_commands:
+    - "<your test command>"
+  required_checks:
+    provider: github
+    contexts: ["<your CI job>", "Gitleaks", "Semgrep", "OSV-Scanner"]
+    conclusions: [success]
+
+limits:
+  active_tasks: 1
+  implementation_attempts: 2
+  active_worker_minutes: 60
+  wall_hours: 24
+
+evidence:
+  observation_freshness_minutes: 15
+  event_retention_days: 30
+  worker_log_retention_days: 7
+  audit_retention_days: 30
+  export:
+    aggregate_only: true
+    redact: [issue_body, code, usernames, tokens, chat_text]
+  tombstones:
+    retain_until_registration_removal: true
+
+secrets:
+  webhook_signing_key: "env:FACTORY_KIT_WEBHOOK_SECRET"
+
+# CFG09 — no preview by default; declare vercel or github-pages as in the
+# reference example when the project deploys one.
+endpoint:
+  preview:
+    provider: none
+  merge:
+    method: squash
+    approval_expiry_minutes: 60
+    approval_channels: [operator-cli]
+  disabled: [production_deploy, package_publish, autonomous_merge]

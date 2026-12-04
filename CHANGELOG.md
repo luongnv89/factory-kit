@@ -18,7 +18,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   findings live in `.gitleaksignore`, `.semgrep-baseline.json` and
   `osv-scanner.toml`. This repository's `.factory-kit.yml` now requires
   all three, which changes its `policy_digest`; the three contexts must
-  also be added to `main`'s branch protection. See
+  also be added to `main`'s branch protection. A new default manifest
+  template, `docs/examples/template.factory-kit.yml`, requires them for
+  new projects. See
   `docs/recipes/security-scanning.md`.
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and

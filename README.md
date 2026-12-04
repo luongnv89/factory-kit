@@ -137,6 +137,7 @@ future PRD, explicit owner adoption and independent evidence; see
 - [F14 deferred-scope record](docs/decisions/future-scope.md) — standing prerequisites, capability register, re-entry conditions; pending owner confirmation
 - [Decision records](docs/decisions/)
 - [Canonical manifest example](docs/examples/reference.factory-kit.yml)
+- [Default manifest template](docs/examples/template.factory-kit.yml) — the file a new `.factory-kit.yml` starts from; requires the security-scanner checks (#80)
 - [Reference diagram](assets/warp-ai-factory-reference.jpg)
 
 The PRD records the latest scope decisions. The idea and validation retain earlier proposals and recommendations for context.

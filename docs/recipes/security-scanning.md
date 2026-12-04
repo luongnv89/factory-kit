@@ -50,10 +50,13 @@ verification:
     conclusions: [success]
 ```
 
-The same line is in the CFG05 comment of
-[the canonical manifest example](../examples/reference.factory-kit.yml).
-That file's live `contexts` value stays as it is: it is a test
-fixture for money-mind's CI, which many tests load.
+[The default manifest template](../examples/template.factory-kit.yml),
+the file a new `.factory-kit.yml` starts from, already requires these
+contexts: its live `contexts` value is the line above, and the kit's
+config loader reads it as policy. The same line is in the CFG05 comment
+of [the canonical manifest example](../examples/reference.factory-kit.yml),
+whose live `contexts` value stays as it is: it is a test fixture for
+money-mind's CI, which many tests load.
 
 Then, as the repository owner, add the same three contexts to the base
 branch's protection rule. Readiness compares the two lists, and a context

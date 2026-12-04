@@ -3,8 +3,10 @@
 (#80).
 
 - Each scanner is its own job, and each job name is a check context this
-  repository's .factory-kit.yml requires; the canonical manifest
-  example's CFG05 comment lists the same contexts for new manifests.
+  repository's .factory-kit.yml requires; the default manifest template,
+  docs/examples/template.factory-kit.yml, parses (through the kit's own
+  config loader) to required contexts that end with the same three, and
+  the canonical manifest example's CFG05 comment lists them too.
 - The jobs run on every pull request: no paths filter and no skip
   condition, because a required check must always report.
 - Only free tooling: pinned, checksum-verified public downloads, no
@@ -31,6 +33,7 @@ from factory_kit.config import schema, yamlmini  # noqa: E402
 WORKFLOW = ROOT / ".github" / "workflows" / "security.yml"
 RECIPE = ROOT / "docs" / "recipes" / "security-scanning.md"
 REFERENCE = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
+TEMPLATE = ROOT / "docs" / "examples" / "template.factory-kit.yml"
 CONTEXTS = ["Gitleaks", "Semgrep", "OSV-Scanner"]
 BASELINES = (".gitleaksignore", ".semgrep-baseline.json",
              "osv-scanner.toml")
@@ -83,6 +86,29 @@ class TestContexts(unittest.TestCase):
         self.assertEqual(checks["conclusions"], ["success"])
         # And the manifest is still valid policy.
         schema.load_manifest_file(ROOT / ".factory-kit.yml")
+
+    def test_default_template_requires_every_scanner_context(self):
+        # The default manifest template is loaded through the kit's own
+        # parser and validator, so the contexts are live policy, not a
+        # comment.
+        effective = schema.load_manifest_file(TEMPLATE)
+        checks = effective["verification"]["required_checks"]
+        self.assertEqual(checks["provider"], "github")
+        self.assertEqual(checks["contexts"][-3:], CONTEXTS)
+        self.assertEqual(checks["conclusions"], ["success"])
+        # The scanners follow the project's own CI context, as the recipe
+        # says, and the raw file carries the same list.
+        self.assertGreaterEqual(len(checks["contexts"]), 4)
+        raw = yamlmini.load_file(TEMPLATE)
+        self.assertEqual(
+            raw["verification"]["required_checks"]["contexts"],
+            checks["contexts"])
+
+    def test_recipe_and_readme_name_the_default_template(self):
+        link = "../examples/template.factory-kit.yml"
+        self.assertIn(link, _text(RECIPE))
+        self.assertIn("docs/examples/template.factory-kit.yml",
+                      _text(ROOT / "README.md"))
 
     def test_reference_example_lists_the_scanner_contexts(self):
         # The live contexts value is a test fixture; the CFG05 comment is

@@ -67,9 +67,10 @@ skills:
 # An empty contract is rejected even when a project has no protected checks.
 #
 # The contexts below are this example's test fixture (money-mind's CI).
-# A new manifest should also require the three free security scanners
-# from the recipe workflow (docs/recipes/security-scanning.md, #80) —
-# copy this line, keeping the project's own CI contexts in front:
+# A new manifest starts from docs/examples/template.factory-kit.yml, which
+# already requires the three free security scanners from the recipe
+# workflow (docs/recipes/security-scanning.md, #80) with this line,
+# the project's own CI contexts in front:
 #   contexts: ["<your CI job>", "Gitleaks", "Semgrep", "OSV-Scanner"]
 verification:
   acceptance_commands:
