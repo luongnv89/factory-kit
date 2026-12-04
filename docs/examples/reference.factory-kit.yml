@@ -124,6 +124,12 @@ endpoint:
     approval_expiry_minutes: 60
     max_smoke_age_minutes: 10
   disabled: [production_deploy, package_publish, autonomous_merge]
+  # Issue claim (#83, docs/recipes/operations.md). Left out, the lane
+  # claims each issue it dispatches with the agent:working label and one
+  # status comment. To rename the label or turn the comment off:
+  # claim:
+  #   label: "agent:working"
+  #   status_comment: true
 
 # Declared flow (schema v2, issue #88 — docs/decisions/declared-flow.md).
 # This example is schema 1, so it runs the default flow: implement →

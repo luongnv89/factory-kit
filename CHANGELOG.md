@@ -244,6 +244,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `issue-pr-review: 2.8.0`, marks which rows ran live in the 2026-10-06
   dogfood run with links to its PRs and preview commits, and states that
   `VercelCliPreview`'s Vercel CLI 55 rewrite (#66) has not run live.
+- Visible issue claim (#83): the lane adds the `agent:working` label to
+  an issue when it dispatches an attempt, through the publication broker as
+  a `claim-label-add` intent, and keeps one status comment there
+  (generation, stage, branch, PR). A claim pass on the
+  recovery cadence removes the label (a `claim-label-remove` intent) once no
+  pending or active work holds the issue (parked, canceled or merged),
+  including after a crash. An issue that
+  carries the label without a claim of the kit's own parks
+  `claimed-elsewhere` without dispatching; unreadable labels hold the work
+  `pending` with queue reason `claim-unknown`. Claim failures never park
+  work. `endpoint.claim.label` renames the label and
+  `endpoint.claim.status_comment: false` turns the comment off; left out,
+  digests are unchanged. `RemotePort` gains `read_issue_labels` and
+  `write_claim_label`.
 
 ### Changed
 
