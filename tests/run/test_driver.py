@@ -882,19 +882,18 @@ class TestSmokeAwareApproval(DriverWorld):
                     if r["work_key"] == work_key])
 
     def test_awaiting_request_on_unchanged_head_writes_no_evidence(self):
-        """#74 AC2: while a live request binds the current head, ticks
-        neither re-verify nor read check runs."""
+        """#74 AC2: while a live request binds the current head and its
+        required checks are unchanged, ticks write no evidence rows and
+        never call verify()."""
         work_key, live = self._to_awaiting()
         rows = self._evidence_count(work_key)
-        reads = []
-        real = self.remote.check_runs
-        self.remote.check_runs = lambda sha: reads.append(sha) or \
-            real(sha)
+        verify = mock.Mock(wraps=self.services.verifier.verify)
+        self.services.verifier.verify = verify
         for _ in range(3):
             self.clock[0] += 60.0
             report = self.driver.tick()
         self.assertEqual(self._evidence_count(work_key), rows)
-        self.assertEqual(reads, [])
+        verify.assert_not_called()
         self.assertEqual(
             self.services.approval.status(
                 work_key)["live_request"]["request_id"],
@@ -924,6 +923,22 @@ class TestSmokeAwareApproval(DriverWorld):
         cur = self.services.approval.status(work_key)["live_request"]
         self.assertEqual(cur["request_id"], live["request_id"])
         self.assertEqual(cur["state"], "awaiting")
+
+    def test_required_check_regression_still_voids_the_request(self):
+        """#74 AC3 at the driver: a required check re-run that fails on
+        the same head is recorded and voids the live request."""
+        work_key, live = self._to_awaiting()
+        head = self._head(work_key)
+        self.remote.checks[head] = [
+            dict(GREEN[0], id="3", conclusion="failure"), GREEN[1]]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "failed")
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+        self.assertIsNone(
+            self.services.approval.status(work_key)["live_request"])
 
     def test_invalidated_request_reverifies_on_the_next_tick(self):
         """Once the live request dies (here: evidence marked stale by

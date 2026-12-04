@@ -157,7 +157,7 @@ def _load_json(raw):
         return raw
 
 
-def _binding_checks(checks):
+def binding_checks(checks):
     """The check runs an approval binds: the contract's required
     contexts only (#74). A non-required run (a third-party app
     finishing after the evidence was captured) is recorded on the row
@@ -182,7 +182,7 @@ def _evidence_digest(ev) -> str:
         "head_sha": ev.get("head_sha"),
         "base_name": ev.get("base_name"),
         "base_sha": ev.get("base_sha"),
-        "checks": _binding_checks(_load_json(ev.get("checks"))),
+        "checks": binding_checks(_load_json(ev.get("checks"))),
         "review_id": ev.get("review_id"),
         "review_session": ev.get("review_session"),
         "contract_digest": ev.get("contract_digest"),
