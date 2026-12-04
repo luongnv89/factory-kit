@@ -297,7 +297,8 @@ class IntakeService:
                 task_id, "pending", env["context_fingerprint"],
                 env["issue_revision"], _json.dumps(evidence,
                                                    sort_keys=True),
-                gen_row["config_digest"], gen_row["policy_digest"])
+                gen_row["config_digest"], gen_row["policy_digest"],
+                content_fingerprint=self.plan_binding(env))
             tx.record_delivery(delivery, channel, work_key,
                                "accepted", None, seq)
             tx.record_event(
@@ -313,23 +314,36 @@ class IntakeService:
 
     def _converge(self, tx, env, work, seq) -> dict:
         """A distinct delivery for a known logical identity converges on
-        it — webhook/polling/restart all agree on the one row (A2)."""
+        it — webhook/polling/restart all agree on the one row (A2).
+
+        An observation whose content digest (title, body, non-kit labels;
+        no revision) equals the stored one changed only by the kit's own
+        writes — the claim label, a comment (#83). It is not an edit:
+        active work is not flagged, and pending work's live flow override
+        moves with its refreshed fingerprint. A row with no stored digest
+        treats every change as an edit."""
         work_key = work["work_key"]
         channel = env["channel"]
         if env["action"] in EDIT_ACTIONS:
+            content = self.plan_binding(env)
+            kit_only = work.get("content_fingerprint") == content
             if work["state"] == "pending":
                 if env["context_fingerprint"] != \
                         work["context_fingerprint"]:
                     tx.update_work_context(
                         work_key, env["context_fingerprint"],
-                        env["issue_revision"])
+                        env["issue_revision"], content_fingerprint=content)
+                    if kit_only:
+                        tx.rebind_flow_override(
+                            work_key, work["context_fingerprint"],
+                            env["context_fingerprint"])
                     tx.record_event(
                         "work_updated", delivery_id=env["delivery_id"],
                         work_key=work_key,
                         detail="context-fingerprint")
             elif work["state"] == "active":
                 if env["context_fingerprint"] != \
-                        work["context_fingerprint"]:
+                        work["context_fingerprint"] and not kit_only:
                     tx.set_reevaluation(work_key)
                     tx.record_event(
                         "work_updated", delivery_id=env["delivery_id"],

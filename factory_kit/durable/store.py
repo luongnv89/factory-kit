@@ -254,7 +254,8 @@ CREATE TABLE IF NOT EXISTS work(
     reevaluation_required INTEGER NOT NULL DEFAULT 0,
     parked_reason TEXT,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL);
+    updated_at TEXT NOT NULL,
+    content_fingerprint TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS work_logical
     ON work(authority_key, issue, generation);
 
@@ -1071,6 +1072,10 @@ class IntakeStore:
             if col not in cols:
                 self.db.execute(
                     f"ALTER TABLE gate_requests ADD COLUMN {col} TEXT")
+        cols = {r[1] for r in self.db.execute("PRAGMA table_info(work)")}
+        if "content_fingerprint" not in cols:
+            self.db.execute(
+                "ALTER TABLE work ADD COLUMN content_fingerprint TEXT")
 
     def close(self):
         db = getattr(self, "db", None)
@@ -1176,7 +1181,8 @@ class IntakeStore:
             "SELECT work_key,authority_key,repo_id,issue,generation,"
             "task_id,task_state,state,context_fingerprint,issue_revision,"
             "authorization_evidence,config_digest,policy_digest,linked_pr,"
-            "reevaluation_required,parked_reason,created_at,updated_at"
+            "reevaluation_required,parked_reason,created_at,updated_at,"
+            "content_fingerprint"
             " FROM work"
             " WHERE work_key=?", (work_key,)).fetchone()
         return self._work_row(row)
@@ -1199,33 +1205,57 @@ class IntakeStore:
                 "context_fingerprint", "issue_revision",
                 "authorization_evidence", "config_digest", "policy_digest",
                 "linked_pr", "reevaluation_required", "parked_reason",
-                "created_at", "updated_at")
+                "created_at", "updated_at", "content_fingerprint")
         return dict(zip(cols, row))
 
     def insert_work(self, work_key, authority_key, repo_id, issue,
                     generation, task_id, state, context_fingerprint,
                     issue_revision, authorization_evidence, config_digest,
-                    policy_digest):
+                    policy_digest, content_fingerprint=None):
         """Create the durable logical work row + its reserved Hermes task
         association (``task_id`` bound at accept; ``task_state`` starts
-        ``pending`` until the publish leg or a repair pass binds it)."""
+        ``pending`` until the publish leg or a repair pass binds it).
+        ``content_fingerprint`` is the issue content without the kit's
+        labels or the revision (#83), so intake can tell a kit-made
+        change from an edit."""
         now = _utcnow()
         self._q(
-            "INSERT INTO work VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO work(work_key,authority_key,repo_id,issue,"
+            "generation,task_id,task_state,state,context_fingerprint,"
+            "issue_revision,authorization_evidence,config_digest,"
+            "policy_digest,linked_pr,reevaluation_required,parked_reason,"
+            "created_at,updated_at,content_fingerprint)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (work_key, authority_key, repo_id, int(issue), int(generation),
              task_id, "pending", state, context_fingerprint,
              issue_revision, authorization_evidence, config_digest,
-             policy_digest, None, 0, None, now, now))
+             policy_digest, None, 0, None, now, now, content_fingerprint))
 
     def update_work_context(self, work_key, context_fingerprint,
-                            issue_revision):
+                            issue_revision, content_fingerprint=None):
         """Pending-issue edit: refresh the source context fingerprint and
         observed revision in place (A4 — pending work is updated, never
-        duplicated)."""
+        duplicated). A ``content_fingerprint`` replaces the stored one;
+        ``None`` keeps it."""
         self._q(
             "UPDATE work SET context_fingerprint=?, issue_revision=?,"
+            " content_fingerprint=COALESCE(?, content_fingerprint),"
             " updated_at=? WHERE work_key=?",
-            (context_fingerprint, issue_revision, _utcnow(), work_key))
+            (context_fingerprint, issue_revision, content_fingerprint,
+             _utcnow(), work_key))
+
+    def rebind_flow_override(self, work_key, old_fingerprint,
+                             new_fingerprint):
+        """Carry the work's live flow override (#92) from
+        ``old_fingerprint`` to ``new_fingerprint`` when the issue changed
+        only by the kit's own writes (#83: the claim label, a status
+        comment). Returns whether a row moved."""
+        cur = self._q(
+            "UPDATE flow_overrides SET context_fingerprint=?"
+            " WHERE work_key=? AND context_fingerprint=?"
+            " AND state IN ('active','consumed')",
+            (new_fingerprint, work_key, old_fingerprint))
+        return cur.rowcount == 1
 
     def set_reevaluation(self, work_key):
         """Active-issue edit: flag the work for re-evaluation. A new
