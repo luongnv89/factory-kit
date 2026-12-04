@@ -225,7 +225,7 @@ def _base_enables(base_stages, name):
 def _merge_by_id(base, local, declared):
     """Base entries, then the local ones replacing a base entry with the
     same id. A local section that is not a mapping is kept as written so
-    flow validation names it."""
+    flow validation names it (an empty one arrives here as ``{}``)."""
     if not declared:
         return copy.deepcopy(base)
     if not isinstance(local, dict):
@@ -281,6 +281,12 @@ def merge_flow(problems, base, local, drop):
         if gate_id not in base_gates:
             _err(problems, f"flow.drop.gates[{i}]",
                  f"the base flow declares no gate {gate_id!r}")
+    # An empty section (``gates:`` with nothing under it parses as
+    # None) adds nothing: it must not replace the base entries, since a
+    # removal goes only through flow.drop.
+    local = {**local, **{key: {} for key in ("stages", "transitions",
+                                              "gates")
+                         if key in local and local[key] is None}}
     merged = {}
     if "order" in local or "order" in base:
         merged["order"] = copy.deepcopy(

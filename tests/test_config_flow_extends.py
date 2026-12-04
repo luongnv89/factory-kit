@@ -289,6 +289,33 @@ class MergeTable(unittest.TestCase):
                                  ["large-change", "security-areas"])
                 self.assertIs(merged["stages"]["plan"]["enabled"], True)
 
+    def test_an_empty_local_section_keeps_the_base_entries(self):
+        # ``gates:`` with nothing under it parses as None: it adds
+        # nothing and removes nothing.
+        parsed = base()
+        parsed["transitions"] = {"skip-plan-when-small": {
+            "from": "triage", "to": "implement",
+            "when": "Is the issue small? (yes/no)"}}
+        for section in ("gates", "stages", "transitions"):
+            with self.subTest(section):
+                problems = []
+                drop = flow_extends.validate_drop(problems, None)
+                merged = flow_extends.merge_flow(
+                    problems, parsed, {section: None}, drop)
+                self.assertEqual(problems, [])
+                self.assertEqual(sorted(merged["gates"]),
+                                 ["large-change", "security-areas"])
+                self.assertEqual(merged["stages"], parsed["stages"])
+                self.assertIs(merged["stages"]["plan"]["enabled"], True)
+                self.assertEqual(merged["transitions"],
+                                 parsed["transitions"])
+
+    def test_an_empty_local_section_still_needs_drop_to_remove(self):
+        merged, problems = merge({"gates": None},
+                                 {"gates": ["large-change"]})
+        self.assertEqual(problems, [])
+        self.assertEqual(sorted(merged["gates"]), ["security-areas"])
+
     def test_disabling_a_base_stage_without_drop_fails(self):
         merged, problems = merge({"stages": {"plan": {"enabled": False}}})
         self.assertEqual([p["path"] for p in problems],
