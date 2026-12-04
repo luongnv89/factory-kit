@@ -806,6 +806,77 @@ class TestA5Invalidation(ApprovalFixture):
         self.assertEqual(self.store.get_approval_request(req)["state"],
                          "approved")
 
+    # -- #74: only the contract's required contexts bind the digest --
+
+    _REQUIRED = {"id": "1", "name": "ci", "status": "completed",
+                 "conclusion": "success", "required": True}
+    _SOCKET = {"id": "7", "name": "Socket Security: Project Report",
+               "status": "in_progress", "conclusion": None,
+               "required": False}
+
+    def _record(self, work_key, checks, ev_id):
+        with self.store.transact() as tx:
+            tx.record_evidence(
+                ev_id, work_key=work_key, seq=tx.next_seq(),
+                pr_number=17,
+                pr_url=f"https://github.test/{self.full_name}/pull/17",
+                head_sha=HEAD_A, base_name="main", base_sha=BASE_SHA,
+                checks=checks, review_id="rev-1",
+                review_session="sess-1", contract_digest="cd-1",
+                status="verified", reason="checks-green")
+
+    def _tagged_request(self):
+        work_key = self._accept()
+        self._record(work_key, [self._REQUIRED, self._SOCKET], "ev-t1")
+        self._deploy(work_key)
+        out = self._request(work_key)
+        assert out["outcome"] == "requested", out
+        return work_key, out["request_id"]
+
+    def test_non_required_check_finishing_keeps_request(self):
+        """#74 AC1: a non-required run completing after the evidence
+        was captured is recorded but never voids the live request."""
+        work_key, req = self._tagged_request()
+        done = dict(self._SOCKET, status="completed",
+                    conclusion="success")
+        self._record(work_key, [self._REQUIRED, done], "ev-t2")
+        out = self.approval.invalidate_for_evidence(work_key)
+        self.assertEqual(out["invalidated"], [])
+        self.assertEqual(self.store.get_approval_request(req)["state"],
+                         "awaiting")
+        again = self._request(work_key)
+        self.assertEqual(again["outcome"], "converged")
+        self.assertEqual(again["request_id"], req)
+        # The new run is still on the row, for information.
+        checks = json.loads(self.store.latest_evidence(work_key)
+                            ["checks"])
+        self.assertIn("completed",
+                      [c["status"] for c in checks
+                       if not c["required"]])
+
+    def test_required_check_change_still_invalidates(self):
+        """#74 AC3: a required context changing conclusion (or being
+        re-run) still moves the evidence."""
+        work_key, req = self._tagged_request()
+        moved = dict(self._REQUIRED, conclusion="neutral")
+        self._record(work_key, [moved, self._SOCKET], "ev-t2")
+        out = self.approval.invalidate_for_evidence(work_key)
+        self.assertEqual(out["invalidated"],
+                         [{"request_id": req,
+                           "reason": "evidence-moved"}])
+
+    def test_untagged_legacy_row_binds_every_run(self):
+        """A row written before runs carried ``required`` keeps
+        binding every run — its digest is unchanged by the upgrade."""
+        work_key, req = self._issued(approve=False)
+        self._verify(work_key)
+        extra = CHECKS + [{"name": "other", "conclusion": "success"}]
+        self._record(work_key, extra, "ev-legacy")
+        out = self.approval.invalidate_for_evidence(work_key)
+        self.assertEqual(out["invalidated"],
+                         [{"request_id": req,
+                           "reason": "evidence-moved"}])
+
     def test_base_move_invalidates(self):
         work_key, req = self._issued()
         self._verify(work_key, base_sha=BASE_B)

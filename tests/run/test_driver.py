@@ -877,6 +877,110 @@ class TestSmokeAwareApproval(DriverWorld):
                 work_key)["live_request"]["request_id"],
             fresh["request_id"])
 
+    def _evidence_count(self, work_key):
+        return len([r for r in self.store.evidence_rows()
+                    if r["work_key"] == work_key])
+
+    def test_awaiting_request_on_unchanged_head_writes_no_evidence(self):
+        """#74 AC2: while a live request binds the current head and its
+        required checks are unchanged, ticks write no evidence rows and
+        never call verify()."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        verify = mock.Mock(wraps=self.services.verifier.verify)
+        self.services.verifier.verify = verify
+        for _ in range(3):
+            self.clock[0] += 60.0
+            report = self.driver.tick()
+        self.assertEqual(self._evidence_count(work_key), rows)
+        verify.assert_not_called()
+        self.assertEqual(
+            self.services.approval.status(
+                work_key)["live_request"]["request_id"],
+            live["request_id"])
+        self.assertIn({"stage": "verify", "status": "verified",
+                       "reason": "bound-by-live-request"},
+                      report["stages"][work_key])
+
+    def test_non_required_check_finishing_keeps_the_request(self):
+        """#74 AC1 at the driver: a third-party app's run finishing
+        after the request was presented leaves it live."""
+        work_key = self._accept(42)
+        self.driver.tick()
+        head = self._head(work_key)
+        socket = {"id": "9", "name": "Socket Security: Project Report",
+                  "status": "in_progress", "conclusion": None,
+                  "app": "socket-security",
+                  "details_url": "https://socket.test/9"}
+        self.remote.checks[head] = list(GREEN) + [socket]
+        self.driver.tick()
+        live = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(live["state"], "awaiting")
+        self.remote.checks[head] = list(GREEN) + [
+            dict(socket, status="completed", conclusion="success")]
+        self.clock[0] += 35.0
+        self.driver.tick()
+        cur = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(cur["request_id"], live["request_id"])
+        self.assertEqual(cur["state"], "awaiting")
+
+    def test_required_check_regression_still_voids_the_request(self):
+        """#74 AC3 at the driver: a required check re-run that fails on
+        the same head is recorded and voids the live request."""
+        work_key, live = self._to_awaiting()
+        head = self._head(work_key)
+        self.remote.checks[head] = [
+            dict(GREEN[0], id="3", conclusion="failure"), GREEN[1]]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "failed")
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+        self.assertIsNone(
+            self.services.approval.status(work_key)["live_request"])
+
+    def test_contract_change_still_voids_the_request(self):
+        """A changed verification contract on an unchanged head and
+        unchanged checks still re-verifies (``contract-changed``)."""
+        work_key, live = self._to_awaiting()
+        self.eff["verification"]["required_checks"]["conclusions"] = \
+            ["success", "neutral"]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        ev = self.store.latest_evidence(work_key)
+        self.assertEqual((ev["status"], ev["reason"]),
+                         ("stale", "contract-changed"))
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+
+    def test_check_order_does_not_move_the_evidence(self):
+        """The same required runs listed in another order are the same
+        evidence — no re-verify, the request stays."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        self.remote.checks[self._head(work_key)] = list(reversed(GREEN))
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self._evidence_count(work_key), rows)
+        self.assertEqual(self.services.approval.status(
+            work_key)["live_request"]["request_id"], live["request_id"])
+
+    def test_invalidated_request_reverifies_on_the_next_tick(self):
+        """Once the live request dies (here: evidence marked stale by
+        a reconcile), the next tick verifies afresh."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        self.services.verifier.mark_stale(work_key,
+                                          "remote-base-moved")
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertGreater(self._evidence_count(work_key), rows + 1)
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "verified")
+
     def test_approved_request_is_never_resmoked(self):
         work_key, live = self._to_awaiting()
         dec = self.services.approval.decide_operator(

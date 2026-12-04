@@ -273,6 +273,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Approval evidence binds only the contract's required checks (#74): a
+  non-required check run on the head (a third-party app finishing after
+  the evidence was captured) is still recorded on the evidence row, tagged
+  `required: false`, but no longer moves the evidence digest and voids a
+  live approval request as `evidence-moved`. While a live request
+  (awaiting or approved) binds the current head on verified evidence and
+  the required check runs on that head are unchanged, the driver skips
+  re-verification: one check-run read per tick and no new evidence row. A
+  required run that changes still goes through verification and voids
+  the request; head/base drift still reaches it through the reconcile
+  pass.
+
 - Polling intake authorizes the opt-in label's actor, not the issue author
   (#68). The reconciliation channel set `sender` to the issue author, so
   an allowlisted author's issue was accepted once anyone labeled it, and

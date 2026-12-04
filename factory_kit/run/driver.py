@@ -43,6 +43,7 @@ import time
 from types import SimpleNamespace
 
 from factory_kit.approval import ApprovalService, GateService
+from factory_kit.approval.service import binding_checks
 from factory_kit.config import flow as _config_flow
 from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
@@ -64,7 +65,8 @@ from factory_kit.run import override as _run_override
 from factory_kit.triage import engine as _triage_engine
 from factory_kit.triage.service import TriageService, triage_stage
 from factory_kit.verification import VerificationService
-from factory_kit.verification.contract import contract_from_effective
+from factory_kit.verification.contract import (
+    contract_digest, contract_from_effective, evaluate_checks)
 
 #: Merge-gate denials whose cause is stale preview evidence — the
 #: documented F12 recovery is re-observe the smoke, invalidate the
@@ -749,8 +751,21 @@ class Driver:
         context completed with a disallowed conclusion, or the
         ``check_grace_s`` window since the pr-publish intent elapsed;
         otherwise wait without writing an evidence row (a premature
-        ``failed`` row would park the work on a lie)."""
+        ``failed`` row would park the work on a lie).
+
+        A live request (awaiting or approved) that already binds this
+        head on verified evidence skips verify() while the required
+        check runs on the head still match that evidence (#74): an
+        identical observation would only add a row and GitHub reads.
+        A required run that changed falls through to verify(), which
+        records it and voids the request. Head/base drift reaches the
+        request through the recovery reconcile, which marks the
+        evidence stale."""
         work_key, head = ctx["work_key"], ctx["head"]
+        if self._bound_by_live_request(work_key, head):
+            stages.append({"stage": "verify", "status": "verified",
+                           "reason": "bound-by-live-request"})
+            return True
         if not self._checks_ready(work_key, head, stages):
             return False
         ev = self.services.verifier.verify(
@@ -909,6 +924,38 @@ class Driver:
             self._log(f"{work_key}: merge outcome parked — "
                       f"{out.get('reason')}")
         return False
+
+    def _bound_by_live_request(self, work_key, head):
+        """Whether a live awaiting/approved approval request binds
+        ``head``, the latest evidence is still verified there, and the
+        required check runs read now equal the ones it bound. Any
+        doubt (unreadable checks, no contract) answers ``False`` so
+        verify() runs as before."""
+        live = (self.services.approval.status(work_key) or {}) \
+            .get("live_request")
+        if live is None or live.get("state") not in ("awaiting",
+                                                     "approved"):
+            return False
+        if not head or live.get("head_sha") != head:
+            return False
+        ev = self.store.latest_evidence(work_key)
+        if ev is None or ev.get("status") != "verified" or \
+                ev.get("head_sha") != head:
+            return False
+        contract = contract_from_effective(self.effective)
+        if contract is None or \
+                ev.get("contract_digest") != contract_digest(contract):
+            return False          # verify() records contract-changed
+        try:
+            runs = self.remote.check_runs(head)
+        except RemoteError:
+            return False
+        try:
+            bound = json.loads(ev.get("checks") or "null")
+        except ValueError:
+            return False
+        now = evaluate_checks(runs, contract)["checks"]
+        return binding_checks(now) == binding_checks(bound)
 
     def _checks_ready(self, work_key, head, stages):
         """Whether verify() may run now. Required contexts are the

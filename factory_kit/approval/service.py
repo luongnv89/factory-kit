@@ -157,9 +157,27 @@ def _load_json(raw):
         return raw
 
 
+def binding_checks(checks):
+    """The check runs an approval binds: the contract's required
+    contexts only (#74). A non-required run (a third-party app
+    finishing after the evidence was captured) is recorded on the row
+    for information but never moves the digest. Tagged runs are sorted
+    by (name, id) so the order GitHub lists them in never matters. A
+    row written before runs were tagged ``required`` binds every run
+    in its stored order, as it always did; the first tagged row after
+    an upgrade therefore voids a request bound to a legacy row once."""
+    if not isinstance(checks, list) or \
+            not any(isinstance(c, dict) and "required" in c
+                    for c in checks):
+        return checks
+    return sorted((c for c in checks
+                   if isinstance(c, dict) and c.get("required")),
+                  key=lambda c: (str(c.get("name")), str(c.get("id"))))
+
+
 def _evidence_digest(ev) -> str:
     """The binding content of one ``verification_evidence`` row —
-    status, revision, check results, review identity and the
+    status, revision, required check results, review identity and the
     verification contract digest. A *new* row with different content
     is a different evidence set (A5)."""
     return _digest({
@@ -167,7 +185,7 @@ def _evidence_digest(ev) -> str:
         "head_sha": ev.get("head_sha"),
         "base_name": ev.get("base_name"),
         "base_sha": ev.get("base_sha"),
-        "checks": _load_json(ev.get("checks")),
+        "checks": binding_checks(_load_json(ev.get("checks"))),
         "review_id": ev.get("review_id"),
         "review_session": ev.get("review_session"),
         "contract_digest": ev.get("contract_digest"),
