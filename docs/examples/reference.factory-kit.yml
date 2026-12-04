@@ -278,3 +278,50 @@ endpoint:
 #       when: "Does the change alter authentication, authorization or data deletion? (yes/no)"
 #       before: merge
 #       require: [luongnv89]
+
+# Extending a reviewed base flow (#91, schema 2 —
+# docs/decisions/declared-flow.md). Instead of copying the same stages,
+# transitions and gates into every repo, flow.extends names one base flow
+# file, pinned like an approved skill:
+#   source — required: owner/repo:path of the base file. The path stays
+#     inside that repository: no "." or ".." segment.
+#   revision — required: the full 40-hex commit SHA to read it at. A
+#     branch, tag or short SHA can move, so it fails validation.
+#   digest — required: sha256:<64 hex> of the base file's bytes.
+# factory-setup plan, readiness and upgrade fetch the base at that commit
+# into <state-dir>/flows/, caching only bytes that match the digest.
+# Every later load, factory-run included, reads only that cache and
+# re-hashes it. A missing or changed cache entry, or a base that is not a
+# valid flow for this repo, makes readiness not-ready (flow-base-missing,
+# flow-base-digest-mismatch, flow-base-invalid) and the driver refuse to
+# tick.
+# A base file declares only flow:, without extends or drop (one level).
+# The roles, skills and gate approvers it names must be in this
+# manifest's runtime.roles, skills.approved and
+# authorization.github_actors: authorization stays local.
+# Local keys override the base by name: stages merge key by key,
+# transitions and gates are replaced by id, a local order replaces the
+# base order, and adding is free. The merge never deletes: removing a
+# base gate or disabling a stage the base enables must be listed under
+# flow.drop, so it shows in this repo's review. Write drop as a block map
+# (yamlmini has no non-empty inline maps). The pins and the resolved flow
+# are policy: bumping the revision changes policy_digest and shows in the
+# upgrade plan as a flow-base-repinned step with a diff of the resolved
+# flow.
+#
+# flow:
+#   extends:
+#     source: "luongnv89/factory-flows:flows/idd-default.flow.yml"
+#     revision: "<40-hex commit sha>"
+#     digest: "sha256:<64-hex sha256 of the base file>"
+#   drop:
+#     gates: [large-change]
+#   stages:
+#     plan:
+#       enabled: true
+#       role: implementation
+#   gates:
+#     security-areas:
+#       paths: ["src/auth/**"]
+#       before: merge
+#       require: [luongnv89]

@@ -18,6 +18,9 @@ Maps to the issue's acceptance criteria (#91):
   changes it.
 - AC6 — nothing here touches the network: bases come from an in-memory
   reader or a temp cache directory.
+- AC7 — the reference manifest's commented extends example, with real
+  pins in place of its placeholders, validates; the reference itself
+  stays schema 1 without a flow, so its pinned digests hold.
 
 Run:  python3 -m unittest discover -s tests -v
 """
@@ -557,6 +560,55 @@ class PinMasking(unittest.TestCase):
     def test_a_longer_hex_run_containing_a_pin_is_not_masked(self):
         text = f"blob: {REVISION}ff\n"
         self.assertEqual(flow_extends.mask_pins(text, pins()), text)
+
+
+class ReferenceExtendsExample(unittest.TestCase):
+    """AC7 — the documented example in the reference manifest."""
+
+    HEADER = "# Extending a reviewed base flow (#91, schema 2 —"
+    EXAMPLE_BASE = b"""flow:
+  gates:
+    large-change:
+      max_changed_lines: 400
+      before: merge
+      require: [luongnv89]
+"""
+
+    def _example(self):
+        text = REFERENCE.read_text(encoding="utf-8")
+        lines = text.splitlines()
+        start = lines.index("# flow:", lines.index(self.HEADER))
+        block = []
+        for line in lines[start:]:
+            if not line.startswith("#"):
+                break
+            block.append(line[2:])
+        return text.replace("factory_kit: 1", "factory_kit: 2", 1) + \
+            "\n" + "\n".join(block) + "\n"
+
+    def test_documented_example_resolves_with_real_pins(self):
+        text = self._example()
+        pinned = pins(self.EXAMPLE_BASE)
+        self.assertIn('source: "' + SOURCE + '"', text)
+        text = text.replace("<40-hex commit sha>", REVISION).replace(
+            "sha256:<64-hex sha256 of the base file>", pinned["digest"])
+        eff = schema.load_manifest(text,
+                                   flow_base=cached(self.EXAMPLE_BASE))
+        flow = eff["flow"]
+        self.assertEqual(flow["extends"], pinned)
+        self.assertEqual(sorted(flow["gates"]), ["security-areas"])
+        self.assertIs(flow["stages"]["plan"]["enabled"], True)
+
+    def test_documented_placeholders_fail_as_named_pins(self):
+        with self.assertRaises(schema.ConfigError) as cm:
+            schema.load_manifest(self._example(), flow_base=cached())
+        self.assertEqual(sorted(problem_paths(cm.exception)),
+                         ["flow.extends.digest", "flow.extends.revision"])
+
+    def test_the_reference_stays_schema_one_without_a_flow(self):
+        raw = yamlmini.load_file(REFERENCE)
+        self.assertEqual(raw["factory_kit"], 1)
+        self.assertNotIn("flow", raw)
 
 
 if __name__ == "__main__":

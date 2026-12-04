@@ -188,6 +188,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   They are reported only and block nothing. The pure comparison is
   `factory_kit.execution.plan.out_of_plan`. With the plan stage disabled,
   no live plan, or an unreadable diff, the findings are the reviewer's.
+- Flow extends a reviewed base flow (#91, part of #87): `flow.extends`
+  names one base flow file by `source` (`owner/repo:path`), `revision` (a
+  full 40-hex commit SHA; a branch, tag or short SHA fails) and `digest`
+  (`sha256:<64 hex>` of its bytes). `factory-setup` `plan`, `readiness` and
+  `upgrade` fetch it through the new read-only `RemotePort.read_file_at`
+  into `<state-dir>/flows/`, caching only bytes that match the digest; the
+  new `--state-dir` defaults to the `--registrations` folder, else the
+  profile state directory. Every other load, the driver included, reads
+  only that cache and re-hashes it. A base may declare only `flow:`, with
+  no `extends` of its own. Local keys override the base by id, adding is
+  free, and removing a base gate or disabling a stage the base enables
+  needs an explicit `flow.drop`. The resolved flow and its pins are
+  inside the policy digest. Readiness reports `flow-base-missing`,
+  `flow-base-digest-mismatch` or `flow-base-invalid` as a named blocker
+  and takes an existing registration out of ready; the driver refuses to
+  tick with the same code. An upgrade plan shows a pin change as a
+  `flow-base-repinned` migration step with a diff of the resolved flows.
+  See `docs/decisions/declared-flow.md`. Manifests without `extends`
+  load and digest as before.
 
 ### Changed
 

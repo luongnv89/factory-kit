@@ -12,7 +12,12 @@
   the five example gates, digests), `tests/policy/test_globs.py`,
   `tests/policy/test_gate_matchers.py`. This repository's own gates
   (#101): `tests/test_config_flow.py` (`OwnManifestGates`,
-  `ReferenceGateKeys`).
+  `ReferenceGateKeys`). Extends (#91): `tests/test_config_flow_extends.py`
+  (pins, the merge table, base errors, digests, the reference example),
+  `tests/test_setup_flow.py` (`FlowBaseSetupTests`),
+  `tests/run/test_driver.py` (`TestBuildRefusals`),
+  `tests/test_setup_upgrade.py` (`TestFlowBaseRepin`),
+  `tests/publication/test_remote.py` (`TestReadFileAt`).
 
 ## Problem
 
@@ -478,6 +483,122 @@ other than the account that published the change reviewed it. This is
 documented, not worked around: no second account is faked and no check
 is relaxed. A separate factory identity (#70) is what makes the gate an
 independent review.
+
+## Extends (#91)
+
+Every managed repo used to carry its own copy of the same stages,
+transitions and gates, and copies drift. `flow.extends` names one
+reviewed base flow; the repo declares only what differs:
+
+```yaml
+factory_kit: 2
+flow:
+  extends:
+    source: "luongnv89/factory-flows:flows/idd-default.flow.yml"
+    revision: "<40-hex commit sha>"
+    digest: "sha256:<64-hex sha256 of the base file>"
+  drop:                       # a block map (no non-empty inline maps)
+    gates: [large-change]
+  stages:
+    plan:
+      enabled: true           # local override
+  gates:
+    security-areas:           # local addition
+      paths: ["src/auth/**"]
+      before: merge
+      require: [luongnv89]
+```
+
+### Pinning
+
+A base is policy imported from outside the repo, so it is pinned like an
+approved skill, and every value is checked before anything is read or
+fetched, each failure naming its path:
+
+- `source` is required, `owner/repo:path`. The path stays inside that
+  repository: a `.` or `..` segment fails.
+- `revision` is a full 40-hex lowercase commit SHA. A branch, a tag or a
+  short SHA can move, so each fails (`skills.approved`'s pin check is
+  not reused: it also accepts semver).
+- `digest` is `sha256:<64 hex>` of the base file's bytes.
+
+### Fetched at setup, verified at every load
+
+`factory-setup` `plan`, `readiness` and `upgrade` fetch the base through
+the remote port (`RemotePort.read_file_at`, one `gh api` contents read
+at the pinned commit) into `<state-dir>/flows/<sha256(source)>/<revision>.yml`.
+Only bytes that hash to the digest are cached. `--state-dir` defaults
+to the `--registrations` folder, else the profile state directory, which
+is also `factory-run`'s default. The cache is never pruned, so the
+previous revision still loads after a rollback.
+
+Every load — setup, upgrade, migrate (and the rollback checkpoint it
+captures) and the driver — reads only that cache, through the `flow_base` reader `schema.validate` takes,
+and re-hashes the bytes against the digest. Nothing at tick time
+fetches. A manifest with `extends` and no reader fails closed.
+When the rest of the manifest is valid, an unusable base raises
+`FlowBaseError` with one of three codes:
+
+| Code | Cause |
+|------|-------|
+| `flow-base-missing` | no cache entry (or the fetch failed) |
+| `flow-base-digest-mismatch` | cached or fetched bytes do not hash to the digest; a mismatching fetch is never cached |
+| `flow-base-invalid` | the base does not parse, declares more than `flow:`, itself extends or drops, or fails flow validation |
+
+`factory-setup readiness` reports the code as a named not-ready blocker,
+records `setup_checked` and takes an existing registration out of
+ready; it registers nothing. The driver refuses to tick with the same
+code before any remote call.
+
+### One level, reference-only
+
+A base file declares only `flow:`, without `extends` or `drop`, so there
+are no chains or cycles. The base is validated on its own against this
+manifest's `runtime.roles`, `skills.approved` and
+`authorization.github_actors`: a base that names a role, skill or
+approver the repo does not have fails as `flow-base-invalid`, naming the
+path. `authorization`, `skills.approved` and `runtime.roles` stay local;
+a base cannot widen them.
+
+### Merge rules
+
+The merge is a pure function (`flow_extends.merge_flow`), and the merged
+flow then goes through the same `validate_flow` as any declared flow,
+gates included.
+
+- Stages merge by name, key by key: a local key replaces the base
+  key's value. A local triage `questions` map therefore replaces the
+  base's map as a whole.
+- Transitions and gates merge by id: a local entry replaces the base
+  entry with the same id. Adding stages, transitions or gates is free.
+- A local `order` replaces the base order.
+- The merge never deletes. A base gate is removed only by listing it
+  under `flow.drop.gates`, and a stage the base enables is disabled only
+  by listing it under `flow.drop.stages`. A local `enabled: false` on
+  such a stage without `drop` fails at `flow.stages.<name>.enabled`, and
+  a `drop` entry the base does not declare fails at its index. Mandatory
+  stages still cannot be disabled. `drop` without `extends` fails.
+
+So weakening a shared flow always shows in the repo's own review.
+
+### Digest and upgrade
+
+The effective flow is the resolved one, plus
+`"extends": {source, revision, digest}`. The provenance keeps the flow
+in `policy_digest`/`effective_digest` even when the resolved stages
+equal the default, so bumping only the revision rekeys contracts.
+Manifests without `extends` digest exactly as before.
+
+`factory-setup upgrade` fetches the bases of the installed and the
+candidate manifest; `inspect_upgrade` itself never fetches, and a base
+missing from the cache is a `flow-base` conflict. When the pins differ,
+the plan's `migration_steps` gain a `flow-base-repinned` step with the
+old and new pins and a unified diff of the two resolved flows, which
+`upgrade_digest` binds. The secret-canary scans of the plan and upgrade
+mask only the validated revision and digest values; any other hex blob
+still trips them.
+
+`extends` stays in schema 2: no new migration hop.
 
 ## yamlmini
 

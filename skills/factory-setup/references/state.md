@@ -15,6 +15,7 @@ The kit's CLIs still default to the operator profile
 | `registrations.json` | setup + run | `--registrations` (setup), via `--state-dir` (run) |
 | `intake.db` | run (work, approvals, history) | `--intake-db` (setup), via `--state-dir` (run) |
 | `pages/`, `workspaces/` | run (preview clone, worker clones) | via `--state-dir` (run) |
+| `flows/` | setup `plan`/`readiness`/`upgrade` (pinned `flow.extends` base flows, #91; never pruned) | `--state-dir` (setup: `readiness`/`upgrade`/`migrate` default to the `--registrations` folder; `plan` takes no `--registrations`, so pass `--state-dir "$STATE"` to it), via `--state-dir` (run) |
 | `run.lock` | run (one driver per machine) | via `--state-dir` (run) |
 | `OPERATOR.md` | operator runbook (optional) | — |
 
