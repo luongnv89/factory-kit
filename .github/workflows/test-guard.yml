@@ -1,0 +1,57 @@
+name: Test guard
+
+# The test guard (#79): fails a pull request that deletes a test file,
+# adds a skip or focus marker, or lowers a test file's assertion count.
+# See docs/recipes/test-guard.md.
+#
+# labeled/unlabeled re-run it so the test-change-approved override is
+# read on the current head. The run name records the triggering action:
+# the guard binds an override to the latest opened, synchronize,
+# reopened or edited run, so a label set before a head change never
+# counts after it.
+run-name: "test-guard ${{ github.event.action }} #${{ github.event.pull_request.number }}"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+
+concurrency:
+  group: test-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  test-guard:
+    # The job name is the required status-check context the
+    # .factory-kit.yml manifest and branch protection reference.
+    name: Test guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The guard diffs the merge base against the head.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Run the test guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        run: >-
+          python3 -m factory_kit.verification.testguard
+          --base "$BASE_SHA" --head "$HEAD_SHA"
+          --pr "$PR_NUMBER" --repo "$REPO"
+          --head-repo "$HEAD_REPO" --head-ref "$HEAD_REF"
+          --workflow test-guard.yml

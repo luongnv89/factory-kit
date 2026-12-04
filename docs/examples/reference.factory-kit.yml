@@ -65,13 +65,25 @@ skills:
 # CFG05 — verification. The operator-approved contract: nonempty acceptance
 # commands plus the check provider/contexts/permitted terminal conclusions.
 # An empty contract is rejected even when a project has no protected checks.
+#
+# "Test guard" is the test guard's check (#79,
+# docs/recipes/test-guard.md): python3 -m factory_kit.verification.testguard
+# fails a pull request that deletes a test file, adds a skip or focus
+# marker, or lowers a test file's assertion count.
 verification:
   acceptance_commands:
     - "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
   required_checks:
     provider: github
-    contexts: ["Code Quality & Build", "Security Scan"]
+    contexts: ["Code Quality & Build", "Security Scan", "Test guard"]
     conclusions: [success]
+#   test_guard is optional. Each key left out takes the guard's built-in
+#   Python and JS/TS default. Single-quote the regexes so backslashes stay
+#   literal. Declaring test_guard changes policy_digest.
+#   test_guard:
+#     test_globs: ["**/test_*.py", "**/*_test.py", "**/*.test.ts", "**/*.spec.ts"]
+#     skip_patterns: ['@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b', '\bskipTest\(', '\bpytest\.mark\.(?:skip|skipif|xfail)\b', '\bpytest\.xfail\(', '\.skip\(', '\.only\(', '(?<![\w.$])(?:xit|xdescribe|xtest|fit|fdescribe)\(']
+#     assertion_patterns: ['\bassert\b', '\bself\.assert\w*\(', '\bexpect\(']
 
 # CFG06 — limits. Q9-proposed defaults, validated as configuration:
 # 1 active task, 2 implementation attempts, 60 active-worker minutes,

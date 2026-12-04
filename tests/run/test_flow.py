@@ -168,7 +168,10 @@ class DriverReadsTheFlow(DriverWorld):
              "app": "github-actions", "details_url": "https://ci/1"},
             {"id": "2", "name": "Security Scan",
              "status": "completed", "conclusion": "success",
-             "app": "github-actions", "details_url": "https://ci/2"}]
+             "app": "github-actions", "details_url": "https://ci/2"},
+            {"id": "3", "name": "Test guard",
+             "status": "completed", "conclusion": "success",
+             "app": "github-actions", "details_url": "https://ci/3"}]
         report = self.driver.tick()
         self.assertEqual(calls, ["review", "publish", "verify",
                                  "preview", "approve"])

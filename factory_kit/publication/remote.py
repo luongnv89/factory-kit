@@ -632,7 +632,8 @@ class ScriptedRemote(RemotePort):
         self.protection = {"protected": True, "strict": True,
                            "enforce_admins": True,
                            "required_checks": ["Code Quality & Build",
-                                               "Security Scan"]}
+                                               "Security Scan",
+                                               "Test guard"]}
         self.capabilities = {"allow_auto_merge": False,
                              "allow_squash_merge": True,
                              "allow_merge_commit": False,

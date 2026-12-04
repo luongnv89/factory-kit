@@ -72,6 +72,9 @@ GREEN = [
     {"id": "2", "name": "Security Scan", "status": "completed",
      "conclusion": "success", "app": "github-actions",
      "details_url": "https://ci.test/2"},
+    {"id": "3", "name": "Test guard", "status": "completed",
+     "conclusion": "success", "app": "github-actions",
+     "details_url": "https://ci.test/3"},
 ]
 PENDING = [dict(r, status="in_progress", conclusion=None)
            for r in GREEN]

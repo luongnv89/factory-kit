@@ -12,6 +12,11 @@
 # generation. Run setup upgrade and setup migrate before setup readiness:
 # a pending policy recorded by setup apply or readiness first is not
 # cleared by migrate today. See docs/recipes/operations.md, "Flow gates".
+#
+# Requiring the "Test guard" check and widening the security-areas gate
+# (#79) changed policy_digest again, with the same effects. The operator
+# must also add "Test guard" to main's branch protection
+# (docs/recipes/test-guard.md).
 
 factory_kit: 2
 
@@ -55,13 +60,16 @@ skills:
     issue-pr-review: "2.8.0"
 
 # The kit is stdlib-only: the acceptance gate is the full unittest suite,
-# and the required check is the CI job of the same name.
+# and the required checks are the CI job of the same name and the test
+# guard (.github/workflows/test-guard.yml, #79), which fails a PR that
+# deletes tests, adds skip markers or lowers a test file's assertions.
+# No test_guard key: the guard's built-in defaults apply.
 verification:
   acceptance_commands:
     - "python3 -m unittest discover -s tests"
   required_checks:
     provider: github
-    contexts: ["Unit tests"]
+    contexts: ["Unit tests", "Test guard"]
     conclusions: [success]
 
 limits:
@@ -99,8 +107,8 @@ endpoint:
 # so the flow is the default one: implement → review → publish → verify →
 # preview → approve → merge. Only gates are added.
 #
-# security-areas: a change under the approval, merge or intake packages,
-# or to the manifest schema, waits for luongnv89 to approve its gate
+# security-areas: a change under the approval, merge, intake or
+# verification packages, to the manifest schema or to a workflow, waits for luongnv89 to approve its gate
 # request before the merge stage. The gate stacks on the merge approval
 # and never replaces it. It is before merge, not implement, because a
 # paths gate before implement needs the plan stage (#82), which does not
@@ -110,6 +118,6 @@ endpoint:
 flow:
   gates:
     security-areas:
-      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py"]
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py", "factory_kit/verification/**", ".github/workflows/**"]
       before: merge
       require: [luongnv89]

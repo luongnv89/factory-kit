@@ -46,7 +46,7 @@ from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.intake import service  # noqa: E402
 from factory_kit.publication import ScriptedRemote  # noqa: E402
 from factory_kit.verification import (  # noqa: E402
-    VerificationService, contract_from_effective)
+    VerificationService, contract_from_effective, evaluate_checks)
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 READY = {"verdict": "ready", "dispatch": "allowed", "blockers": [],
@@ -67,6 +67,9 @@ GREEN_RUNS = [
     {"id": "12", "name": "Security Scan", "status": "completed",
      "conclusion": "success", "app": "github-actions",
      "details_url": "https://ci.test/runs/12"},
+    {"id": "13", "name": "Test guard", "status": "completed",
+     "conclusion": "success", "app": "github-actions",
+     "details_url": "https://ci.test/runs/13"},
 ]
 
 
@@ -309,7 +312,7 @@ class TestVerifiedPath(VerifyFixture):
         checks = json.loads(latest["checks"])
         self.assertEqual(
             {c["name"] for c in checks},
-            {"Code Quality & Build", "Security Scan"})
+            {"Code Quality & Build", "Security Scan", "Test guard"})
         self.assertTrue(all(c["app"] == "github-actions"
                             and c["conclusion"] == "success"
                             for c in checks))
@@ -338,6 +341,7 @@ class TestVerifiedPath(VerifyFixture):
         self.assertEqual(
             {c["name"]: c["required"] for c in checks},
             {"Code Quality & Build": True, "Security Scan": True,
+             "Test guard": True,
              "Socket Security: Pull Request Alerts": False})
 
     def test_evidence_checked_event_carries_section71_fields(self):
@@ -370,7 +374,8 @@ class TestVerifiedPath(VerifyFixture):
                 {"id": "2", "name": "Security Scan",
                  "status": "completed", "conclusion": "neutral",
                  "app": "github-actions",
-                 "details_url": "https://ci.test/runs/2"}])
+                 "details_url": "https://ci.test/runs/2"},
+                GREEN_RUNS[2]])
         out = self.verifier.verify(work_key, SHA_A, remote=self.remote,
                                    effective=eff, pr_number=number)
         self.assertEqual(out["status"], "verified")
@@ -427,7 +432,8 @@ class TestNeverVerified(VerifyFixture):
             {"id": "9", "name": "Security Scan",
              "status": "in_progress", "conclusion": None,
              "app": "github-actions",
-             "details_url": "https://ci.test/runs/9"}])
+             "details_url": "https://ci.test/runs/9"},
+            GREEN_RUNS[2]])
         out = self.verifier.verify(work_key, SHA_A, remote=self.remote,
                                    effective=self.eff)
         self.assertEqual(out["status"], "blocked")
@@ -738,7 +744,8 @@ class TestScriptedRemoteReads(VerifyFixture):
         self.assertFalse(pr["draft"])
         runs = self.remote.check_runs(SHA_A)
         self.assertEqual([r["name"] for r in runs],
-                         ["Code Quality & Build", "Security Scan"])
+                         ["Code Quality & Build", "Security Scan",
+                          "Test guard"])
         self.assertIsNone(self.remote.read_pr("999"))
 
     def test_gh_cli_read_shapes(self):
@@ -768,6 +775,42 @@ class TestScriptedRemoteReads(VerifyFixture):
         runs = remote.check_runs(SHA_A)
         self.assertEqual(runs[0]["app"], "github-actions")
         self.assertIn("check-runs", calls[1][-1])
+
+
+class TestNewestRunPerContext(unittest.TestCase):
+    """#79: a context that ran twice on one head is judged by its newest
+    run — the highest numeric id — not by where the listing put it."""
+
+    def setUp(self):
+        self.contract = contract_from_effective(effective())
+
+    @staticmethod
+    def _guard(run_id, conclusion):
+        return {"id": run_id, "name": "Test guard", "status": "completed",
+                "conclusion": conclusion, "app": "github-actions",
+                "details_url": f"https://ci.test/runs/{run_id}"}
+
+    def test_newer_success_listed_first_passes(self):
+        # "9" sorts after "10" as a string: the ids compare as numbers.
+        runs = GREEN_RUNS[:2] + [self._guard("10", "success"),
+                                 self._guard("9", "failure")]
+        out = evaluate_checks(runs, self.contract)
+        self.assertEqual(out["status"], "passed")
+
+    def test_newer_failure_listed_first_fails(self):
+        runs = GREEN_RUNS[:2] + [self._guard("10", "failure"),
+                                 self._guard("9", "success")]
+        out = evaluate_checks(runs, self.contract)
+        self.assertEqual(out["status"], "failed")
+        self.assertEqual(out["reasons"],
+                         ["check-conclusion:Test guard=failure"])
+
+    def test_non_decimal_ids_keep_the_last_listed_run(self):
+        runs = GREEN_RUNS[:2] + [self._guard("b", "success"),
+                                 self._guard("a", "failure")]
+        out = evaluate_checks(runs, self.contract)
+        self.assertEqual(out["reasons"],
+                         ["check-conclusion:Test guard=failure"])
 
 
 if __name__ == "__main__":
