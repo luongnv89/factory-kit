@@ -235,6 +235,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   operations recipe documents setup, the cron script timeout a long lane
   session needs, inspection, pause and removal. `watch` stays a
   foreground tool.
+- Recipes for the live run (#73): `docs/recipes/live-driver.md` walks the
+  `python3 -m factory_kit.run` driver end to end — tick, watch, status,
+  approve, reject, retry — with the `operator-cli` approval channel and its
+  local-host trust caveat; `docs/recipes/github-pages-preview.md` covers the
+  `github-pages` provider's gh-pages layout, base-path build contract and
+  cleanup. The support matrix now pins `issue-resolver: 0.20.0` and
+  `issue-pr-review: 2.8.0`, marks which rows ran live in the 2026-10-06
+  dogfood run with links to its PRs and preview commits, and states that
+  `VercelCliPreview`'s Vercel CLI 55 rewrite (#66) has not run live.
 
 ### Changed
 
