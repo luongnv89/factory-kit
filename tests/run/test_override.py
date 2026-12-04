@@ -65,7 +65,10 @@ from tests.execution.test_lane import (  # noqa: E402
     VERSIONS,
     GatedLaneFixture,
     PlanLaneFixture,
+    changes_requested,
+    fixing,
     plan_metadata,
+    resolving_review,
 )
 from tests.execution.test_plan_approval import PlanApprovalFixture  # noqa: E402
 from tests.run.test_no_preview import NONE_PREVIEW  # noqa: E402
@@ -569,9 +572,9 @@ class PlanSkipLane(PlanLaneFixture):
     def test_a_fix_cycle_never_plans_mid_flight(self):
         self._accept(42)
         self._grant()
-        self.worker.script["review"] = [
-            WorkerResult(verdict="changes-requested"),
-            WorkerResult(verdict="completed")]
+        self.worker.script["implementation"] = fixing
+        self.worker.script["review"] = [changes_requested(),
+                                        resolving_review()]
         self._plan_lane().tick()
         self.assertEqual(self._roles(), ["implementation", "review",
                                          "implementation", "review"])
@@ -632,9 +635,10 @@ class PlanSkipLane(PlanLaneFixture):
             if len(reviews) == 1:
                 # The pause lands at the next implementation boundary.
                 self.store.set_pause(work_key, "requested")
-                return WorkerResult(verdict="changes-requested")
-            return WorkerResult(verdict="completed")
+                return changes_requested()
+            return resolving_review()
 
+        self.worker.script["implementation"] = fixing
         self.worker.script["review"] = review
         lane = self._plan_lane()
         report = lane.tick()
@@ -916,9 +920,10 @@ class ClaimLabelKeepsTheContextGate(GatedLaneFixture):
             if len(reviews) == 1:
                 # The pause lands at the next implementation boundary.
                 self.store.set_pause(work_key, "requested")
-                return WorkerResult(verdict="changes-requested")
-            return WorkerResult(verdict="completed")
+                return changes_requested()
+            return resolving_review()
 
+        self.worker.script["implementation"] = fixing
         self.worker.script["review"] = review
         report = lane.tick()
         self.assertEqual(report["paused"][0]["work_key"], work_key)
