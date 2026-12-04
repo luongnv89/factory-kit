@@ -45,6 +45,7 @@ __all__ = [
     "TRIAGE_ENGINE_CAUSES",
     "TRIAGE_COMMENT_OUTCOMES",
     "TRIAGE_RECONFIRM_DENIALS",
+    "RETRY_DENIALS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -162,6 +163,15 @@ TRIAGE_COMMENT_OUTCOMES = ("created", "updated", "unchanged")
 TRIAGE_RECONFIRM_DENIALS = ("no-actor", "forged-actor", "not-authorized",
                             "registration-inactive", "no-verdict",
                             "not-needs-human")
+
+#: Why an operator's ``run retry`` (#119) was refused before any
+#: generation was minted: no usable login, or the operator CLI rule
+#: :func:`factory_kit.approval.service.operator_permit` applies to
+#: approve/reject — ``forged-actor`` (no verified login, one that
+#: differs from the presented one, or a login off
+#: ``authorization.github_actors``) or ``not-authorized`` (the execution
+#: policy does not authorize it).
+RETRY_DENIALS = ("no-actor", "forged-actor", "not-authorized")
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -483,6 +493,16 @@ EVENT_SCHEMAS = {
         "required": ("issue", "reason"),
         "nullable": ("actor_ref", "issue_digest", "verdict"),
         "enums": {"reason": TRIAGE_RECONFIRM_DENIALS},
+    },
+    # Issue #119 — an operator's ``run retry`` was refused before any
+    # generation was minted, with the enumerated reason. Recorded under
+    # the latest work row for the issue, so it rides history export and
+    # delete; the actor is the presented ``github:<login>`` reference,
+    # null when no usable login was presented.
+    "retry_denied": {
+        "required": ("issue", "reason"),
+        "nullable": ("actor_ref",),
+        "enums": {"reason": RETRY_DENIALS},
     },
 }
 

@@ -376,25 +376,22 @@ def cmd_reject(args):
 
 
 def cmd_retry(args):
-    """Operator-authorized generation retry — the same verified-login
-    binding as approve/reject, then the lane's attributable retry.
-    Recovery stays the running driver's duty (see _decide)."""
+    """Operator-authorized generation retry — the rule approve/reject
+    apply (``operator_permit``), then the lane's attributable retry
+    (#119). An unreadable credential login, an ``--actor`` that differs
+    from it, or a login that is not an authorized operator is denied,
+    and each denial is a typed ``retry_denied`` event. Recovery stays
+    the running driver's duty (see _decide)."""
     driver = build(args, recover=False)
     try:
         verified = (driver.remote.actor_identity() or {}).get("login")
     except RemoteError:
         verified = None
-    actor = args.actor or verified
-    if not actor or \
-            (verified and actor.lower() != str(verified).lower()):
-        print(json.dumps({"outcome": "denied",
-                          "reason": "forged-actor"},
-                         indent=2, sort_keys=True))
-        return 1
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     try:
-        out = driver.services.lane.request_retry(
-            repo_id, args.issue, authorized_by=actor)
+        out = driver.services.lane.operator_retry(
+            repo_id, args.issue, login=args.actor or verified,
+            verified_login=verified)
     except Exception as exc:
         print(json.dumps({"outcome": "denied",
                           "reason": type(exc).__name__,
