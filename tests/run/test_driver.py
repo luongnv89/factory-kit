@@ -366,6 +366,50 @@ class TestLifecycle(DriverWorld):
         return self.store.attempt_record_rows(work_key)
 
 
+class TestClaimThroughTheDriver(DriverWorld):
+    """#83 — the live composition claims the issue it dispatches and
+    releases it after the merge; a refused label write never stops the
+    post-lane stages."""
+
+    LABEL = "agent:working"
+
+    def _merge(self, work_key):
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        self.driver.tick()
+        req = self.services.approval.status(work_key)["live_request"]
+        self.services.approval.decide_operator(
+            request_id=req["request_id"], github_login="luongnv89",
+            verified_login="luongnv89", verdict="approve", host="t")
+        self.driver.tick()
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "completed")
+
+    def _labels(self):
+        return self.remote.issue_labels.get(42, [])
+
+    def test_label_held_through_the_run_and_released_after_merge(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.assertIn(self.LABEL, self._labels())
+        self._merge(work_key)
+        self.services.recovery.reconcile_once()
+        self.assertNotIn(self.LABEL, self._labels())
+
+    def test_refused_label_write_never_stops_the_stages(self):
+        self.remote.faults["claim-label-add"] = "raise"
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertTrue(self.store.get_work(work_key)["linked_pr"])
+        self.assertNotIn(self.LABEL, self._labels())
+        del self.remote.faults["claim-label-add"]
+        self.services.recovery.reconcile_once()     # the claim pass re-adds
+        self.assertIn(self.LABEL, self._labels())
+        self._merge(work_key)
+        self.services.recovery.reconcile_once()
+        self.assertNotIn(self.LABEL, self._labels())
+
+
 class TestBuildRefusals(unittest.TestCase):
 
     def _repo(self, manifest_text=None):
