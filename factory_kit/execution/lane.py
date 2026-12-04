@@ -70,6 +70,17 @@ checked before any gate, so a held row mints no gate request and starts
 no attempt, and it is not a park — the pass after the re-confirmation
 dispatches it.
 
+Issue claim (#83): with the ``claims`` seam installed (the publication
+broker), a first dispatch reads the issue's labels before any gate or
+attempt. The configured claim label set by anyone but the kit — the
+store holds no claim of it for this issue under any work key — parks the
+work ``claimed-elsewhere`` with no attempt and no lane acquired; labels
+that cannot be read hold it ``pending`` with the queue reason
+``claim-unknown``, never dispatched and never parked. A dispatch then
+adds the label through the broker. Releasing it is the broker's claim
+pass on the recovery cadence, whatever parked, canceled or merged the
+work.
+
 All durable transitions go through :class:`IntakeStore` — one
 ``BEGIN IMMEDIATE`` commit per claim/fence/finish, so the
 acknowledgement ordering the spike proved holds here too.
@@ -175,6 +186,10 @@ class ExecutionLane:
         #: ``fn(work) -> binding fingerprint | None``.
         self.remote = remote
         self.plan_binding = None
+        #: The issue claim seam (#83): the publication broker
+        #: (``claim_check``, ``claim_dispatched``). ``None`` leaves the
+        #: claim off.
+        self.claims = None
         self._handles = {}            # attempt_id -> live SessionHandle
         self._first_dispatch = {}     # work_key -> epoch of first attempt
         # Optional post-apply hook for steering's service-level
@@ -370,6 +385,24 @@ class ExecutionLane:
                 facts, changed_files=None, listing_complete=False,
                 plan_entries=True, changed_file_count=None)
 
+    def _claim_hold(self, work):
+        """Hold or park ``work`` before its first dispatch on the issue
+        claim (#83), or ``None`` when it may go on: the label is absent
+        or the kit's own. Unreadable labels hold it (``claim-unknown``);
+        another agent's label parks it (``claimed-elsewhere``)."""
+        if self.claims is None:
+            return None
+        claim = self.claims.claim_check(work)
+        if claim == "unknown":
+            return self._plan_hold(work["work_key"], "claim-unknown")
+        if claim == "foreign":
+            out = self._block(work, "claimed-elsewhere",
+                              "the claim label is on the issue and the "
+                              "store holds no claim of it",
+                              state="parked")
+            return dict(out, outcome="parked", final="parked")
+        return None
+
     def _mark_queued(self, work_key, state, reason=None, detail=None):
         with self.store.transact() as tx:
             tx.enqueue_work(work_key, tx.next_seq(), state=state,
@@ -431,6 +464,14 @@ class ExecutionLane:
             plan_skipped = self._plan_skipped(work)
             if work["state"] == "pending" or \
                     self._lane_attempts(work["work_key"]) == 0:
+                claim = self._claim_hold(work)
+                if claim is not None:
+                    gated.add(work["work_key"])
+                    report[claim["final"]].append(
+                        {"work_key": work["work_key"],
+                         "outcome": claim["outcome"],
+                         "reason": claim["reason"]})
+                    continue
                 # Gates before the lane's first stages hold the work
                 # before the lane is acquired: no attempt starts (#100).
                 gate = self._gate_hold(
@@ -577,6 +618,8 @@ class ExecutionLane:
                           "revision": applied_steer["revision"],
                           "remaining": budgets.get("remaining")}}
         try:
+            if self.claims is not None:
+                self.claims.claim_dispatched(work_key)
             outcome = self._run_sessions(work, dispatch_base, limits,
                                          start_stage=resume_stage,
                                          plan_skipped=plan_skipped)
@@ -1187,7 +1230,8 @@ class ExecutionLane:
 
     def _plan_hold(self, work_key, reason):
         """Return the work to ``pending`` with a visible queue reason so
-        the next pass retries the plan stage's remote step; no attempt
+        the next pass retries a remote step (the plan stage's, or the
+        claim label read, #83); no attempt
         is spent and the work is not parked. A fence that committed
         meanwhile wins."""
         with self.store.transact() as tx:
