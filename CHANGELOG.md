@@ -153,8 +153,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `plan-invalid:<reason>` or `plan-unavailable` and starts no
   implementation. An unreadable issue or a failed comment write leaves
   the work pending (`plan-binding-pending`, `plan-comment-pending`) and
-  retries without planning again. `run status` shows an open plan
-  attempt under `plan`. The plan comment's first line is now the stable
+  retries without planning again. The pre-dispatch gate also checks the
+  model of the role the plan stage binds, and a restart right after a
+  finished plan attempt re-queues the work instead of parking it.
+  `run status` shows an open plan attempt under `plan`. The plan comment's first line is now the stable
   `<!-- factory-kit:plan v1 -->`, with the digest on the second line.
   Adds the `plan_comment_upserted` event kind. With the stage disabled
   (the default), the lane is unchanged.
