@@ -312,7 +312,8 @@ do not leave it running beside the job.
 The job runs `tools/hermes/factory-kit-tick.sh`. It writes nothing to
 stdout, so the `--no-agent` job delivers nothing on success. The tick's
 output, plus a `start` and an `exit <code>` line per run, goes to the
-log file. The tick's exit code passes through. A non-zero exit also
+log file. The wrapper appends and never rotates it, so rotate or trim it
+yourself. The tick's exit code passes through. A non-zero exit also
 writes one line naming the code and the log to stderr, which Hermes
 records with the failed run. A missing required setting exits `2`, and
 an unusable checkout or log exits `4`, before any tick runs. Tested by
@@ -376,12 +377,16 @@ handle to terminate it, quarantines the work (`termination-uncertain`),
 which needs an operator.
 
 A tick dispatches at most one work item, but that dispatch runs its
-role sessions back to back (plan when the stage is enabled, then
-implementation and review, repeated up to
-`limits.implementation_attempts`), and each session may wait up to
-`limits.active_worker_minutes` × 60 + 600 s (4200 s with the defaults)
-before it times out. Set the timeout above that per-session bound times
-the sessions one dispatch can run, plus margin for the post-lane stages:
+role sessions back to back: plan when the stage is enabled, then
+implementation and review, with a fix attempt while
+`limits.implementation_attempts` allows. `limits.active_worker_minutes`
+caps the worker time the runtime reports across those sessions, yet a
+single session may wait up to `active_worker_minutes` × 60 + 600 s
+before it times out (`HermesKanbanWorker.collect`). With the defaults
+that is 4200 s for one session, already above Hermes's 3600 s default, and
+a dispatch that runs several sessions needs a multiple of it. Set the
+timeout above the longest dispatch you expect, plus margin for the
+post-lane stages:
 
 ```bash
 hermes config get cron.script_timeout_seconds
@@ -423,9 +428,9 @@ hermes cron resume <job_id>
 Pausing stops new fires and leaves a running tick alone. Pause the job
 before running `watch` or a manual `tick` by hand.
 
-To remove the job, pause it first and wait for the running tick to end:
-the log's last line is `exit <code>`, and `hermes cron runs <job_id>`
-shows no run in flight. Then remove the job and the copied files:
+To remove the job, pause it first and wait for the running tick to end,
+when the log's last line is `exit <code>`. Then remove the job and the
+copied files:
 
 ```bash
 hermes cron remove <job_id>
@@ -454,4 +459,4 @@ does.
 | Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |
 | Cron tick run fails with exit 1 | the tick log's last lines | `driver-already-running`: another driver holds the run lock — stop the manual `watch`/`tick`; any other refusal names its reason |
 | Work quarantined `termination-uncertain` after a long session | the tick log ends without an `exit` line; `hermes cron runs` shows a timeout or cancel | the cron script timeout killed the tick — raise `cron.script_timeout_seconds` above the longest tick; the quarantined work needs the explicit operator `resolved` in the vocabulary table above |
-| Cron job runs but nothing in the log | `hermes cron runs <job_id>` stderr | exit `2`: a missing setting in `factory-kit-tick.env`; exit `4`: unusable checkout or log path |
+| Cron job runs but nothing in the log | the failed run in `hermes cron runs <job_id>`; Hermes records a failed script's exit code and stderr | exit `2`: a missing setting in `factory-kit-tick.env`; exit `4`: unusable checkout or log path |
