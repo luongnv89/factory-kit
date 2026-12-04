@@ -26,10 +26,17 @@ kit's own marked comment in place or creates it once (#82's plan
 comment reuses it), and :meth:`RemotePort.write_triage_labels` adds or
 removes configured triage labels only and refuses the opt-in label —
 triage recommends, it can never opt an issue in (#68).
+
+Issue #91 adds one read that is not bound to the managed repository:
+:meth:`RemotePort.read_file_at` returns a file's bytes at a pinned
+commit of an explicitly named repository — how ``factory-setup`` fetches
+a ``flow.extends`` base flow. It writes nothing.
 """
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json as _json
 import re
 import subprocess
@@ -236,6 +243,14 @@ class RemotePort:
         opt-in label is refused whatever ``allowed`` holds
         (:func:`check_triage_labels`, :class:`LabelRefused`). Removing a
         label the issue does not carry is not an error."""
+        raise NotImplementedError
+
+    def read_file_at(self, full_name, path, revision) -> bytes:
+        """The bytes of ``path`` at commit ``revision`` of repository
+        ``full_name`` (``owner/name``) — named explicitly, since a base
+        flow (#91) lives outside the managed repository. Read-only; a
+        missing file or an unreadable answer is a :class:`RemoteError`.
+        The caller checks the bytes against its pinned digest."""
         raise NotImplementedError
 
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
@@ -537,6 +552,23 @@ class GhCliRemote(RemotePort):
                     raise
         return {"added": list(add), "removed": list(remove)}
 
+    def read_file_at(self, full_name, path, revision) -> bytes:
+        out = self._run([self.gh_bin, "api",
+                         f"repos/{full_name}/contents/"
+                         f"{urllib.parse.quote(path, safe='/')}"
+                         f"?ref={revision}"])
+        if out.get("type") != "file" or out.get("encoding") != "base64" \
+                or not isinstance(out.get("content"), str):
+            raise RemoteError(
+                f"{full_name}:{path} is not a readable file at "
+                f"{revision[:12]} (type {out.get('type')!r}, encoding "
+                f"{out.get('encoding')!r})")
+        try:
+            return base64.b64decode(out["content"])
+        except binascii.Error as exc:
+            raise RemoteError(
+                f"{full_name}:{path}: undecodable content: {exc}") from exc
+
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
         # The supported expected-head merge operation: the REST merge
         # endpoint's ``sha`` precondition makes the merge conditional on
@@ -612,6 +644,8 @@ class ScriptedRemote(RemotePort):
         # maps an issue number to its label names.
         self.issue_comments = {}           # int issue -> [comment dicts]
         self.issue_labels = {}             # int issue -> [label names]
+        # #91 base flows: (full_name, path, revision) -> file bytes.
+        self.files = {}
         self.faults = dict(faults or {})
         self.calls = []                    # ordered (op, kwargs) log
         self._next_pr = 100
@@ -779,6 +813,17 @@ class ScriptedRemote(RemotePort):
             return {"added": list(add), "removed": list(remove)}
         return self._call("label-write", apply, issue=issue,
                           add=tuple(add), remove=tuple(remove))
+
+    def read_file_at(self, full_name, path, revision) -> bytes:
+        def apply(**kw):
+            data = self.files.get((full_name, path, revision))
+            if data is None:
+                raise RemoteError(
+                    f"file-read: {full_name}:{path} not found at "
+                    f"{revision[:12]} (HTTP 404)")
+            return data
+        return self._call("file-read", apply, full_name=full_name,
+                          path=path, revision=revision)
 
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
         def apply(**kw):

@@ -23,6 +23,12 @@ Maps to issue #26 acceptance criteria:
   registration and configuration through the documented rollback;
   repair, rollback and removal coexist without orphaned authority.
 
+Issue #91 (AC5): a change of the ``flow.extends`` base pin is a
+reviewable ``flow-base-repinned`` migration step carrying a diff of the
+resolved flows; the canary masks only the validated pins; a base the
+cache lacks is a conflict; migrate and rollback resolve the base from
+the cache too.
+
 Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/test_setup_upgrade.py
 """
@@ -41,7 +47,7 @@ FIXTURE_MOD_PATH = ROOT / "tests" / "fixtures" / "setup_repo.py"
 READINESS_FIXTURES = ROOT / "tests" / "fixtures" / "readiness"
 
 sys.path.insert(0, str(ROOT))
-from factory_kit.config import schema  # noqa: E402
+from factory_kit.config import flow_extends, schema  # noqa: E402
 from factory_kit.config.registration import (  # noqa: E402
     RegistrationError,
     RegistrationStore,
@@ -796,6 +802,142 @@ class TestRollback(UpgradeFixture):
             repair_mod.repair_migration(
                 self.repo, self._store(),
                 registration_store=self._reg(), repaired_by="op")
+
+
+
+FLOW_SOURCE = "testowner/factory-flows:flows/default.flow.yml"
+FLOW_REVISION = "2b3c4d5e6f" * 4
+FLOW_BUMPED = "6f5e4d3c2b" * 4
+FLOW_BASE = b"""flow:
+  gates:
+    security-areas:
+      paths: ["src/auth/**"]
+      before: merge
+      require: [testowner]
+"""
+FLOW_BASE_BUMPED = FLOW_BASE.replace(b"src/auth/**", b"src/security/**")
+
+
+def flow_pins(revision=FLOW_REVISION, data=FLOW_BASE):
+    return {"source": FLOW_SOURCE, "revision": revision,
+            "digest": flow_extends.digest_of(data)}
+
+
+def extends_text(revision=FLOW_REVISION, data=FLOW_BASE, **kw):
+    pins = flow_pins(revision, data)
+    return fx.manifest_text(**kw).replace("factory_kit: 1",
+                                          "factory_kit: 2") + (
+        "flow:\n  extends:\n"
+        f"    source: \"{pins['source']}\"\n"
+        f"    revision: \"{pins['revision']}\"\n"
+        f"    digest: \"{pins['digest']}\"\n")
+
+
+class TestFlowBaseRepin(UpgradeFixture):
+    """#91 AC5 — the base pin in upgrade plans, migrate and rollback."""
+
+    def setUp(self):
+        super().setUp()
+        self.state = Path(self.tmp.name) / "state"
+        for revision, data in ((FLOW_REVISION, FLOW_BASE),
+                               (FLOW_BUMPED, FLOW_BASE_BUMPED)):
+            self.assertTrue(flow_extends.store_base(
+                self.state, flow_pins(revision, data), data))
+        self.reader = flow_extends.cache_reader(self.state)
+        self.manifest.write_text(extends_text(), encoding="utf-8")
+        plan = plan_mod.inspect(self.repo, manifest_source=self.manifest,
+                                flow_base=self.reader)
+        self.assertTrue(plan["appliable"], plan["conflicts"])
+        apply_mod.apply_plan(
+            plan_mod.accept(plan, "operator-1"), self.repo, self._store(),
+            registration_store=self._reg(), supported_versions=PINS)
+
+    def _plan(self, text, **kw):
+        kw.setdefault("flow_base", self.reader)
+        target = Path(self.tmp.name) / "candidate-v2.yml"
+        target.write_text(text, encoding="utf-8")
+        return self._upgrade_plan(target, **kw)
+
+    def _bumped_plan(self):
+        return self._plan(extends_text(FLOW_BUMPED, FLOW_BASE_BUMPED))
+
+    def test_a_base_revision_change_is_a_step_with_a_resolved_diff(self):
+        plan = self._bumped_plan()
+        self.assertTrue(plan["appliable"], plan["conflicts"])
+        steps = [s for s in plan["migration_steps"]
+                 if s["stage"] == "flow-base-repinned"]
+        self.assertEqual(len(steps), 1)
+        step = steps[0]
+        self.assertEqual(step["from"], flow_pins())
+        self.assertEqual(step["to"],
+                         flow_pins(FLOW_BUMPED, FLOW_BASE_BUMPED))
+        self.assertIn('-        "src/auth/**"\n', step["diff"])
+        self.assertIn('+        "src/security/**"\n', step["diff"])
+        stages = [s["stage"] for s in plan["migration_steps"]]
+        self.assertEqual(stages.index("flow-base-repinned"),
+                         stages.index("files-migrated") - 1)
+        migration = next(e for e in plan["entries"]
+                         if e["kind"] == "registration-migration")
+        self.assertNotEqual(migration["detail"]["from_policy_digest"],
+                            migration["detail"]["to_policy_digest"])
+        tampered = json.loads(json.dumps(plan))
+        tampered["migration_steps"][stages.index(
+            "flow-base-repinned")]["diff"] = ""
+        self.assertNotEqual(upgrade_mod.upgrade_digest(tampered),
+                            plan["upgrade_digest"])
+
+    def test_an_unchanged_pin_adds_no_step(self):
+        plan = self._plan(extends_text(skills=V2_SKILLS))
+        self.assertTrue(plan["appliable"], plan["conflicts"])
+        self.assertEqual([s["stage"] for s in plan["migration_steps"]],
+                         list(upgrade_mod.MIGRATION_STAGES))
+
+    def test_a_candidate_base_missing_from_the_cache_is_a_conflict(self):
+        plan = self._plan(extends_text("9" * 40))
+        self.assertFalse(plan["appliable"])
+        conflicts = [c for c in plan["conflicts"]
+                     if c["source"] == "flow-base"]
+        self.assertEqual([c["code"] for c in conflicts],
+                         ["flow-base-missing"])
+        # The pins are masked from the raw text, so a candidate that
+        # fails to load is not also reported as a secret.
+        self.assertNotIn("secret-canary",
+                         [c["source"] for c in plan["conflicts"]])
+
+    def test_an_installed_base_missing_from_the_cache_is_a_conflict(self):
+        plan = self._bumped_plan()
+        self.assertTrue(plan["appliable"])
+        empty = Path(self.tmp.name) / "empty-state"
+        plan = self._plan(extends_text(FLOW_BUMPED, FLOW_BASE_BUMPED),
+                          flow_base=flow_extends.cache_reader(empty))
+        self.assertFalse(plan["appliable"])
+        self.assertEqual(
+            sorted(c["detail"].split(":")[0] for c in plan["conflicts"]
+                   if c["source"] == "flow-base"),
+            ["candidate manifest", "installed manifest"])
+
+    def test_another_hex_blob_in_the_candidate_still_trips_the_canary(self):
+        text = extends_text(FLOW_BUMPED, FLOW_BASE_BUMPED).replace(
+            '    - "make test"\n',
+            f'    - "make test # {"cd" * 20}"\n')
+        plan = self._plan(text)
+        self.assertFalse(plan["appliable"])
+        self.assertEqual([c["source"] for c in plan["conflicts"]],
+                         ["secret-canary"])
+
+    def test_migrate_and_rollback_resolve_the_base_from_the_cache(self):
+        result = self._apply_upgrade(self._bumped_plan(),
+                                     flow_base=self.reader)
+        self.assertEqual(result["outcome"], "upgraded", result)
+        rb = upgrade_mod.rollback_upgrade(
+            self.repo, self._store(), self._reg(),
+            rolled_back_by="operator-3")
+        self.assertEqual(rb["outcome"], "restored")
+        self.assertTrue(rb["verification"]["registration_restored"])
+
+    def test_migrate_without_the_cache_reader_fails_closed(self):
+        result = self._apply_upgrade(self._bumped_plan())
+        self.assertEqual(result["outcome"], "failed")
 
 
 if __name__ == "__main__":

@@ -12,26 +12,38 @@ Maps to issue #7 acceptance criterion A6:
   authorized — a failing verdict registers nothing, and every report
   keeps ``dispatched: false`` / ``dispatch: denied``.
 
+A manifest whose flow extends a base (#91, AC3/AC6) goes through the
+same pipeline from an empty state directory: ``plan`` fetches the
+pinned base through the remote port (a scripted one here, so no
+network) into the state directory's cache, and ``readiness`` reaches
+ready. A base it cannot verify is a named not-ready blocker, and a
+ready registration stops being ready.
+
 Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/test_setup_flow.py
 """
 
+import contextlib
 import importlib.util
+import io
 import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURE_MOD_PATH = ROOT / "tests" / "fixtures" / "setup_repo.py"
 READINESS_FIXTURES = ROOT / "tests" / "fixtures" / "readiness"
 
 sys.path.insert(0, str(ROOT))
-from factory_kit.config import schema  # noqa: E402
+from factory_kit.config import flow_extends, schema  # noqa: E402
 from factory_kit.config.registration import RegistrationStore  # noqa: E402
 from factory_kit import VERSION  # noqa: E402
+from factory_kit.publication.remote import ScriptedRemote  # noqa: E402
 from factory_kit.setup import apply as apply_mod  # noqa: E402
+from factory_kit.setup import cli as setup_cli  # noqa: E402
 from factory_kit.setup import plan as plan_mod  # noqa: E402
 from factory_kit.setup import readiness  # noqa: E402
 from factory_kit.setup.ownership import SetupStore  # noqa: E402
@@ -186,6 +198,179 @@ class FullFlowTests(unittest.TestCase):
             capture_output=True, text=True, cwd=str(ROOT))
         self.assertEqual(proc.returncode, 2,
                          "missing --accepted-by is a usage error")
+
+
+FLOW_REPO = "testowner/factory-flows"
+FLOW_PATH = "flows/default.flow.yml"
+REVISION = "3c4d5e6f7a" * 4
+BUMPED = "7a6f5e4d3c" * 4
+BASE = b"""flow:
+  stages:
+    implement:
+      role: implementation
+      skill: issue-resolver
+  gates:
+    security-areas:
+      paths: ["src/auth/**"]
+      before: merge
+      require: [testowner]
+"""
+
+
+def extends_manifest(revision=REVISION, data=BASE, extra=""):
+    """The fixture manifest at schema 2, extending the base pinned at
+    ``revision`` with ``data``'s digest."""
+    return fx.manifest_text().replace("factory_kit: 1", "factory_kit: 2") \
+        + extra + (
+            "flow:\n"
+            "  extends:\n"
+            f"    source: \"{FLOW_REPO}:{FLOW_PATH}\"\n"
+            f"    revision: \"{revision}\"\n"
+            f"    digest: \"{flow_extends.digest_of(data)}\"\n")
+
+
+class FlowBaseSetupTests(unittest.TestCase):
+    """#91 — setup fetches the pinned base once; readiness names a base
+    it cannot verify."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.repo = fx.build_repo(self.tmp / "repo")
+        self.state = self.tmp / "state"
+        self.manifest = self.tmp / "candidate.yml"
+        self.manifest.write_text(extends_manifest(), encoding="utf-8")
+        self.remote = ScriptedRemote("R_TEST0001", "testowner/testrepo")
+        self.remote.files[(FLOW_REPO, FLOW_PATH, REVISION)] = BASE
+        patch = mock.patch.object(setup_cli, "GhCliRemote",
+                                  side_effect=lambda *a, **kw: self.remote)
+        self.gh = patch.start()
+        self.addCleanup(patch.stop)
+
+    def _cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), \
+                contextlib.redirect_stderr(err):
+            code = setup_cli.main(list(argv))
+        return code, out.getvalue(), err.getvalue()
+
+    def _setup_paths(self):
+        return ("--state", str(self.state / "setup-state.json"),
+                "--registrations", str(self.state / "registrations.json"))
+
+    def _plan_and_apply(self):
+        plan_path = self.tmp / "plan.json"
+        code, _, err = self._cli("plan", "--repo", str(self.repo),
+                                 "--manifest", str(self.manifest),
+                                 "--state-dir", str(self.state),
+                                 "--out", str(plan_path))
+        self.assertEqual(code, 0, err)
+        code, _, err = self._cli("apply", "--repo", str(self.repo),
+                                 "--plan", str(plan_path),
+                                 "--accepted-by", "operator-1",
+                                 *self._setup_paths())
+        self.assertEqual(code, 0, err)
+
+    def _readiness(self):
+        code, out, err = self._cli(
+            "readiness", "--repo", str(self.repo),
+            "--manifest", str(self.manifest),
+            "--readings", str(READINESS_FIXTURES / "ready.json"),
+            *self._setup_paths())
+        return code, json.loads(out) if out else None, err
+
+    def _registration(self):
+        return RegistrationStore(
+            str(self.state / "registrations.json")).get("R_TEST0001")
+
+    def test_first_setup_from_an_empty_state_dir_reaches_ready(self):
+        self.assertFalse(self.state.exists())
+        self._plan_and_apply()
+        code, report, err = self._readiness()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(report["verdict"], "ready")
+        self.assertTrue(report["setup_enabled"])
+        self.assertEqual(self._registration()["readiness"]["verdict"],
+                         "ready")
+        self.assertEqual(
+            [(c["op"], c["full_name"], c["path"], c["revision"])
+             for c in self.remote.calls],
+            [("file-read", FLOW_REPO, FLOW_PATH, REVISION)],
+            "fetched once at plan; readiness reads the cache")
+        self.assertEqual(
+            flow_extends.cache_reader(self.state)(
+                f"{FLOW_REPO}:{FLOW_PATH}", REVISION), BASE)
+
+    def test_the_plan_masks_only_the_pins_in_its_canary_scan(self):
+        self._plan_and_apply()
+        other = "ab12" * 10
+        self.manifest.write_text(extends_manifest(
+            extra=f"# stray token {other}\n"), encoding="utf-8")
+        code, _, _ = self._cli("plan", "--repo", str(self.repo),
+                               "--manifest", str(self.manifest),
+                               "--state-dir", str(self.state),
+                               "--out", str(self.tmp / "plan2.json"))
+        plan = json.loads((self.tmp / "plan2.json").read_text())
+        self.assertEqual(code, 1)
+        self.assertEqual([c["source"] for c in plan["conflicts"]],
+                         ["secret-canary"])
+
+    def _blocked(self, code, report, expected):
+        self.assertEqual(code, 1)
+        self.assertEqual(report["verdict"], "not-ready")
+        self.assertEqual(report["dispatch"], "denied")
+        self.assertEqual(report["blocker_codes"], [expected])
+        self.assertEqual(report["blockers"][0]["remediation"],
+                         readiness.BLOCKER_REMEDIATION[expected])
+        self.assertFalse(report["setup_enabled"])
+        record = self._registration()
+        self.assertEqual(record["readiness"]["verdict"], "not-ready",
+                         "a ready registration stops being ready")
+        self.assertEqual(record["readiness"]["dispatch"], "denied")
+        event = SetupStore(str(self.state / "setup-state.json")) \
+            .events("setup_checked")[-1]
+        self.assertEqual(event["blocker_codes"], [expected])
+
+    def test_a_base_that_cannot_be_fetched_is_flow_base_missing(self):
+        self._plan_and_apply()
+        self.assertEqual(self._readiness()[0], 0)
+        self.manifest.write_text(extends_manifest(BUMPED),
+                                 encoding="utf-8")
+        code, report, _ = self._readiness()
+        self._blocked(code, report, "flow-base-missing")
+
+    def test_fetched_bytes_off_the_digest_are_a_mismatch_and_uncached(self):
+        self._plan_and_apply()
+        self.assertEqual(self._readiness()[0], 0)
+        self.remote.files[(FLOW_REPO, FLOW_PATH, BUMPED)] = \
+            BASE.replace(b"src/auth", b"src/other")
+        self.manifest.write_text(extends_manifest(BUMPED),
+                                 encoding="utf-8")
+        code, report, _ = self._readiness()
+        self._blocked(code, report, "flow-base-digest-mismatch")
+        self.assertIsNone(flow_extends.cache_reader(self.state)(
+            f"{FLOW_REPO}:{FLOW_PATH}", BUMPED))
+
+    def test_a_base_that_fails_validation_is_flow_base_invalid(self):
+        self._plan_and_apply()
+        self.assertEqual(self._readiness()[0], 0)
+        bad = BASE.replace(b"[testowner]", b"[mallory]")
+        self.remote.files[(FLOW_REPO, FLOW_PATH, BUMPED)] = bad
+        self.manifest.write_text(extends_manifest(BUMPED, bad),
+                                 encoding="utf-8")
+        code, report, _ = self._readiness()
+        self._blocked(code, report, "flow-base-invalid")
+        self.assertIn("mallory", report["blockers"][0]["detail"])
+
+    def test_without_a_registration_nothing_is_registered(self):
+        self.manifest.write_text(extends_manifest(BUMPED),
+                                 encoding="utf-8")
+        code, report, _ = self._readiness()
+        self.assertEqual(code, 1)
+        self.assertEqual(report["blocker_codes"], ["flow-base-missing"])
+        self.assertEqual(report["registration"]["status"], "absent")
+        self.assertIsNone(self._registration())
 
 
 if __name__ == "__main__":

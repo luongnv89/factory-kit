@@ -7,6 +7,7 @@ whose object store holds the SHA; ``open_pr`` carries the ``Closes
 identity. Everything is asserted on argv — no network.
 """
 
+import base64
 import json
 import sys
 import tempfile
@@ -18,7 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factory_kit.publication.remote import (  # noqa: E402
-    GhCliRemote, LabelRefused, RemoteAmbiguity, RemoteError)
+    GhCliRemote, LabelRefused, RemoteAmbiguity, RemoteError, ScriptedRemote)
 
 REPO = "luongnv89/factory-kit-website"
 REPO_ID = "R_kgDOx"
@@ -134,6 +135,60 @@ class TestGhCliRemote(unittest.TestCase):
             self.assertEqual(exc.retry_after, 42.0)
         else:
             self.fail("expected RemoteError")
+
+
+class TestReadFileAt(unittest.TestCase):
+    """#91 — a base flow is read at a pinned commit of an explicitly
+    named repository through the runner seam; no network."""
+
+    SOURCE_REPO = "luongnv89/factory-flows"
+    PATH = "flows/idd default.flow.yml"
+    DATA = "flow:\n  gates: {}  # café\n".encode("utf-8")
+
+    def _answer(self, **kw):
+        body = {"type": "file", "encoding": "base64",
+                "content": base64.encodebytes(self.DATA).decode("ascii")}
+        body.update(kw)
+        return Runner({"gh api": body})
+
+    def test_reads_the_named_repo_at_the_revision_and_decodes(self):
+        runner = self._answer()
+        remote = GhCliRemote(REPO_ID, REPO, cwd="/repo/root",
+                             runner=runner)
+        self.assertEqual(remote.read_file_at(self.SOURCE_REPO, self.PATH,
+                                             SHA), self.DATA)
+        self.assertEqual(runner.calls[0]["argv"], [
+            "gh", "api",
+            f"repos/{self.SOURCE_REPO}/contents/flows/"
+            f"idd%20default.flow.yml?ref={SHA}"])
+
+    def test_an_answer_that_is_not_a_base64_file_is_a_remote_error(self):
+        for label, kw in (("directory", {"type": "dir"}),
+                          ("too large to inline", {"encoding": "none"}),
+                          ("no content", {"content": None}),
+                          ("bad base64", {"content": "a"})):
+            with self.subTest(label):
+                remote = GhCliRemote(REPO_ID, REPO,
+                                     runner=self._answer(**kw))
+                with self.assertRaises(RemoteError):
+                    remote.read_file_at(self.SOURCE_REPO, self.PATH, SHA)
+
+    def test_a_missing_file_is_a_remote_error(self):
+        remote = GhCliRemote(REPO_ID, REPO,
+                             runner=lambda a, cwd=None, timeout=None:
+                             Proc("", "HTTP 404: Not Found", 1))
+        with self.assertRaises(RemoteError):
+            remote.read_file_at(self.SOURCE_REPO, self.PATH, SHA)
+
+    def test_scripted_remote_serves_its_files_map(self):
+        remote = ScriptedRemote(REPO_ID, REPO)
+        remote.files[(self.SOURCE_REPO, self.PATH, SHA)] = self.DATA
+        self.assertEqual(remote.read_file_at(self.SOURCE_REPO, self.PATH,
+                                             SHA), self.DATA)
+        with self.assertRaises(RemoteError):
+            remote.read_file_at(self.SOURCE_REPO, self.PATH, "b" * 40)
+        self.assertEqual([c["op"] for c in remote.calls],
+                         ["file-read", "file-read"])
 
 
 MARKER = "<!-- factory-kit:triage v1 -->"

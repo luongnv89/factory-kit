@@ -32,10 +32,13 @@ import re
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS
 from . import flow as _flow
+from . import flow_extends as _extends
 from . import yamlmini
 
 __all__ = [
     "ConfigError",
+    "FlowBaseError",
+    "FLOW_BASE_CODES",
     "SCHEMA_VERSION",
     "SUPPORTED_RUNTIMES",
     "SUPPORTED_PREVIEW_PROVIDERS",
@@ -288,6 +291,29 @@ class ConfigError(Exception):
             summary += f"; … and {len(self.problems) - 5} more"
         super().__init__(
             f"invalid .factory-kit.yml — {summary or 'no detail'}")
+
+
+#: Why a ``flow.extends`` base could not be used (#91): no verified
+#: copy in the state directory's cache, cached bytes that do not hash to
+#: the pinned digest, or a base that is not a valid one-level flow for
+#: this manifest's roles, skills and actors.
+FLOW_BASE_CODES = ("flow-base-missing", "flow-base-digest-mismatch",
+                   "flow-base-invalid")
+
+
+class FlowBaseError(ConfigError):
+    """The manifest is valid except that its ``flow.extends`` base
+    cannot be used (#91). ``code`` is one of :data:`FLOW_BASE_CODES`;
+    ``repo_id`` is the manifest's validated ``identity.repo_id``, so
+    setup can record a not-ready verdict for the registration without
+    an effective config. Raised only when every other group validates."""
+
+    def __init__(self, code, problems, *, repo_id):
+        if code not in FLOW_BASE_CODES:
+            raise ValueError(f"unknown flow-base code {code!r}")
+        super().__init__(problems)
+        self.code = code
+        self.repo_id = repo_id
 
 
 def _err(problems, path, message):
@@ -732,13 +758,21 @@ def _v_endpoint(problems, node):
 # Public API
 # --------------------------------------------------------------------------
 
-def validate(raw):
+def validate(raw, *, flow_base=None):
     """Validate a parsed manifest; return the effective configuration.
 
     The result carries every declared value plus applied defaults, so the
     effective digest is over the *complete* contract an attempt runs under
     — never the partial document on disk. Raises :class:`ConfigError` with
     every problem found, not just the first.
+
+    ``flow_base`` reads a ``flow.extends`` base (#91): called with
+    ``(source, revision)``, it returns the cached bytes or ``None``
+    (:func:`flow_extends.cache_reader
+    <factory_kit.config.flow_extends.cache_reader>`). The bytes are
+    re-hashed against the pinned digest here on every load. A manifest
+    without ``flow.extends`` never calls it; one with it and no
+    ``flow_base`` fails closed with :class:`FlowBaseError`.
     """
     problems = []
     if not isinstance(raw, dict):
@@ -781,7 +815,7 @@ def validate(raw):
                 _err(problems, group, "required configuration group")
                 continue
         validator(problems, node)
-    _v_flow(problems, raw, version)
+    flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
         raise ConfigError(problems)
     effective = {
@@ -806,25 +840,31 @@ def validate(raw):
         "secrets": dict(raw.get("secrets") or {}),
         "endpoint": _eff_endpoint(raw["endpoint"]),
         "flow": _flow.effective_flow(
-            raw.get("flow"),
+            flow_node,
             github_actors=raw["authorization"].get("github_actors", [])),
     }
+    if provenance is not None:
+        effective["flow"]["extends"] = dict(provenance)
     return effective
 
 
-def _v_flow(problems, raw, version):
+def _v_flow(problems, raw, version, flow_base):
     """The schema-v2 ``flow:`` group. A v1 manifest may not declare
     one (it runs the default flow); bindings are checked against the
     manifest's own declared roles and approved skills, and gate
-    approvers against its ``authorization.github_actors``."""
+    approvers against its ``authorization.github_actors``.
+
+    Returns ``(flow, provenance)``: the raw flow the effective config
+    is built from — the resolved one under ``flow.extends`` — and the
+    validated ``{source, revision, digest}``, or ``None``."""
     if "flow" not in raw:
-        return
+        return None, None
     if not (_is_int(version) and version >= FLOW_SCHEMA_VERSION):
         _err(problems, "flow",
              f"the flow group needs 'factory_kit: {FLOW_SCHEMA_VERSION}' "
              f"(got {version!r}) — run factory-setup upgrade, or remove "
              "flow to keep the default flow")
-        return
+        return None, None
     runtime = raw.get("runtime") if isinstance(raw.get("runtime"),
                                                dict) else {}
     roles = runtime.get("roles") if isinstance(runtime.get("roles"),
@@ -837,10 +877,64 @@ def _v_flow(problems, raw, version):
         if isinstance(raw.get("authorization"), dict) else {}
     actors = authz.get("github_actors") \
         if isinstance(authz.get("github_actors"), list) else []
-    _flow.validate_flow(problems, raw["flow"], roles=set(roles),
-                        skills=set(approved),
-                        github_actors={a for a in actors
-                                       if isinstance(a, str) and a})
+    bindings = {"roles": set(roles), "skills": set(approved),
+                "github_actors": {a for a in actors
+                                  if isinstance(a, str) and a}}
+    node = raw["flow"]
+    if isinstance(node, dict) and ("extends" in node or "drop" in node):
+        return _resolve_flow(problems, raw, node, flow_base, bindings)
+    _flow.validate_flow(problems, node, **bindings)
+    return node, None
+
+
+def _resolve_flow(problems, raw, node, flow_base, bindings):
+    """``flow.extends`` (#91): check the pins, read the cached base,
+    re-hash it, validate it on its own, merge, then validate the merged
+    flow like any declared one.
+
+    Pin-format problems — and any problem elsewhere in the manifest —
+    are reported before the base is read. A base that cannot be used
+    raises :class:`FlowBaseError`; a local mistake against a usable base
+    is an ordinary problem."""
+    local = {k: v for k, v in node.items() if k not in ("extends", "drop")}
+    drop = _extends.validate_drop(problems, node.get("drop"))
+    if "extends" not in node:
+        _err(problems, "flow.drop",
+             "only a flow that extends a base can drop from it — add "
+             "flow.extends or remove flow.drop")
+        return None, None
+    provenance = _extends.validate_provenance(problems, node["extends"])
+    if problems:
+        return None, None
+    repo_id = raw["identity"]["repo_id"]
+    data = None
+    if flow_base is not None:
+        data = flow_base(provenance["source"], provenance["revision"])
+    if data is None:
+        raise FlowBaseError("flow-base-missing", [{
+            "path": "flow.extends",
+            "message": "the pinned base flow is not in this state "
+                       "directory's cache — run factory-setup readiness "
+                       "(or upgrade) to fetch it"}], repo_id=repo_id)
+    if _extends.digest_of(data) != provenance["digest"]:
+        raise FlowBaseError("flow-base-digest-mismatch", [{
+            "path": "flow.extends.digest",
+            "message": "the cached base flow does not hash to the pinned "
+                       "digest — re-run factory-setup readiness to fetch "
+                       "it again, or review the pin"}], repo_id=repo_id)
+    base_problems = []
+    base = _extends.parse_base(base_problems, data)
+    if base is not None:
+        _flow.validate_flow(base_problems, base, **bindings)
+    if base_problems:
+        raise FlowBaseError("flow-base-invalid", [
+            {"path": "flow.extends",
+             "message": f"the base flow fails validation at "
+                        f"{p['path']}: {p['message']}"}
+            for p in base_problems], repo_id=repo_id)
+    merged = _extends.merge_flow(problems, base, local, drop)
+    _flow.validate_flow(problems, merged, **bindings)
+    return merged, provenance
 
 
 def _eff_authorization(node):
@@ -935,14 +1029,14 @@ def _eff_endpoint(node):
     }
 
 
-def load_manifest(text):
+def load_manifest(text, *, flow_base=None):
     """Parse restricted-YAML ``text`` and validate it."""
-    return validate(yamlmini.load(text))
+    return validate(yamlmini.load(text), flow_base=flow_base)
 
 
-def load_manifest_file(path):
+def load_manifest_file(path, *, flow_base=None):
     """Load and validate a ``.factory-kit.yml`` file."""
-    return validate(yamlmini.load_file(path))
+    return validate(yamlmini.load_file(path), flow_base=flow_base)
 
 
 def authority_key(identity) -> str:
@@ -984,6 +1078,11 @@ def _digest_surface(effective):
     out the triage stage's ``questions``/``labels``/``engine`` at their
     defaults (#102): a manifest that declares none of them — and a
     config stored before they existed — digests as before.
+
+    A flow that extends a base (#91) carries its ``extends`` provenance,
+    so it never equals the default and stays in the surface even when
+    the resolved stages are the default ones: bumping the base revision
+    rekeys both digests.
     """
     if "flow" not in effective:
         return effective

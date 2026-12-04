@@ -100,7 +100,7 @@ manifest → the adopt flow; an open migration → `references/lifecycle.md`
 ### Step 1 — Inspect (read-only)
 
 ```bash
-factory-setup plan --repo "$REPO" \
+factory-setup plan --repo "$REPO" --state-dir "$STATE" \
     [--manifest /path/to/candidate.factory-kit.yml] --out "$STATE/plan.json"
 ```
 
@@ -108,7 +108,7 @@ factory-setup plan --repo "$REPO" \
 - Exit 1: reviewable but blocked. Report every `conflicts[]` item (invalid manifest, `.gitissue.yml` ownership overlap, secret canary) and every `notes[]` line, then stop. With no manifest, `conflicts[]` is empty and `notes[]` says so: ask the operator for a candidate manifest and re-run with `--manifest`.
 - Exit 4: report stderr and stop.
 
-`plan` writes nothing: no stash, no reset, no repo file, no remote call.
+`plan` writes nothing to the repo: no stash, no reset, no repo file. Its one remote call and state write: a manifest with `flow.extends` (#91) has its pinned base flow fetched into `$STATE/flows/` when it is not cached yet, and only bytes matching the pinned digest are stored.
 
 ### Step 2 — Review and accept
 

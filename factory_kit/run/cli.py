@@ -50,10 +50,11 @@ import sys
 import time
 from pathlib import Path
 
+from factory_kit.config import flow_extends
 from factory_kit.config.paths import profile_state_dir
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
-                                       load_manifest_file)
+                                       FlowBaseError, load_manifest_file)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore
 from factory_kit.execution.worker import HermesKanbanWorker
@@ -84,13 +85,19 @@ def _state_dir(args):
     return args.state_dir or str(profile_state_dir(args.profile))
 
 
-def _manifest(repo):
+def _manifest(repo, state_dir):
     try:
         return load_manifest_file(
-            os.path.join(repo, ".factory-kit.yml"))
+            os.path.join(repo, ".factory-kit.yml"),
+            flow_base=flow_extends.cache_reader(state_dir))
     except FileNotFoundError:
         raise Refusal("manifest-missing",
                       f"{repo}/.factory-kit.yml does not exist")
+    except FlowBaseError as exc:
+        # The driver never fetches a flow.extends base (#91): setup
+        # caches it, and a missing or changed entry refuses here,
+        # before any remote call.
+        raise Refusal(exc.code, str(exc))
     except ConfigError as exc:
         raise Refusal("manifest-invalid", str(exc))
     except Exception as exc:
@@ -148,7 +155,7 @@ def build(args, *, log=None, recover=True):
     reason (:class:`Refusal`) and exits 1."""
     repo = os.path.abspath(args.repo)
     state_dir = _state_dir(args)
-    effective = _manifest(repo)
+    effective = _manifest(repo, state_dir)
     repo_id = effective["identity"]["repo_id"]
     full_name = (f"{effective['identity']['owner']}/"
                  f"{effective['identity']['name']}")
