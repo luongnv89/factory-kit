@@ -311,13 +311,20 @@ Gate request ids start `gate-`.
   `policy_digest`. A gate before `implement` or an earlier stage also
   binds the issue's `context_fingerprint` (there is no diff yet); any
   other gate binds the head SHA and its matched file set. One request
-  per (work, gate) is live at a time.
+  per (work, gate) is live at a time. With the plan stage enabled
+  (#108), the gates before `implement` are held after the plan, before
+  every implementation attempt, and their requests also bind the live
+  plan's `plan_id`, `plan_digest` and binding fingerprint. Such a
+  request stands only while that plan is live: the `context_fingerprint`
+  compare is skipped, and an edit, a steer or a newer plan retires it.
 - **Lapses.** `gate_invalidated` names one of: `matched-files-changed`
   (a new head whose matched set differs, or cannot be proven the same
   because the listing was incomplete; a new head with the same set
   keeps the gate), `issue-edited`, `policy-changed`, `expired` (after
   `endpoint.merge.approval_expiry_minutes`), and the work going away:
-  `work-missing`, `work-terminal`, `fenced`, `stale-generation`.
+  `work-missing`, `work-terminal`, `fenced`, `stale-generation`. A
+  plan-bound request (#108) also lapses with `steered` or
+  `plan-superseded` when its plan stops being the live plan.
   They are rechecked at decide, at consume and by the sweep. A
   head-bound grant is spent only with the current head's facts.
 - **Deciders.** `run approve`/`reject --request gate-…` goes to the gate
