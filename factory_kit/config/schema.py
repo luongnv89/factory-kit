@@ -31,6 +31,7 @@ import json
 import re
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS
+from factory_kit.policy import globs as _globs
 from . import flow as _flow
 from . import flow_extends as _extends
 from . import yamlmini
@@ -241,7 +242,7 @@ _GROUP_KEYS = {
     },
     "runtime": {"name", "roles", "tools", "capabilities"},
     "skills": {"approved", "auto_discover"},
-    "verification": {"acceptance_commands", "required_checks"},
+    "verification": {"acceptance_commands", "required_checks", "test_guard"},
     "limits": set(DEFAULT_LIMITS),
     "evidence": set(DEFAULT_EVIDENCE) | {"export", "tombstones"},
     "endpoint": {"preview", "merge", "disabled"},
@@ -251,6 +252,8 @@ _SUB_KEYS = {
     "runtime.tools": {"allow", "deny"},
     "runtime.capabilities": {"allow", "deny"},
     "verification.required_checks": {"provider", "contexts", "conclusions"},
+    "verification.test_guard": {"test_globs", "skip_patterns",
+                                "assertion_patterns"},
     "evidence.export": {"aggregate_only", "redact"},
     "evidence.tombstones": {"retain_until_registration_removal"},
     "endpoint.preview": {"provider", "environment", "visibility",
@@ -537,6 +540,38 @@ def _v_verification(problems, node):
                     _err(problems,
                          f"verification.required_checks.{key}[{i}]",
                          "must be a non-empty string")
+    if "test_guard" in node:
+        _v_test_guard(problems, node["test_guard"])
+
+
+def _v_test_guard(problems, node):
+    """``verification.test_guard`` (#79): the test guard's globs and
+    regexes. Every key is optional — the guard's built-in Python and
+    JS/TS defaults fill any key left out — but a declared key must be a
+    non-empty list the guard can use as written."""
+    node = _require_map(problems, node, "verification.test_guard")
+    if node is None:
+        return
+    _check_unknown(problems, node, "verification.test_guard",
+                   _SUB_KEYS["verification.test_guard"])
+    for key in sorted(_SUB_KEYS["verification.test_guard"] & set(node)):
+        path = f"verification.test_guard.{key}"
+        items = _require_list(problems, node[key], path)
+        for i, item in enumerate(items or ()):
+            if not isinstance(item, str) or not item:
+                _err(problems, f"{path}[{i}]", "must be a non-empty string")
+            elif key == "test_globs":
+                problem = _globs.lint_glob(item)
+                if problem:
+                    _err(problems, f"{path}[{i}]", problem)
+            else:
+                try:
+                    re.compile(item)
+                except re.error as exc:
+                    _err(problems, f"{path}[{i}]",
+                         f"not a valid regular expression ({exc}) — "
+                         "single-quote it in YAML so backslashes stay "
+                         "literal")
 
 
 def _v_limits(problems, node):
@@ -828,12 +863,7 @@ def validate(raw, *, flow_base=None):
             "auto_discover": raw["skills"].get("auto_discover", False),
             "approved": dict(raw["skills"]["approved"]),
         },
-        "verification": {
-            "acceptance_commands":
-                list(raw["verification"]["acceptance_commands"]),
-            "required_checks":
-                dict(raw["verification"]["required_checks"]),
-        },
+        "verification": _eff_verification(raw["verification"]),
         "limits": {k: (raw.get("limits") or {}).get(k, d)
                    for k, d in DEFAULT_LIMITS.items()},
         "evidence": _eff_evidence(raw["evidence"]),
@@ -846,6 +876,20 @@ def validate(raw, *, flow_base=None):
     if provenance is not None:
         effective["flow"]["extends"] = dict(provenance)
     return effective
+
+
+def _eff_verification(node):
+    """The effective verification block. ``test_guard`` (#79) is
+    copied only when the manifest declares it, so a manifest without it
+    keeps its effective and policy digests."""
+    out = {
+        "acceptance_commands": list(node["acceptance_commands"]),
+        "required_checks": dict(node["required_checks"]),
+    }
+    if "test_guard" in node:
+        out["test_guard"] = {key: list(value) for key, value
+                             in node["test_guard"].items()}
+    return out
 
 
 def _v_flow(problems, raw, version, flow_base):
