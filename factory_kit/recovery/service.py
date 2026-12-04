@@ -493,7 +493,10 @@ class RecoveryService:
             # A declared gate holds the work (#100): the durable hold
             # and its live request are already the truth. Resume it in
             # place, never re-queued or re-dispatched, so the next pass
-            # finds the same request (no second one is minted).
+            # finds the same request (no second one is minted). A plan
+            # approval (#108) holds active work here between its
+            # finished plan attempt and the first implementation; the
+            # re-dispatch finds the live plan and plans nothing again.
             self._recovered_event(work_key, source, "resumed",
                                   reason="awaiting-gate",
                                   task_id=work.get("task_id"))
@@ -543,7 +546,9 @@ class RecoveryService:
             # crash window; the lane re-dispatches it honestly (it
             # provably never ran). A finished plan attempt (#107) is
             # inside the window: the re-dispatch finds its live plan
-            # and plans nothing again.
+            # and plans nothing again, and a plan-bound grant (#108)
+            # already spent for that plan reads as satisfied, so
+            # nothing is minted again either.
             with self.store.transact() as tx:
                 tx.enqueue_work(work_key, tx.next_seq(), state="queued",
                                 reason="restart-recovered")

@@ -30,7 +30,15 @@ Boundaries (what this module deliberately never does):
 Declared gates (#100): the gates before the lane's stages are checked
 at dispatch (``triage``, ``plan``, ``implement``: before the lane is
 acquired, so no attempt starts) and at the session boundary
-(``review``: before the review session starts). A waiting gate holds the
+(``review``: before the review session starts). With the plan stage
+enabled (#108), the gates before ``implement`` are checked after the
+plan instead, before every implementation attempt: their facts read the
+live plan's file list (:class:`~factory_kit.policy.gates.GateFacts`
+with ``plan_entries``), their requests bind that plan, and they include
+the reserved ``plan-approval`` gate of ``flow.stages.plan.approval:
+operator`` (:func:`factory_kit.config.flow.gates_of`). No implementation
+attempt starts without a live plan for the work's generation and every
+such gate satisfied for it; without one the stage plans again. A waiting gate holds the
 work in the ``awaiting-gate`` queue state (``gate:lane:<stage>``) without
 changing its state, so it is skipped until every request is decided; a
 rejected or lapsed gate parks it (:meth:`GateService.hold`).
@@ -69,6 +77,7 @@ acknowledgement ordering the spike proved holds here too.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -78,6 +87,7 @@ from datetime import datetime
 from ..config import flow as _config_flow
 from ..config import schema as _schema
 from ..durable.store import work_key_for
+from ..policy import gates as _policy_gates
 from ..run import flow as _run_flow
 from . import limits as _limits
 from . import plan as _plan
@@ -134,7 +144,9 @@ class ExecutionLane:
     """
 
     #: The stages whose gates hold a dispatch, before the lane is
-    #: acquired; ``review`` is held at the session boundary (#100).
+    #: acquired; ``review`` is held at the session boundary (#100). With
+    #: the plan stage on, ``implement``'s are held after the plan (#108,
+    #: :meth:`_dispatch_gate_stages`).
     DISPATCH_GATE_STAGES = ("triage", "plan", "implement")
 
     def __init__(self, store, registrations, configs, *, worker,
@@ -276,16 +288,28 @@ class ExecutionLane:
         return any(r["state"] == "awaiting"
                    for r in self.store.live_gate_requests(work_key))
 
-    def _gate_hold(self, work, stages, workspace=None):
+    def _dispatch_gate_stages(self, work):
+        """The stages whose gates hold ``work``'s dispatch: with the plan
+        stage on, ``implement``'s wait for the plan (#108)."""
+        if self._plan_spec(self.configs.get(work["repo_id"])) is not None:
+            return tuple(s for s in self.DISPATCH_GATE_STAGES
+                         if s != "implement")
+        return self.DISPATCH_GATE_STAGES
+
+    def _gate_hold(self, work, stages, workspace=None, plan=None):
         """Hold ``work`` before ``stages`` while a declared gate waits
         (#100) and write the lane side of the outcome: ``held`` moves the
         queue row to ``awaiting-gate`` (``gate:lane:<stage>``) and leaves
         the work state alone; ``parked`` parks live work with the
         enumerated gate reason. Returns :meth:`GateService.hold`'s
-        result (``clear`` when no gate is declared before ``stages``)."""
+        result (``clear`` when no gate is declared before ``stages``).
+
+        ``plan`` (the live plan row, #108) makes the change's files the
+        plan's file list, keeping the seam's labels and answers, and
+        binds every request to that plan."""
         work_key = work["work_key"]
         effective = self.configs.get(work["repo_id"])
-        declared = _config_flow.flow_of(effective).get("gates") or {} \
+        declared = _config_flow.gates_of(effective) \
             if effective is not None else {}
         if not any(g.get("before") in stages for g in declared.values()):
             return {"outcome": "clear", "applying": [], "waiting": []}
@@ -296,6 +320,10 @@ class ExecutionLane:
                                           workspace) or {}
             except Exception:           # unknown facts: gates apply
                 inputs = {}
+        if plan is not None:
+            inputs = dict(inputs, plan=plan,
+                          facts=self._plan_facts(inputs.get("facts"),
+                                                 plan))
         out = self.gates.hold(work_key, tuple(stages), **inputs)
         if out["outcome"] == "held":
             reason = _run_flow.gate_hold_reason("lane", out["stage"])
@@ -320,6 +348,24 @@ class ExecutionLane:
                                     detail=f"gate before "
                                            f"{','.join(stages)}")
         return out
+
+    @staticmethod
+    def _plan_facts(facts, plan):
+        """``facts`` (the seam's, or none: every fact unknown) with the
+        live plan's file list as the change (#108). A file list the
+        matchers cannot read leaves the files unknown, so every paths
+        gate applies."""
+        facts = facts if isinstance(facts, _policy_gates.GateFacts) \
+            else _policy_gates.GateFacts()
+        try:
+            return dataclasses.replace(
+                facts, changed_files=tuple(plan.get("files") or ()),
+                listing_complete=True, plan_entries=True,
+                changed_file_count=None)
+        except (TypeError, ValueError):
+            return dataclasses.replace(
+                facts, changed_files=None, listing_complete=False,
+                plan_entries=True, changed_file_count=None)
 
     def _mark_queued(self, work_key, state, reason=None, detail=None):
         with self.store.transact() as tx:
@@ -379,7 +425,8 @@ class ExecutionLane:
                     self._lane_attempts(work["work_key"]) == 0:
                 # Gates before the lane's first stages hold the work
                 # before the lane is acquired: no attempt starts (#100).
-                gate = self._gate_hold(work, self.DISPATCH_GATE_STAGES)
+                gate = self._gate_hold(work,
+                                       self._dispatch_gate_stages(work))
                 if gate["outcome"] != "clear":
                     gated.add(work["work_key"])
                     bucket = "parked" if gate["outcome"] == "parked" \
@@ -472,10 +519,15 @@ class ExecutionLane:
         # A review-session gate hold (#100) resumes at the review
         # session: the implementation it held after already finished.
         resume_stage = None
-        if _run_flow.gate_hold(self.store.queue_entry(work_key)) == \
-                ("lane", "review") and self.store.count_attempts(
-                    work_key, role="implementation") > 0:
+        held_at = _run_flow.gate_hold(self.store.queue_entry(work_key))
+        if held_at == ("lane", "review") and self.store.count_attempts(
+                work_key, role="implementation") > 0:
             resume_stage = "review"
+        elif held_at == ("lane", "implement") and \
+                self._plan_spec(effective) is not None:
+            # A plan-boundary hold (#108) resumes at the implementation
+            # it held, even past a later recorded pause stage.
+            resume_stage = "implementation"
         self._mark_queued(work_key, "dispatched")
 
         limits = _limits.LaneLimits.from_effective(effective)
@@ -708,6 +760,32 @@ class ExecutionLane:
                     return {"outcome": "parked",
                             "reason": gate.get("reason"),
                             "final": "parked"}
+            if stage == "implementation" and plan_spec is not None:
+                # The plan boundary (#108): every implementation attempt
+                # needs a live plan for this generation and the gates
+                # before implement satisfied for that plan. An edit or a
+                # steer that retired the plan sends the stage back to
+                # plan, so a grant for another plan is never spent.
+                live = self.store.live_plan(
+                    work_key, generation=work["generation"])
+                if live is None or live.get("plan") is None:
+                    base = {k: v for k, v in base.items() if k != "plan"}
+                    stage = _plan.PLAN_ROLE
+                    continue
+                gate = self._gate_hold(work, ("implement",),
+                                       workspace=base["workspace"],
+                                       plan=live)
+                if gate["outcome"] == "held":
+                    return {"outcome": "awaiting-gate",
+                            "reason": _run_flow.gate_hold_reason(
+                                "lane", gate["stage"]),
+                            "waiting": gate.get("waiting") or [],
+                            "final": "gated"}
+                if gate["outcome"] != "clear":
+                    return {"outcome": "parked",
+                            "reason": gate.get("reason"),
+                            "final": "parked"}
+                base = dict(base, plan=live["plan"])
             attempt_base, attempt_kw = base, {}
             if stage == _plan.PLAN_ROLE:
                 ready = self._plan_ready(work, plan_spec)
