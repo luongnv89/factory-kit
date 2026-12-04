@@ -805,6 +805,12 @@ class TestNewestRunPerContext(unittest.TestCase):
         self.assertEqual(out["reasons"],
                          ["check-conclusion:Test guard=failure"])
 
+    def test_integer_ids_compare_as_numbers(self):
+        runs = GREEN_RUNS[:2] + [self._guard(10, "success"),
+                                 self._guard(9, "failure")]
+        out = evaluate_checks(runs, self.contract)
+        self.assertEqual(out["status"], "passed")
+
     def test_non_decimal_ids_keep_the_last_listed_run(self):
         runs = GREEN_RUNS[:2] + [self._guard("b", "success"),
                                  self._guard("a", "failure")]

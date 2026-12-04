@@ -25,6 +25,7 @@ Run:  python3 -m unittest tests.verification.test_testguard -v
 import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -181,6 +182,16 @@ class TestDeletion(GuardCase):
         self.repo.commit("move the test")
         self.assertPasses()
 
+    def test_unusual_path_is_named_exactly(self):
+        """Spaces, quotes and non-ASCII survive the -z diff and the
+        JSON verdict."""
+        path = "tests/test_naïve \"quoted\" it's.py"
+        self.repo.write(path, PY_TEST)
+        self.repo.base = self.repo.commit("odd name on main")
+        self.repo.git("rm", "-q", path)
+        self.repo.commit("drop it")
+        self.assertFails([(path, "test-deleted")])
+
     def test_deleting_a_non_test_file_passes(self):
         self.repo.git("rm", "-q", "README.md")
         self.repo.commit("drop the readme")
@@ -253,6 +264,43 @@ class TestSkipMarkers(GuardCase):
                        "        sys.exit(0)\n")
         self.repo.commit("lookalikes")
         self.assertPasses()
+
+
+class TestDefaultPatterns(unittest.TestCase):
+    """The default skip/focus patterns cover every marker #79 names and
+    no lookalike. Markers are concatenated, never written whole."""
+
+    MARKERS = (
+        "@unittest." + "skip('x')", "@unittest." + "skipIf(a, 'x')",
+        "@unittest." + "skipUnless(a, 'x')",
+        "@unittest." + "expectedFailure",
+        "self." + "skip" + "Test('x')",
+        "@pytest.mark." + "skip", "@pytest.mark." + "skipif(a)",
+        "@pytest.mark." + "xfail", "pytest." + "sk" + "ip('x')",
+        "pytest." + "xf" + "ail('x')",
+        "it." + "sk" + "ip('x')", "describe." + "sk" + "ip('x')",
+        "test." + "sk" + "ip('x')", "it." + "on" + "ly('x')",
+        "describe." + "on" + "ly('x')",
+        "x" + "it('x')", "x" + "describe('x')", "x" + "test('x')",
+        "f" + "it('x')", "f" + "describe('x')",
+    )
+    LOOKALIKES = ("sys.exit(0)", "model.fit(data)", "benefit(x)",
+                  "self.skipped = 1", "describe('only one')",
+                  "self.assertSkip", "unittest.main()")
+
+    def _matches(self, line):
+        return [p for p in testguard.DEFAULT_SKIP_PATTERNS
+                if re.search(p, line)]
+
+    def test_every_named_marker_matches(self):
+        for marker in self.MARKERS:
+            with self.subTest(marker=marker):
+                self.assertTrue(self._matches("    " + marker))
+
+    def test_lookalikes_do_not_match(self):
+        for line in self.LOOKALIKES:
+            with self.subTest(line=line):
+                self.assertEqual(self._matches("    " + line), [])
 
 
 class TestAssertionCount(GuardCase):
@@ -554,6 +602,26 @@ class TestOverride(unittest.TestCase):
     def test_unreadable_runs_are_denied(self):
         self.assertDenied(ScriptedGh([_event()], [_run()],
                                      fail=("runs",)), "runs-unreadable")
+
+    def test_malformed_timeline_line_is_denied(self):
+        gh = ScriptedGh([_event()], [_run()])
+        real = gh.__call__
+
+        def broken(argv):
+            out = real(argv)
+            if any(a.endswith("/timeline") for a in argv):
+                out.stdout = "not json\n"
+            return out
+        self.assertEqual(self.decide(broken)["reasons"],
+                         ["override-denied:timeline-unreadable"])
+
+    def test_unparsable_label_time_is_denied(self):
+        self.assertDenied(ScriptedGh([_event(at="yesterday")], [_run()]),
+                          "timeline-unreadable")
+
+    def test_unparsable_run_time_is_denied(self):
+        self.assertDenied(ScriptedGh([_event()], [_run(at="soon")]),
+                          "head-run-missing")
 
     def test_empty_runs_are_denied(self):
         self.assertDenied(ScriptedGh([_event()], []), "head-run-missing")
