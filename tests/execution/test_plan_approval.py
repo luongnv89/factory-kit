@@ -435,40 +435,54 @@ LABELS_GATE = """\
 
 
 class PlanGateFixture(PlanApprovalFixture):
-    """No plan approval; one declared gate before implement. Each issue
-    gets its own plan file list (``FILES``)."""
+    """No plan approval; each test declares its gates before implement
+    (:meth:`_gated`) and each issue gets its own plan file list."""
 
     APPROVAL = None
-    FILES = {}
 
-    def setUp(self):
-        super().setUp()
-        for issue in self.FILES:
+    def _gated(self, gates_yaml, files):
+        """Rebuild the config over ``gates_yaml``; ``files`` maps an issue
+        to the file list its plan names."""
+        from factory_kit.config import registration
+        from factory_kit.intake import service
+
+        self.eff = approval_effective(None, gates_yaml)
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration-gates.json")
+        self.registrations.register(
+            self.eff, readiness=READY,
+            supported_versions=VERSIONS + ["manifest/2"])
+        self.service = service.IntakeService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit")
+        for issue in files:
             self.issues.issues.setdefault(
                 issue, {"title": "t", "body": BODY,
                         "labels": ["factory-kit"]})
 
         def plan(ctx):
             return WorkerResult(verdict="completed", metadata=plan_metadata(
-                files=self.FILES.get(ctx.issue, ("src/a.py",))))
+                files=files[ctx.issue]))
         self.worker.script = {"plan": plan}
+        return {issue: self._accept(issue) for issue in files}
 
     def _roles_of(self, work_key):
         return [r["role"] for r in self._attempts(work_key)]
 
+    def _gate_ids(self, work_key):
+        return [r["gate_id"] for r in self.store.gate_request_rows(work_key)]
+
 
 class TestPlanPathsGate(PlanGateFixture):
-    """AC4 — a paths gate before implement matches the live plan's file
-    list."""
-
-    GATES = PATHS_GATE
-    FILES = {42: ("migrations/0002_add.sql", "src/a.py"),
-             43: ("src/a.py", "tests/test_a.py")}
+    """AC4 — the gates before implement read the live plan's file list,
+    after the plan, keeping the issue's labels."""
 
     def test_a_matching_plan_file_parks_and_a_non_matching_plan_proceeds(
             self):
-        matching = self._accept(42)
-        other = self._accept(43)
+        keys = self._gated(PATHS_GATE, {
+            42: ("migrations/0002_add.sql", "src/a.py"),
+            43: ("src/a.py", "tests/test_a.py")})
+        matching, other = keys[42], keys[43]
         report = self._plan_lane().tick()
         # The gate held 42 after its plan, not before it.
         self.assertEqual(self._roles_of(matching), ["plan"])
@@ -485,60 +499,36 @@ class TestPlanPathsGate(PlanGateFixture):
                          ["plan", "implementation", "review"])
         self.assertEqual(self.store.gate_request_rows(other), [])
 
-
-class TestPlanEntriesFailClosed(PlanGateFixture):
-    """AC4 — a plan entry that is a directory or a pattern cannot prove
-    the plan misses the gate, so the gate applies."""
-
-    GATES = PATHS_GATE
-    FILES = {42: ("migrations",),
-             43: ("src/*.py",),
-             44: ("src/{a,b}.py",),
-             45: ("tests/**/test_*.py",),
-             46: ("src/a?.py",)}
-
     def test_glob_and_directory_entries_fail_closed(self):
-        keys = {issue: self._accept(issue) for issue in self.FILES}
+        # A plan entry that is a directory or a pattern cannot prove the
+        # plan misses the gate, so the gate applies.
+        files = {42: ("migrations",), 43: ("src/*.py",),
+                 44: ("src/{a,b}.py",), 45: ("tests/**/test_*.py",),
+                 46: ("src/a?.py",)}
+        keys = self._gated(PATHS_GATE, files)
         self._plan_lane().tick()
         for issue, work_key in keys.items():
-            with self.subTest(entries=self.FILES[issue]):
+            with self.subTest(entries=files[issue]):
                 self.assertEqual(self._roles_of(work_key), ["plan"])
                 self.assertEqual(
                     self.store.queue_entry(work_key)["state"],
                     "awaiting-gate")
-                self.assertEqual(
-                    [r["gate_id"] for r in
-                     self.store.gate_request_rows(work_key)],
-                    ["migrations"])
-
-
-class TestPlanSizeGate(PlanGateFixture):
-    """A plan's entries never vouch for a file count."""
-
-    GATES = FILES_GATE
-    FILES = {42: ("src",), 43: ("src/a.py",)}
+                self.assertEqual(self._gate_ids(work_key), ["migrations"])
 
     def test_max_changed_files_holds_on_plan_facts(self):
-        keys = {issue: self._accept(issue) for issue in self.FILES}
+        # A plan's entries never vouch for a file count.
+        files = {42: ("src",), 43: ("src/a.py",)}
+        keys = self._gated(FILES_GATE, files)
         self._plan_lane().tick()
         for issue, work_key in keys.items():
-            with self.subTest(entries=self.FILES[issue]):
+            with self.subTest(entries=files[issue]):
                 self.assertEqual(self._roles_of(work_key), ["plan"])
-                self.assertEqual(
-                    [r["gate_id"] for r in
-                     self.store.gate_request_rows(work_key)],
-                    ["big-change"])
-
-
-class TestPlanLabelsGate(PlanGateFixture):
-    """The plan-boundary hold keeps the seam's issue labels."""
-
-    GATES = LABELS_GATE
-    FILES = {42: ("src/a.py",), 43: ("src/a.py",)}
+                self.assertEqual(self._gate_ids(work_key), ["big-change"])
 
     def test_labels_gate_after_plan_uses_issue_labels(self):
-        plain = self._accept(42)
-        labelled = self._accept(43)
+        keys = self._gated(LABELS_GATE, {42: ("src/a.py",),
+                                         43: ("src/a.py",)})
+        plain, labelled = keys[42], keys[43]
         lane = self._plan_lane()
         labels = {42: ["factory-kit"], 43: ["factory-kit", "needs-design"]}
         lane.gate_inputs = lambda work, stages, workspace=None: {
@@ -548,9 +538,87 @@ class TestPlanLabelsGate(PlanGateFixture):
                          ["plan", "implementation", "review"])
         self.assertEqual(self.store.gate_request_rows(plain), [])
         self.assertEqual(self._roles_of(labelled), ["plan"])
-        self.assertEqual(
-            [r["gate_id"] for r in self.store.gate_request_rows(labelled)],
-            ["design-needed"])
+        self.assertEqual(self._gate_ids(labelled), ["design-needed"])
+
+    def test_an_unreadable_plan_entry_fails_closed(self):
+        # A recorded plan whose entry the matchers cannot read (an empty
+        # segment) leaves the files unknown: the paths gate applies.
+        keys = self._gated(PATHS_GATE, {42: ("src/a.py",)})
+        work_key = keys[42]
+        lane = self._plan_lane()
+        work = self.store.get_work(work_key)
+        self.store.record_plan(
+            "plan-odd", work_key=work_key, generation=1,
+            binding_fingerprint=lane.plan_binding(work),
+            plan_digest="e" * 64, files=["src//a.py"],
+            plan=plan_metadata()["plan"], comment_id="77")
+        lane.tick()
+        self.assertEqual(self._roles_of(work_key), [])
+        self.assertEqual(self._gate_ids(work_key), ["migrations"])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "awaiting-gate")
+
+
+class GateRequestPlanColumnsMigration(unittest.TestCase):
+    """A store created before #108 gains the gate request plan columns
+    in place; an old request reads as bound to no plan."""
+
+    def test_old_store_migrates(self):
+        import sqlite3
+        import tempfile
+
+        from factory_kit.durable import store as durable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "old.db"
+            durable.IntakeStore(path).close()
+            db = sqlite3.connect(path)
+            for col in ("plan_id", "plan_digest",
+                        "plan_binding_fingerprint"):
+                db.execute(f"ALTER TABLE gate_requests DROP COLUMN {col}")
+            db.execute(
+                "INSERT INTO gate_requests(request_id, work_key, seq,"
+                " generation, gate_id, before_stage, binding,"
+                " policy_digest, context_fingerprint, state, issued_at,"
+                " expires_epoch, created_at, updated_at) VALUES"
+                " ('gate-old', 'w', 1, 1, 'g', 'implement', 'context',"
+                " 'p', 'fp', 'awaiting', 't', 1.0, 't', 't')")
+            db.commit()
+            db.close()
+            store = durable.IntakeStore(path)
+            self.addCleanup(store.close)
+            old = store.get_gate_request("gate-old")
+            self.assertIsNone(old["plan_id"])
+            self.assertIsNone(old["plan_digest"])
+            self.assertIsNone(old["plan_binding_fingerprint"])
+            with store.transact() as tx:
+                tx.insert_gate_request(
+                    "gate-new", work_key="w2", generation=1, gate_id="g",
+                    before_stage="implement", binding="context",
+                    policy_digest="p", issued_at="t", expires_epoch=1.0,
+                    context_fingerprint="fp", plan_id="plan-1",
+                    plan_digest="d" * 64,
+                    plan_binding_fingerprint="b" * 64)
+            self.assertEqual(store.get_gate_request("gate-new")["plan_id"],
+                             "plan-1")
+
+    def test_a_partial_plan_binding_is_refused(self):
+        import tempfile
+
+        from factory_kit.durable import store as durable
+
+        with tempfile.TemporaryDirectory() as tmp:
+            store = durable.IntakeStore(Path(tmp) / "in.db")
+            self.addCleanup(store.close)
+            with self.assertRaises(durable.IntakeStoreError):
+                with store.transact() as tx:
+                    tx.insert_gate_request(
+                        "gate-half", work_key="w", generation=1,
+                        gate_id="g", before_stage="implement",
+                        binding="context", policy_digest="p",
+                        issued_at="t", expires_epoch=1.0,
+                        context_fingerprint="fp", plan_id="plan-1")
+            self.assertIsNone(store.get_gate_request("gate-half"))
 
 
 class TestPlanApprovalIsNotMergeAuthority(PlanApprovalFixture):

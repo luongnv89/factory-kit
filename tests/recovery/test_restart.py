@@ -749,7 +749,8 @@ class TestPlanApprovalRestart(RecoveryFixture):
             verified_login=ACTOR, verdict="approve", host="t")
         self.assertEqual(out["outcome"], "approved")
 
-    def test_restart_with_pending_plan_approval_resumes_same_request(self):
+    def test_restart_with_pending_plan_approval_resumes_same_request_no_replan(
+            self):
         work_key = self._accept(42)
         request_id = self._held_after_plan(work_key)
 
