@@ -178,6 +178,43 @@ any approval pending when it lands lapses, and the registration's
 recorded digest moves at the next authorized generation. Run
 `setup upgrade` and `setup migrate` before `setup readiness`.
 
+## Triage hold — re-confirm needs-human work (#104)
+
+With `flow.stages.triage.enabled: true` (schema 2,
+`docs/decisions/declared-flow.md`), the reconcile poll triages open
+issues and stores one verdict per issue. Triage only recommends: it
+never adds the opt-in label, creates no work and grants nothing.
+
+- An opted-in issue whose stored verdict is `needs-human` is held
+  before dispatch: the work stays `pending`, its queue row reads
+  `queued` with reason `triage-needs-human`, and no attempt starts.
+  It is a hold, not a park. `agent-ready`, `needs-info`,
+  `duplicate` and no verdict dispatch as before, and with the stage
+  disabled no verdict holds anything (`tests/triage/test_reconfirm.py`).
+- **Re-confirm it.** The next tick then dispatches the work.
+
+```bash
+python3 -m factory_kit.run triage-confirm --repo /path/to/project \
+    --issue N [--actor <login>]
+```
+
+- The decider is the credential's verified GitHub login. An `--actor`
+  that differs from it (or no readable login) is denied
+  `forged-actor`; a login outside `authorization.github_actors`, or
+  one the execution policy does not authorize, `not-authorized`. An
+  issue with no stored verdict is denied `no-verdict`, and one whose
+  verdict is not `needs-human` `not-needs-human`. Each denial is a
+  typed `triage_reconfirm_denied` event; a re-confirmation is a
+  `triage_reconfirmed` event. Exit `0` re-confirmed (or already
+  re-confirmed), `1` denied, `2` when `--issue` is not a positive
+  integer.
+- A re-confirmation is bound to the verdict's title/body digest. An
+  edit that yields a new `needs-human` verdict holds the work again
+  until it is re-confirmed.
+- The lane reads the stored verdict. Between an issue edit and its
+  re-triage (a pass works at most five issues), the previous verdict
+  and its re-confirmation still apply.
+
 ## Troubleshooting quick table
 
 | Symptom | Check | Honest outcome |
@@ -189,5 +226,6 @@ recorded digest moves at the next authorized generation. Run
 | Duplicate PRs on the remote | `duplicate-remote-pr` alert | parked; resolve remote, re-recover |
 | Telegram silent | `notification_outbox` pending rows | outbox is durable; delivery retries are bounded |
 | Approval never consumed | `approval_requests.state` + `reason` | expired/invalidated rows stay auditable |
+| Work stays `pending` with queue reason `triage-needs-human` | the issue's triage verdict is `needs-human` | `triage-confirm --issue N` by an authorized login; the next tick dispatches |
 | Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
 | Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |
