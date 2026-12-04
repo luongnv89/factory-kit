@@ -617,6 +617,117 @@ class TestA7Stale(ReconcileFixture):
 # #103 — the advisory triage pass rides the open-issue poll (step a)
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# #68 — the reconciliation sender is the opt-in label's actor, never the
+#        issue author; an unreadable label actor denies by name
+# ---------------------------------------------------------------------------
+
+OUTSIDER = "outside-contributor"
+
+
+class TestLabelActorSender(ReconcileFixture):
+
+    def _delivered(self):
+        """Record every envelope the pass hands to intake."""
+        seen = []
+        deliver = self.service.deliver
+
+        def spy(fields):
+            seen.append(dict(fields))
+            return deliver(fields)
+        self.service.deliver = spy
+        return seen
+
+    def test_envelope_sender_is_label_actor_not_author(self):
+        seen = self._delivered()
+        self.issue_rows[42] = issue(42, author=OUTSIDER, labeler=ACTOR)
+        self.issue_rows[43] = issue(43, author=ACTOR, labeler=OUTSIDER)
+        self.recovery.tick()
+        senders = {f["issue"]: f["sender"] for f in seen}
+        self.assertEqual(senders, {42: ACTOR, 43: OUTSIDER})
+
+    def test_outsider_issue_labeled_by_allowlisted_actor_accepted(self):
+        self.issue_rows[42] = issue(42, author=OUTSIDER, labeler=ACTOR)
+        report = self.recovery.tick()
+        self.assertEqual(len(report["accepted"]), 1, report)
+        self.assertEqual(report["denied"], [])
+        work = self.store.work_rows()[0]
+        self.assertEqual(work["issue"], 42)
+        self.assertEqual(work["state"], "pending")
+
+    def test_allowlisted_issue_labeled_by_outsider_denied(self):
+        self.issue_rows[42] = issue(42, author=ACTOR, labeler=OUTSIDER)
+        report = self.recovery.tick()
+        self.assertEqual(report["accepted"], [])
+        self.assertEqual([d["reason"] for d in report["denied"]],
+                         ["unauthorized-actor"])
+        self.assertEqual(self.store.counts()["work"], 0)
+
+    def test_latest_labeled_event_decides(self):
+        # Labeled by the maintainer, unlabeled, then re-labeled by an
+        # outsider: the newest labeler is the one who opted in now.
+        self.issue_rows[42] = issue(42, author=ACTOR, timeline=[
+            {"label": "factory-kit", "actor": ACTOR,
+             "created_at": "2026-10-05T00:00:00Z"},
+            {"label": "factory-kit", "actor": OUTSIDER,
+             "created_at": "2026-10-05T00:30:00Z"}])
+        report = self.recovery.tick()
+        self.assertEqual([d["reason"] for d in report["denied"]],
+                         ["unauthorized-actor"])
+
+    def test_unreadable_timeline_denies_by_name_not_author(self):
+        seen = self._delivered()
+        # The author is allowlisted: falling back to them would accept.
+        self.issue_rows[42] = issue(42, author=ACTOR, labeler=ACTOR)
+        self.faults[("timeline", 42)] = "down"
+        report = self.recovery.tick()
+        self.assertEqual(report["accepted"], [])
+        self.assertEqual([d["reason"] for d in report["denied"]],
+                         ["label-actor-unavailable"])
+        self.assertEqual(seen[0]["sender"], "")
+        self.assertEqual(self.store.counts()["work"], 0)
+
+    def test_no_matching_labeled_event_denies_by_name(self):
+        # Other labels and a case variant of the opt-in label are not
+        # the opt-in event; the allowlisted author is still not used.
+        self.issue_rows[42] = issue(42, author=ACTOR, timeline=[
+            {"label": "bug", "actor": ACTOR, "created_at": "a"},
+            {"label": "Factory-Kit", "actor": ACTOR, "created_at": "b"}])
+        self.issue_rows[43] = issue(43, author=ACTOR, timeline=[
+            {"label": "factory-kit", "actor": None, "created_at": "c"}])
+        report = self.recovery.tick()
+        self.assertEqual(report["accepted"], [])
+        self.assertEqual([d["reason"] for d in report["denied"]],
+                         ["label-actor-unavailable"] * 2)
+
+    def test_timeline_fault_on_one_issue_keeps_pass_observed(self):
+        self.issue_rows[42] = issue(42)
+        self.issue_rows[43] = issue(43)
+        self.faults[("timeline", 42)] = {"kind": "rate-limit",
+                                         "retry_after": 60}
+        report = self.recovery.tick()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["polled"], 2)
+        self.assertEqual([w["issue"] for w in self.store.work_rows()],
+                         [43])
+        self.assertEqual([d["reason"] for d in report["denied"]],
+                         ["label-actor-unavailable"])
+        self.assertEqual(self.store.reconcile_watermark()["remote_state"],
+                         "fresh")
+
+    def test_known_work_unreadable_timeline_is_report_only(self):
+        work_key = self._accept(42)
+        self.issue_rows[42] = issue(42)
+        before = dict(self.store.get_work(work_key))
+        self.faults["timeline"] = "down"
+        report = self.recovery.tick()
+        self.assertIn({"issue": 42, "reason": "label-actor-unavailable"},
+                      report["denied"])
+        self.assertEqual(report["revoked"], [])
+        self.assertEqual(report["parked"], [])
+        self.assertEqual(dict(self.store.get_work(work_key)), before)
+
+
 def _triage_effective():
     """The reference manifest at schema 2 with the triage stage enabled
     as a repo would: a triage role, ``issue-triage`` approved, the
