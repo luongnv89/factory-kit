@@ -32,11 +32,21 @@ Triage only recommends: it never adds the opt-in label (the port refuses
 it), creates no work row and grants nothing. Its events carry closed
 values only, under a per-repo ``triage:<authority_key>#<issue>``
 delivery id so history export and delete scope them.
+
+Re-confirmation (#104) is the operator's authority, not triage's. While
+the stage is enabled, an opted-in issue whose stored verdict is
+``needs-human`` is held before dispatch (:func:`factory_kit.run.flow.triage_hold`)
+until :meth:`TriageService.reconfirm` records a re-confirmation by a
+verified, authorized login for that verdict's title/body digest. An
+edit that yields a new ``needs-human`` verdict has a new digest and
+needs a new re-confirmation. Re-confirming calls no remote, writes no
+label, creates no work row and records no authorization evidence.
 """
 
 from __future__ import annotations
 
 from factory_kit.config.flow import flow_of
+from factory_kit.config.schema import is_execution_authorized
 from factory_kit.durable.store import IntakeStoreError
 from factory_kit.publication.remote import LabelRefused, RemoteError
 
@@ -47,6 +57,9 @@ from .render import MARKER, render_comment
 from .routing import TriageAnswers, content_digest, route
 
 __all__ = ["DEFAULT_MAX_PER_PASS", "TriageService", "triage_stage"]
+
+#: The only verdict that holds an opted-in issue (#104).
+NEEDS_HUMAN = "needs-human"
 
 #: Issues worked per pass — engine rounds plus comment/label write
 #: retries — the bound on how long one reconcile pass spends on triage.
@@ -218,6 +231,95 @@ class TriageService:
                 context["authority_key"], number))
         report[outcome].append({"issue": number, "verdict": verdict,
                                 "comment": written["outcome"]})
+
+    # ------------------------------------------------------------------ #
+
+    def reconfirm(self, repo_id, issue, *, login, verified_login):
+        """Re-confirm an opted-in issue whose stored verdict is
+        ``needs-human``, so the lane may dispatch it (#104).
+
+        ``login`` is the presented GitHub login (the CLI's ``--actor``,
+        else the verified one); ``verified_login`` is the credential's
+        login from ``RemotePort.actor_identity``, or ``None`` when it
+        could not be read. Fails closed, in order:
+
+        - ``registration-inactive`` — no active registration (returned
+          only: there is no authority key to record an event under);
+        - ``no-actor`` — an empty or malformed login;
+        - ``forged-actor`` — no verified login, or one that differs from
+          ``login`` (ignoring case);
+        - ``not-authorized`` — ``login`` is not on
+          ``authorization.github_actors`` or the execution policy does
+          not authorize it;
+        - ``no-verdict`` / ``not-needs-human`` — nothing to re-confirm.
+
+        Each denial but the first records a typed
+        ``triage_reconfirm_denied`` event. Success records the
+        re-confirmation, bound to the stored verdict's ``issue_digest``,
+        and a ``triage_reconfirmed`` event; re-confirming the same digest
+        again returns ``already-reconfirmed`` and records nothing."""
+        if type(issue) is not int or issue < 1:
+            raise ValueError("issue must be a positive integer")
+        reg = self.registrations.get(repo_id)
+        if reg is None or reg.get("tombstone") or \
+                not reg.get("authority_key"):
+            return {"outcome": "denied", "reason": "registration-inactive",
+                    "issue": issue}
+        authority_key = reg["authority_key"]
+        row = self.store.triage_verdict(repo_id, issue)
+        login = str(login or "").strip()
+        # Lazy: approval imports execution, whose lane imports run.flow,
+        # and the driver there imports this module.
+        from factory_kit.approval.service import _GITHUB_LOGIN_RE
+        if not _GITHUB_LOGIN_RE.match(login):
+            return self._deny(authority_key, issue, "no-actor", None, row)
+        actor_ref = f"github:{login}"
+        if not verified_login or \
+                login.lower() != str(verified_login).strip().lower():
+            return self._deny(authority_key, issue, "forged-actor",
+                              actor_ref, row)
+        effective = self.configs.get(repo_id) or {}
+        allowlisted = next(
+            (str(a) for a in (effective.get("authorization") or {})
+             .get("github_actors") or () if str(a).lower() == login.lower()),
+            None)
+        if allowlisted is None or not is_execution_authorized(
+                effective, github_actor=allowlisted):
+            return self._deny(authority_key, issue, "not-authorized",
+                              actor_ref, row)
+        if row is None:
+            return self._deny(authority_key, issue, "no-verdict",
+                              actor_ref, row)
+        if row["verdict"] != NEEDS_HUMAN:
+            return self._deny(authority_key, issue, "not-needs-human",
+                              actor_ref, row)
+        actor_ref = f"github:{allowlisted}"
+        rec = self.store.record_triage_reconfirmation(
+            authority_key=authority_key, repo_id=repo_id, issue=issue,
+            issue_digest=row["issue_digest"], actor_ref=actor_ref)
+        if rec["created"]:
+            self.store.record_typed_event(
+                "triage_reconfirmed",
+                properties={"issue": issue,
+                            "issue_digest": row["issue_digest"],
+                            "verdict": row["verdict"],
+                            "actor_ref": actor_ref},
+                delivery_id=self.store.triage_delivery_id(authority_key,
+                                                          issue))
+        return {"outcome": "reconfirmed" if rec["created"]
+                else "already-reconfirmed",
+                "issue": issue, "issue_digest": row["issue_digest"],
+                "actor_ref": rec["actor_ref"]}
+
+    def _deny(self, authority_key, issue, reason, actor_ref, row):
+        self.store.record_typed_event(
+            "triage_reconfirm_denied",
+            properties={"issue": issue, "reason": reason,
+                        "actor_ref": actor_ref,
+                        "issue_digest": row["issue_digest"] if row else None,
+                        "verdict": row["verdict"] if row else None},
+            delivery_id=self.store.triage_delivery_id(authority_key, issue))
+        return {"outcome": "denied", "reason": reason, "issue": issue}
 
     def _write_label(self, number, label, labels, current):
         """Apply the verdict's label and remove the other configured

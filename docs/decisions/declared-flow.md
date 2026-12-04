@@ -86,9 +86,11 @@ flow:
 - **Order.** `order` must list every non-optional stage once, in the
   prerequisite order above; optional stages may be left out (= disabled)
   and must come before `implement`.
-- **Optional-stage implementations.** Enabling `triage` or `plan` fails
-  while its implementation is absent. #81/#82 register theirs through
-  `config.flow.registered_stage`, which is also how tests stub one.
+- **Optional-stage implementations.** Enabling `plan` fails while its
+  implementation is absent (#82). `triage` is registered (#104): when
+  enabled it is the precondition check over the stored verdict and
+  starts no worker attempt of its own. Tests stub an implementation
+  through `config.flow.registered_stage`.
 
 ### Transitions route; they never authorize
 
@@ -118,6 +120,10 @@ port. `run.flow.TransitionRouter`:
    is parked with that reason; work that is missing or not live
    (blocked, parked, quarantined, canceled, completed) is refused
    without being re-parked, so its state and queue row are unchanged.
+   The triage verdict is read from the stored verdict row, and a
+   `needs-human` one that no operator re-confirmed (#104) is a hold,
+   not a park: work about to be dispatched stays `pending` with queue
+   reason `triage-needs-human` (outcome `held`).
 
 The `when:` text is configuration, not instructions; the classifier's
 input is untrusted issue text and gets the same handling as #81.

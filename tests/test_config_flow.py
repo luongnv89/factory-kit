@@ -22,6 +22,9 @@ Issue #102 (triage, part 1 of #81) adds:
   values from before the keys existed).
 - AC6 — the optional ``runtime.roles.triage`` role.
 
+Issue #104 (triage, part 3 of #81) registers the triage implementation,
+so ``flow.stages.triage.enabled: true`` validates with no stub.
+
 Declared gates (#98, part 1 of #89):
 
 - AC1 — ``flow.gates`` validates: one table row per rejection, each
@@ -354,10 +357,6 @@ class InvalidFlowTable(unittest.TestCase):
         ("kit stage bound to a skill",
          {"stages": {"publish": {"skill": "issue-resolver"}}},
          "flow.stages.publish.skill"),
-        ("triage enabled without its implementation (#81)",
-         {"stages": {"triage": {"enabled": True,
-                                "role": "implementation"}}},
-         "flow.stages.triage.enabled"),
         ("plan enabled without its implementation (#82)",
          {"stages": {"plan": {"enabled": True,
                               "role": "implementation"}}},
@@ -395,6 +394,20 @@ class InvalidFlowTable(unittest.TestCase):
         self.assertIsNone(flow.stage_implementation("plan"))
         with self.assertRaises(schema.ConfigError):
             schema.validate(v2(flow_group=group))
+
+    def test_triage_is_registered_so_enabling_it_validates(self):
+        # #104 registers the triage implementation: no stub needed, and
+        # a test stub never outlives its block.
+        group = {"stages": {"triage": {"enabled": True,
+                                       "role": "implementation"}}}
+        static = flow.stage_implementation("triage")
+        self.assertIsNotNone(static)
+        eff = schema.validate(v2(flow_group=group))
+        self.assertEqual(flow.sequence(eff)[:2], ("triage", "implement"))
+        with flow.registered_stage("triage", "test-stub"):
+            self.assertEqual(flow.stage_implementation("triage"),
+                             "test-stub")
+        self.assertEqual(flow.stage_implementation("triage"), static)
 
     def test_enabled_optional_stage_needs_a_declared_role(self):
         # plan has no pinned role, so only the runtime.roles membership

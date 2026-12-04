@@ -134,7 +134,7 @@ endpoint:
 #     no role or skill, fixed relative order, never disabled.
 #   - Mandatory: implement, review, verify, approve, merge. Only the
 #     optional triage (#81) and plan (#82) stages may be disabled or
-#     skipped, and they stay disabled until their implementation lands.
+#     skipped; plan stays disabled until its implementation lands.
 #   - A transition's "when" is a closed yes/no question. It only routes:
 #     the target stage still checks authorization, the generation fence
 #     and the triage verdict, and parks live work if they fail. A
@@ -162,6 +162,9 @@ endpoint:
 #     issues, keeps one triage comment per issue up to date in place and
 #     applies the verdict's label. An engine error, timeout or
 #     unparseable reply answers unknown and routes to needs-human.
+#     While it is enabled (#104), an opted-in issue whose verdict is
+#     needs-human stays pending until an authorized operator runs
+#       python3 -m factory_kit.run triage-confirm --repo <path> --issue N
 #   - flow.gates (#89) names who must approve before a stage when a
 #     change matches. Each gate is a named map with these keys:
 #       paths — non-empty list of globs over the changed files. "**" as

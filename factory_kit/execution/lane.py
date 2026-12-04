@@ -35,6 +35,14 @@ work in the ``awaiting-gate`` queue state (``gate:lane:<stage>``) without
 changing its state, so it is skipped until every request is decided; a
 rejected or lapsed gate parks it (:meth:`GateService.hold`).
 
+Triage hold (#104): while the triage stage is enabled, pending work
+whose issue's stored verdict is ``needs-human`` is not eligible until an
+operator re-confirms that verdict (:func:`factory_kit.run.flow.triage_hold`).
+It stays ``pending`` with the queue reason ``triage-needs-human``; it is
+checked before any gate, so a held row mints no gate request and starts
+no attempt, and it is not a park — the pass after the re-confirmation
+dispatches it.
+
 All durable transitions go through :class:`IntakeStore` — one
 ``BEGIN IMMEDIATE`` commit per claim/fence/finish, so the
 acknowledgement ordering the spike proved holds here too.
@@ -139,6 +147,39 @@ class ExecutionLane:
         return self.registrations.get(repo_id)
 
     def eligible_work(self):
+        """Ready work (:meth:`_ready_work`) that no triage hold keeps
+        back (#104), in FIFO order."""
+        return [w for w in self._ready_work()
+                if self._triage_hold(w) is None]
+
+    def _triage_hold(self, work):
+        """The queue reason a triage ``needs-human`` verdict holds
+        ``work`` with, or ``None`` (:func:`_run_flow.triage_hold`)."""
+        return _run_flow.triage_hold(
+            self.store, self.configs.get(work["repo_id"]), work)
+
+    def _mark_triage_holds(self, report):
+        """Write the hold of every ready row a triage verdict keeps back
+        (#104): the queue row reads ``queued`` / ``triage-needs-human``
+        (rewritten only when it differs), an ``active`` row from the
+        activation crash window returns to ``pending``, and the row is
+        reported under ``held``."""
+        for work in self._ready_work():
+            reason = self._triage_hold(work)
+            if reason is None:
+                continue
+            work_key = work["work_key"]
+            if work["state"] == "active":
+                self.store.set_work_state(work_key, "pending")
+            queued = self.store.queue_entry(work_key) or {}
+            if queued.get("state") != "queued" or \
+                    queued.get("reason") != reason or \
+                    queued.get("detail") is not None:
+                self._mark_queued(work_key, "queued", reason=reason)
+            report["held"].append({"work_key": work_key,
+                                   "reason": reason})
+
+    def _ready_work(self):
         """Ready work in FIFO order: intake-accepted, task association
         bound, bound to the registration's *active* generation, not
         fenced, and not under a pause boundary (``requested`` or
@@ -264,8 +305,11 @@ class ExecutionLane:
         (the leftover rows stay eligible, never consumed)."""
         report = {"dispatched": [], "queued": [], "blocked": [],
                   "completed": [], "parked": [], "paused": [],
-                  "gated": []}
+                  "gated": [], "held": []}
         gated = set()       # held or parked by a gate in this pass
+        # Triage holds first: a held row is never eligible, so it mints
+        # no gate request and the occupied-lane rewrite never touches it.
+        self._mark_triage_holds(report)
         while True:
             eligible = [w for w in self.eligible_work()
                         if w["work_key"] not in gated]
@@ -311,6 +355,11 @@ class ExecutionLane:
                          "waiting": gate.get("waiting") or []})
                     continue
             result = self._dispatch(work)
+            if result.get("final") == "held":
+                gated.add(work["work_key"])
+                report["held"].append({"work_key": work["work_key"],
+                                       "reason": result["reason"]})
+                continue
             report["dispatched"].append(work["work_key"])
             entry = {"work_key": work["work_key"],
                      "outcome": result["outcome"],
@@ -333,6 +382,11 @@ class ExecutionLane:
         if effective is None or reg is None:
             return self._block(work, "config-unavailable",
                                "no effective config/registration")
+        # A triage hold re-read before activation (#104): a verdict
+        # recorded since the eligibility read still keeps the work back.
+        held = self._triage_hold(self.store.get_work(work_key) or work)
+        if held is not None:
+            return {"outcome": "held", "reason": held, "final": "held"}
 
         # Bind to the registration's *current* active generation; a
         # superseded or drifted row never dispatches (A5). Superseded

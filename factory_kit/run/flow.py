@@ -16,12 +16,24 @@ this module is what the driver reads from it:
 - :func:`gate_hold_reason` / :func:`gate_hold` — the queue reason that
   records which side holds ``awaiting-gate`` work (the lane or the
   driver) and before which stage.
+- :func:`triage_hold` — the one triage eligibility hold (#104) the lane
+  and the router share: while the triage stage is enabled, work about to
+  be dispatched whose issue's stored verdict is ``needs-human`` waits
+  until an operator re-confirms that verdict
+  (:meth:`factory_kit.triage.service.TriageService.reconfirm`). The work
+  stays ``pending`` with the queue reason ``triage-needs-human``; no
+  attempt starts and no queue state is added. A hold is not a park:
+  nothing re-admits a parked row, while a held row dispatches on the
+  next pass after the re-confirmation.
 - :class:`TransitionRouter` — evaluates a stage's declared transitions.
   A ``when:`` rule is a closed yes/no question for a classifier port;
   its answer is recorded as a typed ``flow_transition_decided`` event
   and only *routes*. The target stage then checks its own
   deterministic preconditions and refuses before any attempt starts
-  when they fail: live work parks with a named reason; work that is
+  when they fail: a durable triage hold (:func:`triage_hold`) keeps
+  the work ``pending`` (``held``), other live work parks with a named
+  reason — including a ``needs-human`` verdict passed in with no
+  stored one behind it, which no lane pass would hold; work that is
   missing or no longer live (blocked, parked, quarantined, canceled,
   completed) is refused without being re-parked, so a terminal or
   contained state is never overwritten. A
@@ -45,12 +57,14 @@ __all__ = [
     "GATE_OWNERS",
     "LIVE_STATES",
     "ANSWERS",
+    "TRIAGE_HOLD_REASON",
     "TransitionRouter",
     "driver_stages",
     "gate_hold",
     "gate_hold_reason",
     "parse_answer",
     "post_lane_states",
+    "triage_hold",
 ]
 
 #: Agent stages the execution lane owns end to end (dispatch + attempts).
@@ -82,6 +96,10 @@ ANSWERS = ("yes", "no", "unknown")
 
 #: Work states a stage may start from; every other state is not live.
 LIVE_STATES = ("pending", "active")
+
+#: The queue reason of work a triage ``needs-human`` verdict holds
+#: (#104), and the precondition reason the router reports for it.
+TRIAGE_HOLD_REASON = "triage-needs-human"
 
 #: Longest classifier reference recorded on an event.
 _REF_MAX = 120
@@ -121,6 +139,41 @@ def gate_hold(queue):
             parts[1] in GATE_OWNERS and parts[2]:
         return parts[1], parts[2]
     return "driver", None
+
+
+def _fresh(store, work):
+    """Whether ``work`` is about to be freshly dispatched: ``pending``,
+    or ``active`` with no attempt record."""
+    if work.get("state") == "pending":
+        return True
+    return work.get("state") == "active" and \
+        store.count_attempts(work["work_key"]) == 0
+
+
+def triage_hold(store, effective, work):
+    """``TRIAGE_HOLD_REASON`` when the triage stage holds ``work``, else
+    ``None`` (#104).
+
+    Only while ``triage`` is an enabled stage of ``effective``'s flow,
+    and only for work about to be freshly dispatched — ``pending``, or
+    ``active`` with no attempt record (the activation crash window).
+    In-flight work, including a review-session gate hold, is never
+    held. The work's issue must have a stored verdict of
+    ``needs-human`` with no re-confirmation recorded for that verdict's
+    digest. The stored verdict is the only source: a work row carries
+    no live title/body digest, so between an issue edit and its
+    re-triage the previous verdict (and its re-confirmation) stands."""
+    if work is None or effective is None or \
+            "triage" not in _flow.sequence(effective) or \
+            not _fresh(store, work):
+        return None
+    verdict = store.triage_verdict(work["repo_id"], work["issue"])
+    if verdict is None or verdict["verdict"] != "needs-human":
+        return None
+    if store.triage_reconfirmation(work["repo_id"], work["issue"],
+                                   verdict["issue_digest"]) is not None:
+        return None
+    return TRIAGE_HOLD_REASON
 
 
 def parse_answer(raw):
@@ -178,6 +231,19 @@ class TransitionRouter:
         "target", "reason", ...}`` for live work and ``{"outcome":
         "refused", ...}`` (no state change) for work that is missing or
         not live; ``target`` is ``None`` past the end of the flow.
+
+        A ``triage-needs-human`` refusal backed by the durable hold
+        (:func:`triage_hold`: a stored, unconfirmed ``needs-human``
+        verdict on work about to be freshly dispatched) is an
+        eligibility hold, not a park (#104): ``{"outcome": "held",
+        "reason": "triage-needs-human", ...}``. The work is left (or, from
+        the activation crash window, put back) ``pending`` with queue
+        reason ``triage-needs-human``; the lane skips it on the same
+        stored verdict and dispatches it once that verdict is
+        re-confirmed. A ``needs-human`` ``triage_verdict`` argument
+        with no durable hold behind it — no stored verdict, or work
+        already in flight — parks, since nothing would keep the lane
+        from dispatching it.
         """
         seq = _flow.sequence(self.effective)
         if from_stage not in seq:
@@ -211,6 +277,11 @@ class TransitionRouter:
                     # Never overwrite a terminal/contained state.
                     self._log(f"{work_key}: {refused} (not re-parked)")
                     return {"outcome": "refused", "reason": refused,
+                            **result}
+                if reason == TRIAGE_HOLD_REASON and triage_hold(
+                        self.store, self.effective, work) is not None:
+                    self._hold(work)
+                    return {"outcome": "held", "reason": reason,
                             **result}
                 self._park_fn(work_key, refused,
                               f"the {target!r} stage refused: {reason}")
@@ -267,8 +338,11 @@ class TransitionRouter:
         Read from durable rows and typed values only: the work exists
         and is live, execution is opted in and the work carries its
         authorization evidence, its generation is the registration's
-        active one and is not fenced, and a triage verdict (when one
-        exists) is not ``needs-human``."""
+        active one and is not fenced, and no triage verdict holds it:
+        neither the durable hold (:func:`triage_hold`) nor a
+        ``triage_verdict`` of ``needs-human``. The argument can only add
+        that block — any other value never clears a stored,
+        unconfirmed ``needs-human``."""
         work = self.store.get_work(work_key)
         if work is None:
             return False, "work-missing"
@@ -286,9 +360,32 @@ class TransitionRouter:
         fence = self.store.fence_state(work_key)
         if fence and fence.get("fenced"):
             return False, "generation-fenced"
-        if triage_verdict == "needs-human":
-            return False, "triage-needs-human"
+        if triage_verdict == "needs-human" or \
+                triage_hold(self.store, self.effective, work) is not None:
+            return False, TRIAGE_HOLD_REASON
         return True, None
+
+    def _hold(self, work):
+        """Record a triage hold as the lane does: an ``active`` row from
+        the activation crash window returns to ``pending``, and the
+        queue entry reads ``queued`` / ``triage-needs-human`` —
+        written only when it differs, so a repeated hold rewrites
+        nothing."""
+        revert = work.get("state") == "active"
+        queued = self.store.queue_entry(work["work_key"]) or {}
+        requeue = not (queued.get("state") == "queued" and
+                       queued.get("reason") == TRIAGE_HOLD_REASON and
+                       queued.get("detail") is None)
+        if not revert and not requeue:
+            return
+        with self.store.transact() as tx:
+            if revert:
+                tx.set_work_state(work["work_key"], "pending")
+            if requeue:
+                tx.enqueue_work(work["work_key"], tx.next_seq(),
+                                state="queued",
+                                reason=TRIAGE_HOLD_REASON)
+        self._log(f"{work['work_key']}: held — {TRIAGE_HOLD_REASON}")
 
     def _park(self, work_key, reason, detail):
         with self.store.transact() as tx:

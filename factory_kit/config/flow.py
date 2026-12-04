@@ -163,9 +163,12 @@ DEFAULT_FLOW = {
 # Optional-stage implementations (#81 triage, #82 plan)
 # --------------------------------------------------------------------------
 
-#: stage -> owner reference. Empty until #81/#82 land; enabling an
-#: optional stage with no registered implementation fails validation.
-_IMPLEMENTATIONS = {}
+#: stage -> owner reference. Triage is implemented (#81: the advisory
+#: pass, and the lane's ``needs-human`` hold until an operator
+#: re-confirms — the stage itself starts no worker attempt); plan is not
+#: yet (#82). Enabling an optional stage with no registered
+#: implementation fails validation.
+_IMPLEMENTATIONS = {"triage": "factory_kit.triage (#81)"}
 
 
 def stage_implementation(stage):
@@ -178,8 +181,10 @@ def stage_implementation(stage):
 def registered_stage(stage, owner):
     """Register ``owner`` as ``stage``'s implementation for the block.
 
-    The registry is how #81/#82 make their stage enableable; tests use
-    the context manager so a stub never outlives the test."""
+    The registry is how an optional stage becomes enableable (triage is
+    registered statically, #81; plan awaits #82); tests use the context
+    manager so a stub never outlives the test, and the static entry is
+    restored after it."""
     if stage not in OPTIONAL_STAGES:
         raise ValueError(f"only optional stages register an "
                          f"implementation, not {stage!r}")

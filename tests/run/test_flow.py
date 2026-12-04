@@ -7,15 +7,21 @@
 - AC6/AC7 — a ``when:`` answer is recorded as a typed
   ``flow_transition_decided`` event and only routes: a target stage
   whose deterministic preconditions fail (not authorized, triage
-  ``needs-human``, fenced or superseded generation) refuses, the work
-  parks with a named reason, and no attempt starts.
+  ``needs-human`` passed in with no stored verdict, fenced or
+  superseded generation) refuses, the work parks with a named reason,
+  and no attempt starts.
+- #104 — a stored triage ``needs-human`` verdict is an eligibility
+  hold, not a park: it holds work about to be dispatched (the
+  ``triage_verdict`` argument can only add the block), the work stays
+  ``pending`` with queue reason ``triage-needs-human`` and is not
+  eligible for the lane, and a re-confirmed verdict routes.
 - AC8 — a classifier error, timeout or unparseable answer takes the
   full, non-skipping path.
 
 The router runs over the same wired driver world as
-``tests/run/test_driver.py``, with a scripted classifier port. The
-optional stages it routes out of (triage, plan) have no implementation
-yet (#81/#82), so the tests register a stub for the validation step.
+``tests/run/test_driver.py``, with a scripted classifier port. The plan
+stage has no implementation yet (#82), so the tests register a stub for
+the validation step.
 """
 
 import copy
@@ -32,6 +38,8 @@ from factory_kit.config import flow, schema, yamlmini  # noqa: E402
 from factory_kit.run import driver as driver_mod  # noqa: E402
 from factory_kit.run import flow as run_flow  # noqa: E402
 from factory_kit.run.driver import Driver  # noqa: E402
+
+from factory_kit.triage.routing import TriageAnswers, content_digest  # noqa: E402,E501
 
 from tests.run.test_driver import MANIFEST, DriverWorld  # noqa: E402
 
@@ -372,6 +380,19 @@ class TargetPreconditions(RouterWorld):
                 self.assertEqual(self.store.count_attempts(work_key), 0)
                 self.assertEqual(self.worker.calls, calls_before)
 
+    def test_in_flight_work_still_parks_on_a_needs_human_argument(self):
+        # Not a fresh dispatch, so not a triage hold: today's park.
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.assertGreater(self.store.count_attempts(work_key), 0)
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="needs-human")
+        self.assertEqual(out["outcome"], "parked")
+        self.assertEqual(out["reason"],
+                         "flow-refused:implement:triage-needs-human")
+        self.assertEqual(self.store.get_work(work_key)["state"], "parked")
+
     def test_preconditions_hold_for_a_live_authorized_work(self):
         work_key = self._accept(42)
         drv = self._router_driver(ScriptedClassifier("yes"))
@@ -380,6 +401,195 @@ class TargetPreconditions(RouterWorld):
         self.assertEqual(out["outcome"], "routed")
         self.assertEqual(self.store.get_work(work_key)["state"],
                          "pending")
+
+
+class TriageHoldRouting(RouterWorld):
+    """#104 — a stored ``needs-human`` holds before dispatch; it is not
+    a park. The lane is bound to the router's flow, so its eligibility
+    reads the same hold."""
+
+    def _router_driver(self, classifier):
+        drv = super()._router_driver(classifier)
+        self.services.lane.configs[self.repo_id] = self.flow_eff
+        return drv
+
+    def _eligible(self):
+        return [w["work_key"] for w in self.services.lane.eligible_work()]
+
+    def _verdict(self, issue, verdict="needs-human", body="b"):
+        authority = self.registrations.get(self.repo_id)["authority_key"]
+        return self.store.record_triage_verdict(
+            authority_key=authority, repo_id=self.repo_id, issue=issue,
+            issue_digest=content_digest("t", body),
+            answers=TriageAnswers.unknown(), verdict=verdict,
+            engine_ref="scripted")
+
+    def _assert_held(self, work_key, out):
+        self.assertEqual(out["outcome"], "held")
+        self.assertEqual(out["reason"], "triage-needs-human")
+        self.assertEqual(out["target"], "implement")
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "pending")
+        self.assertIsNone(work["parked_reason"])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual((queued["state"], queued["reason"]),
+                         ("queued", "triage-needs-human"))
+        self.assertEqual(self.store.count_attempts(work_key), 0)
+        # The lane reads the same durable hold: it does not dispatch.
+        self.assertNotIn(work_key, self._eligible())
+
+    def test_a_needs_human_argument_alone_parks(self):
+        # No stored verdict, so no lane pass would hold the work: a hold
+        # would let the next tick dispatch it. It parks, as before #104.
+        work_key = self._accept(42)
+        calls_before = self.worker.calls
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="needs-human")
+        self.assertEqual(out["outcome"], "parked")
+        self.assertEqual(out["reason"],
+                         "flow-refused:implement:triage-needs-human")
+        self.assertEqual(self.store.get_work(work_key)["state"], "parked")
+        self.assertEqual(self.store.count_attempts(work_key), 0)
+        self.assertEqual(self.worker.calls, calls_before)
+        self.assertNotIn(work_key, self._eligible())
+
+    def test_the_stored_verdict_holds_pending_work(self):
+        work_key = self._accept(42)
+        self._verdict(42)
+        calls_before = self.worker.calls
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="needs-human")
+        self._assert_held(work_key, out)
+        self.assertEqual(self.worker.calls, calls_before)
+        [event] = self._decisions(work_key)
+        self.assertEqual((event["answer"], event["route"]),
+                         ("yes", "skip"))
+
+    def test_a_hold_returns_an_unclaimed_active_row_to_pending(self):
+        # The activation crash window: active with no attempt record.
+        work_key = self._accept(42)
+        self._verdict(42)
+        self.store.set_work_state(work_key, "active")
+        self.assertEqual(self.store.count_attempts(work_key), 0)
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s")
+        self._assert_held(work_key, out)
+
+    def test_the_stored_verdict_holds_without_an_argument(self):
+        work_key = self._accept(42)
+        self._verdict(42)
+        drv = self._router_driver(ScriptedClassifier("no"))
+        out = drv.route(work_key, "triage", subject="s")
+        self.assertEqual(out["target"], "plan")
+        self.assertEqual(out["outcome"], "held")
+        self.assertEqual(self.store.get_work(work_key)["state"], "pending")
+
+    def test_an_argument_cannot_clear_a_stored_needs_human(self):
+        work_key = self._accept(42)
+        self._verdict(42)
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s",
+                        triage_verdict="agent-ready")
+        self._assert_held(work_key, out)
+
+    def _next_seq(self):
+        with self.store.transact() as tx:
+            return tx.next_seq()
+
+    def test_a_repeated_hold_rewrites_nothing(self):
+        work_key = self._accept(42)
+        self._verdict(42)
+        drv = self._router_driver(ScriptedClassifier("yes", "yes"))
+        start = self._next_seq()
+        drv.route(work_key, "triage", subject="s")
+        first = self._next_seq()
+        before = self.store.queue_rows()
+        out = drv.route(work_key, "triage", subject="s")
+        second = self._next_seq()
+        self._assert_held(work_key, out)
+        self.assertEqual(self.store.queue_rows(), before)
+        # The first hold wrote the queue row; the second wrote only its
+        # decision event.
+        self.assertEqual(second - first, first - start - 1)
+
+    def test_a_reconfirmed_verdict_routes(self):
+        work_key = self._accept(42)
+        row = self._verdict(42)
+        self.store.record_triage_reconfirmation(
+            authority_key=row["authority_key"], repo_id=self.repo_id,
+            issue=42, issue_digest=row["issue_digest"],
+            actor_ref="github:luongnv89")
+        drv = self._router_driver(ScriptedClassifier("yes"))
+        out = drv.route(work_key, "triage", subject="s")
+        self.assertEqual(out["outcome"], "routed")
+        self.assertIn(work_key, self._eligible())
+
+    def test_other_verdicts_route(self):
+        for issue, verdict in enumerate(
+                ("agent-ready", "needs-info", "duplicate"), start=50):
+            with self.subTest(verdict=verdict):
+                work_key = self._accept(issue)
+                self._verdict(issue, verdict)
+                drv = self._router_driver(ScriptedClassifier("yes"))
+                out = drv.route(work_key, "triage", subject="s")
+                self.assertEqual(out["outcome"], "routed")
+
+    def test_a_disabled_triage_stage_holds_nothing(self):
+        work_key = self._accept(42)
+        self._verdict(42)
+        out = self.driver.route(work_key, "implement")
+        self.assertEqual((out["outcome"], out["target"]),
+                         ("routed", "review"))
+
+
+class TriageStageInTheDriver(DriverWorld):
+    """#104 — the composed driver with the triage stage enabled: the
+    reconcile pass stores the verdict, the tick holds the work, the
+    stage view reads it, and a re-confirmation lets the next tick
+    dispatch it. The enabled stage starts no worker session."""
+
+    def _effective(self):
+        raw = yamlmini.load_file(MANIFEST)
+        raw["factory_kit"] = 2
+        # The scripted engine with no script answers every question
+        # unknown, which routes to needs-human.
+        raw["flow"] = {"stages": {"triage": {
+            "enabled": True, "role": "review", "engine": "scripted"}}}
+        return schema.validate(raw)
+
+    def test_held_through_a_tick_then_dispatched_once_reconfirmed(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            self.store.triage_verdict(self.repo_id, 42)["verdict"],
+            "needs-human")
+        self.assertEqual(report["lane"]["held"],
+                         [{"work_key": work_key,
+                           "reason": "triage-needs-human"}])
+        self.assertEqual(report["lane"]["dispatched"], [])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual((queued["state"], queued["reason"]),
+                         ("queued", "triage-needs-human"))
+        self.assertEqual(self.store.get_work(work_key)["state"], "pending")
+        self.assertEqual(self.worker.calls, 0)
+        view = self.driver.stage_view()
+        self.assertIn(work_key, json.dumps(view, default=str))
+
+        out = self.services.triage.reconfirm(
+            self.repo_id, 42, login="luongnv89",
+            verified_login="luongnv89")
+        self.assertEqual(out["outcome"], "reconfirmed")
+        report = self.driver.tick()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertEqual(
+            [r["role"] for r in self.store.attempt_record_rows(work_key)],
+            ["implementation", "review"])
+        self.assertIn("review", [s["stage"] for s in
+                                 report["stages"][work_key]])
 
 
 if __name__ == "__main__":

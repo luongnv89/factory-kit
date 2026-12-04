@@ -139,6 +139,15 @@ Tables:
   ``authority_key``, and their events (``triage_verdict_recorded``,
   ``triage_comment_upserted``) by the ``triage:<authority_key>#<issue>``
   delivery id they are recorded under.
+- ``triage_reconfirmations`` — an operator's re-confirmation of an
+  opted-in issue whose verdict is ``needs-human`` (#104, part 3 of
+  #81): one row per (``repo_id``, ``issue``, ``issue_digest``), so it
+  is bound to the verdict's title/body digest and an edit that yields a
+  new ``needs-human`` verdict needs a new one. It records the verified
+  actor reference (``github:<login>``) and a timestamp only. Scoped like
+  ``triage_verdicts``: by ``authority_key``, its events
+  (``triage_reconfirmed``, ``triage_reconfirm_denied``) by the triage
+  delivery id.
 - ``gate_requests`` / ``gate_decisions`` — declared flow gate approvals
   (#99, part 2 of #89), a track separate from ``approval_requests``: a
   request binds work key, generation, gate id and ``policy_digest``
@@ -840,6 +849,20 @@ CREATE TABLE IF NOT EXISTS triage_verdicts(
     PRIMARY KEY(repo_id, issue));
 CREATE INDEX IF NOT EXISTS triage_verdicts_by_authority
     ON triage_verdicts(authority_key);
+
+-- #104 — an operator re-confirmation of a needs-human verdict, bound
+-- to the verdict's title/body digest. One row per digest, never edited.
+CREATE TABLE IF NOT EXISTS triage_reconfirmations(
+    repo_id TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    authority_key TEXT NOT NULL,
+    issue_digest TEXT NOT NULL,
+    actor_ref TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY(repo_id, issue, issue_digest));
+CREATE INDEX IF NOT EXISTS triage_reconfirmations_by_authority
+    ON triage_reconfirmations(authority_key);
 
 -- #99 — declared flow gate approvals (part 2 of #89). A track of its
 -- own, never rows in approval_requests/approval_decisions: every live
@@ -4077,9 +4100,11 @@ class IntakeStore:
                     "comment_digest", "seq", "created_at", "updated_at")
 
     #: Event kinds recorded per triaged issue, under the
-    #: :meth:`triage_delivery_id` delivery id (#103).
+    #: :meth:`triage_delivery_id` delivery id (#103, #104).
     TRIAGE_EVENT_KINDS = ("triage_verdict_recorded",
-                          "triage_comment_upserted")
+                          "triage_comment_upserted",
+                          "triage_reconfirmed",
+                          "triage_reconfirm_denied")
 
     @staticmethod
     def triage_delivery_id(authority_key, issue):
@@ -4120,6 +4145,65 @@ class IntakeStore:
         if row is None or row["issue_digest"] != issue_digest:
             return None
         return row
+
+    # -- triage re-confirmations (#104) --------------------------------------
+
+    _RECONFIRM_COLS = ("repo_id", "issue", "authority_key", "issue_digest",
+                       "actor_ref", "seq", "created_at")
+
+    def record_triage_reconfirmation(self, *, authority_key, repo_id,
+                                     issue, issue_digest, actor_ref):
+        """Record an operator's re-confirmation of a ``needs-human``
+        verdict, bound to the verdict's ``issue_digest`` (#104).
+
+        Idempotent per digest: when a row for (``repo_id``, ``issue``,
+        ``issue_digest``) exists it is returned unchanged with
+        ``created=False``; otherwise the new row with ``created=True``.
+        The caller has already authorized the actor; this only refuses
+        malformed values."""
+        if type(issue) is not int or issue < 1:
+            raise IntakeStoreError("triage re-confirmation needs a "
+                                   "positive integer issue number")
+        for name, value in (("authority_key", authority_key),
+                            ("repo_id", repo_id),
+                            ("actor_ref", actor_ref)):
+            if not isinstance(value, str) or not value:
+                raise IntakeStoreError(
+                    f"triage re-confirmation needs a non-empty {name}")
+        if not isinstance(issue_digest, str) or \
+                len(issue_digest) != 64 or \
+                any(c not in "0123456789abcdef" for c in issue_digest):
+            raise IntakeStoreError("triage re-confirmation needs a "
+                                   "sha256 issue_digest (content_digest)")
+        with self.transact() as tx:
+            existing = tx._q(
+                f"SELECT {','.join(self._RECONFIRM_COLS)}"
+                " FROM triage_reconfirmations"
+                " WHERE repo_id=? AND issue=? AND issue_digest=?",
+                (repo_id, issue, issue_digest)).fetchone()
+            if existing is not None:
+                return {**dict(zip(self._RECONFIRM_COLS, existing)),
+                        "created": False}
+            tx._q(
+                "INSERT INTO triage_reconfirmations(repo_id,issue,"
+                "authority_key,issue_digest,actor_ref,seq,created_at)"
+                " VALUES(?,?,?,?,?,?,?)",
+                (repo_id, issue, authority_key, issue_digest, actor_ref,
+                 tx.next_seq(), _utcnow()))
+        return {**self.triage_reconfirmation(repo_id, issue,
+                                             issue_digest),
+                "created": True}
+
+    def triage_reconfirmation(self, repo_id, issue, issue_digest):
+        """The re-confirmation recorded for this exact verdict digest,
+        or ``None``."""
+        row = self._q(
+            f"SELECT {','.join(self._RECONFIRM_COLS)}"
+            " FROM triage_reconfirmations"
+            " WHERE repo_id=? AND issue=? AND issue_digest=?",
+            (repo_id, int(issue), issue_digest)).fetchone()
+        return None if row is None else dict(zip(self._RECONFIRM_COLS,
+                                                  row))
 
     def triage_verdict_rows(self, authority_key=None):
         """Every stored verdict row, or one repo identity's."""
@@ -4175,7 +4259,8 @@ class IntakeStore:
     # ``publication_intents.authority_key``). ``triage_verdicts`` exist
     # before any work row (triage runs before opt-in), so they scope by
     # their own ``authority_key`` column — a repo with verdicts and no
-    # work still exports and deletes them.
+    # work still exports and deletes them; so do
+    # ``triage_reconfirmations`` (#104).
     #
     # Deliberately out of scope — shared/global rows a single
     # registration never owned: ``meta`` (the sequence), ``lane_state``
@@ -4278,9 +4363,9 @@ class IntakeStore:
         seen = {r["seq"] for r in tables["events"]}
         tables["events"] += [r for r in self._triage_events(authority_key)
                              if r["seq"] not in seen]
-        tables["triage_verdicts"] = [
-            r for r in self._rows("triage_verdicts")
-            if r.get("authority_key") == authority_key]
+        for table in ("triage_verdicts", "triage_reconfirmations"):
+            tables[table] = [r for r in self._rows(table)
+                             if r.get("authority_key") == authority_key]
         return {"authority_key": authority_key,
                 "exported_at": _utcnow(),
                 "work_keys": sorted(work_keys),
@@ -4346,7 +4431,7 @@ class IntakeStore:
             # row naming this authority goes (the work-scoped halves
             # were already covered when work_keys was non-empty).
             for table in ("publication_intents", "control_records",
-                          "triage_verdicts"):
+                          "triage_verdicts", "triage_reconfirmations"):
                 cur = self._q(
                     f"DELETE FROM {table} WHERE authority_key=?",
                     (authority_key,))

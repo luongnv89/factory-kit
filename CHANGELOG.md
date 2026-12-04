@@ -40,6 +40,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `write_triage_labels`, which refuses the opt-in label. Adds the
   `triage_comment_upserted` event kind and a `cause` on
   `triage_verdict_recorded`. Disabled (the default), nothing changes.
+- Triage hold and re-confirmation (#104, part 3 of #81): the triage
+  implementation is registered, so `flow.stages.triage.enabled: true`
+  validates; the enabled stage starts no worker attempt of its own. While
+  it is enabled, an opted-in issue whose stored verdict is `needs-human`
+  stays `pending` with queue reason `triage-needs-human` and is not
+  dispatched until an authorized operator runs
+  `python3 -m factory_kit.run triage-confirm --repo … --issue N` with the
+  credential's verified login. The re-confirmation is bound to the
+  verdict's title/body digest (a durable `triage_reconfirmations` table
+  that rides history export and delete), so an edit that yields a new
+  `needs-human` verdict holds the work again. Other verdicts, and a
+  disabled stage, dispatch as before. The flow router reads the stored
+  verdict too and returns `held` instead of parking (a `needs-human`
+  passed to it with no stored verdict behind it still parks). Adds the
+  `triage_reconfirmed` and `triage_reconfirm_denied` event kinds.
 - Declared gates (#98, part 1 of #89): `flow.gates.<id>` validates
   `paths`, `labels`, `max_changed_lines`, `max_changed_files`, `when`,
   `before` and `require`, and declared gates are in the effective flow and
