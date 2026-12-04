@@ -636,6 +636,38 @@ class TestGateHolds(StageFixture):
         text = views.render_stage_text(view)
         self.assertIn("gate-expired", text)
 
+    def test_a_plan_approval_shows_as_awaiting_plan_approval(self):
+        # #108: the reserved plan-approval gate, undecided, after the plan.
+        self.at(NOW - 3000)
+        key = self.work(47, "active")
+        rid = self.gate_request(key, "plan-approval", "implement",
+                                NOW - 400, NOW + 3600)
+        self.store.enqueue_work(key, 1, state="awaiting-gate",
+                                reason="gate:lane:implement", detail=rid)
+        other = self.held_before_implement(48, NOW + 3600)
+        view = self.view()
+        item = self.item(view, key)
+        self.assertEqual(item["stage"], "implement")
+        self.assertTrue(item["awaiting_plan_approval"])
+        self.assertEqual(item["gate_requests"], [rid])
+        self.assertFalse(self.item(view, other)["awaiting_plan_approval"])
+        lines = views.render_stage_text(view).splitlines()
+        [line] = [ln for ln in lines if key in ln]
+        self.assertIn("awaiting plan approval", line)
+        [line] = [ln for ln in lines if other in ln]
+        self.assertNotIn("awaiting plan approval", line)
+
+    def test_an_approved_plan_approval_no_longer_awaits(self):
+        self.at(NOW - 3000)
+        key = self.work(49, "active")
+        rid = self.gate_request(key, "plan-approval", "implement",
+                                NOW - 400, NOW + 3600, state="approved")
+        self.store.enqueue_work(key, 1, state="awaiting-gate",
+                                reason="gate:lane:implement", detail=rid)
+        item = self.item(self.view(), key)
+        self.assertFalse(item["awaiting_plan_approval"])
+        self.assertEqual(item["gate_requests"], [rid])
+
 
 if __name__ == "__main__":
     unittest.main()
