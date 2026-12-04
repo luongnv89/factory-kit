@@ -43,6 +43,7 @@ if str(ROOT) not in sys.path:
 
 from factory_kit.config import flow as config_flow  # noqa: E402
 from factory_kit.config import registration, schema  # noqa: E402
+from factory_kit.control import steering  # noqa: E402
 from factory_kit.durable.store import (  # noqa: E402
     IntakeStore,
     IntakeStoreError,
@@ -52,12 +53,17 @@ from factory_kit.events import schema as events_schema  # noqa: E402
 from factory_kit.execution import WorkerResult  # noqa: E402
 from factory_kit.run import cli as run_cli  # noqa: E402
 from factory_kit.run import override  # noqa: E402
+from tests.control.test_steering import (  # noqa: E402
+    CRITERIA_V2,
+    SteerFixture,
+)
 from tests.execution.test_lane import (  # noqa: E402
     BODY,
     MANIFEST,
     READINGS,
     READY,
     VERSIONS,
+    GatedLaneFixture,
     PlanLaneFixture,
     plan_metadata,
 )
@@ -590,6 +596,97 @@ class PlanSkipLane(PlanLaneFixture):
         self.assertEqual(self._roles(), ["implementation", "review"])
         self.assertEqual(self.store.plan_rows(work_key), [])
 
+    # -- #83: the kit's own claim label and comment are not an edit -------
+
+    def _claiming_service(self):
+        """Intake with the claim label among its kit labels, as
+        ``run.driver.compose`` builds it."""
+        self.claim = schema.claim_settings(self.eff)["label"]
+        self.service = type(self.service)(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit",
+            kit_labels=(self.claim,))
+
+    def _kit_reconcile(self, delivery, extra=()):
+        """A reconcile that sees the claim label (plus ``extra``) and a
+        revision bumped by the kit's label and comment writes; title and
+        body are unchanged."""
+        return self.service.deliver({
+            "delivery_id": delivery, "channel": "reconciliation",
+            "repo_id": self.repo_id, "repository": "luongnv89/money-mind",
+            "issue": 42, "action": "reconcile", "sender": "luongnv89",
+            "labels": ["factory-kit", self.claim, *extra],
+            "issue_title": "t", "issue_body": BODY,
+            "issue_revision": f"2026-10-06/{delivery}"})
+
+    def test_a_claim_label_reconcile_keeps_a_consumed_override(self):
+        """A paused fix-cycle resumes without a plan after a reconcile
+        that only saw the claim label and a revision bump."""
+        self._claiming_service()
+        work_key = self._accept(42)
+        self._grant()
+        reviews = []
+
+        def review(ctx):
+            reviews.append(ctx)
+            if len(reviews) == 1:
+                # The pause lands at the next implementation boundary.
+                self.store.set_pause(work_key, "requested")
+                return WorkerResult(verdict="changes-requested")
+            return WorkerResult(verdict="completed")
+
+        self.worker.script["review"] = review
+        lane = self._plan_lane()
+        report = lane.tick()
+        self.assertEqual(report["paused"][0]["work_key"], work_key)
+        self.assertEqual(self.store.get_work(work_key)["state"], "pending")
+        before = self.store.get_work(work_key)["context_fingerprint"]
+        self.assertEqual(self._kit_reconcile("d-claim")["outcome"],
+                         "reconciled")
+        self.assertNotEqual(
+            self.store.get_work(work_key)["context_fingerprint"], before)
+        row = override.applicable_override(self.store, self.eff, work_key)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["state"], "consumed")
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        self.assertEqual(self._roles(), ["implementation", "review",
+                                         "implementation", "review"])
+        self.assertEqual(self.store.plan_rows(work_key), [])
+
+    def test_a_claim_label_reconcile_of_active_work_is_not_an_edit(self):
+        self._claiming_service()
+        work_key = self._accept(42)
+        self.store.activate_work(work_key)
+        self._grant()
+        self.assertEqual(self._kit_reconcile("d-claim")["outcome"],
+                         "reconciled")
+        self.assertEqual(
+            self.store.get_work(work_key)["reevaluation_required"], 0)
+        self.assertTrue(override.skips(self.store, self.eff, work_key,
+                                       "plan"))
+
+    def test_a_non_kit_label_beside_the_claim_still_voids_it(self):
+        self._claiming_service()
+        work_key = self._accept(42)
+        self._grant()
+        self.assertEqual(
+            self._kit_reconcile("d-label", extra=("bug",))["outcome"],
+            "reconciled")
+        self.assertFalse(override.skips(self.store, self.eff, work_key,
+                                        "plan"))
+        active = self._accept(43)
+        self.store.activate_work(active)
+        self.service.deliver({
+            "delivery_id": "d-43-label", "channel": "reconciliation",
+            "repo_id": self.repo_id, "repository": "luongnv89/money-mind",
+            "issue": 43, "action": "reconcile", "sender": "luongnv89",
+            "labels": ["factory-kit", self.claim, "bug"],
+            "issue_title": "t", "issue_body": BODY,
+            "issue_revision": "2026-10-06"})
+        self.assertEqual(
+            self.store.get_work(active)["reevaluation_required"], 1)
+
     def test_a_grant_after_implementation_started_is_refused(self):
         work_key = self._accept(42)
         self._plan_lane().tick()
@@ -769,6 +866,153 @@ class WorkerMetadataNeverSkips(PlanLaneFixture):
         self.assertEqual(self.store.flow_override_rows(), [])
         self.assertEqual(self.store.event_rows("flow_override_recorded"),
                          [])
+
+
+# ---------------------------------------------------------------------------
+# #83 — every binding of the work's context fingerprint survives the kit's
+# own writes (claim label, status comment), not just the flow override
+# ---------------------------------------------------------------------------
+
+def _claiming(case):
+    """Rebuild ``case.service`` with the claim label among its kit
+    labels, as ``run.driver.compose`` does; returns the label."""
+    claim = schema.claim_settings(case.eff)["label"]
+    case.service = type(case.service)(
+        case.store, case.registrations, {case.repo_id: case.eff},
+        signing_secret="s", opt_in_label="factory-kit",
+        kit_labels=(claim,))
+    return claim
+
+
+def _kit_reconcile(case, claim, issue, delivery, extra=()):
+    """A reconcile that sees the claim label (plus ``extra``) and a
+    revision the kit's writes bumped; title and body are unchanged."""
+    return case.service.deliver({
+        "delivery_id": delivery, "channel": "reconciliation",
+        "repo_id": case.repo_id, "repository": "luongnv89/money-mind",
+        "issue": issue, "action": "reconcile", "sender": "luongnv89",
+        "labels": ["factory-kit", claim, *extra],
+        "issue_title": "t", "issue_body": BODY,
+        "issue_revision": f"2026-10-06/{delivery}"})
+
+
+class ClaimLabelKeepsTheContextGate(GatedLaneFixture):
+    """A context-bound gate before implement, approved and consumed,
+    still covers the re-dispatch after a paused fix cycle when the only
+    change on the issue is the kit's claim label."""
+
+    def _paused_after_the_grant(self):
+        self.claim = _claiming(self)
+        work_key = self._accept(42)
+        lane = self._lane()
+        lane.gate_inputs = self._labels({42: ["needs-design"]})
+        lane.tick()
+        [gate] = self._gate_rows(work_key)
+        self._decide(lane, gate["request_id"])
+        reviews = []
+
+        def review(ctx):
+            reviews.append(ctx)
+            if len(reviews) == 1:
+                # The pause lands at the next implementation boundary.
+                self.store.set_pause(work_key, "requested")
+                return WorkerResult(verdict="changes-requested")
+            return WorkerResult(verdict="completed")
+
+        self.worker.script["review"] = review
+        report = lane.tick()
+        self.assertEqual(report["paused"][0]["work_key"], work_key)
+        self.assertEqual(self.store.get_work(work_key)["state"], "pending")
+        self.assertEqual([g["state"] for g in self._gate_rows(work_key)],
+                         ["consumed"])
+        return work_key, lane
+
+    def test_a_claim_label_reconcile_keeps_a_consumed_gate(self):
+        work_key, lane = self._paused_after_the_grant()
+        before = self.store.get_work(work_key)["context_fingerprint"]
+        self.assertEqual(
+            _kit_reconcile(self, self.claim, 42, "d-claim")["outcome"],
+            "reconciled")
+        self.assertNotEqual(
+            self.store.get_work(work_key)["context_fingerprint"], before)
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        self.assertEqual([g["state"] for g in self._gate_rows(work_key)],
+                         ["consumed"])
+        self.assertEqual(len(self._gate_required(work_key)), 1)
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review",
+                          "implementation", "review"])
+
+    def test_a_non_kit_label_beside_the_claim_re_mints_the_gate(self):
+        work_key, lane = self._paused_after_the_grant()
+        self.assertEqual(
+            _kit_reconcile(self, self.claim, 42, "d-label",
+                           extra=("bug",))["outcome"], "reconciled")
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        self.assertEqual([g["state"] for g in self._gate_rows(work_key)],
+                         ["consumed", "awaiting"])
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+
+
+class ClaimLabelOnARetriedGeneration(GatedLaneFixture):
+    """A retry's new generation carries the issue content digest, so the
+    kit's claim label is not read as an edit of its active work."""
+
+    def test_a_retried_generation_is_not_flagged_by_the_claim(self):
+        claim = _claiming(self)
+        old = self._accept(42)
+        self.store.set_work_state(old, "parked", reason="test")
+        retried = self._lane().request_retry(self.repo_id, 42,
+                                             authorized_by=OPERATOR)
+        self.assertEqual(retried["outcome"], "retry-authorized")
+        new = retried["work_key"]
+        self.assertEqual(
+            self.store.get_work(new)["content_fingerprint"],
+            self.store.get_work(old)["content_fingerprint"])
+        self.store.activate_work(new)
+        _kit_reconcile(self, claim, 42, "d-claim")
+        self.assertEqual(
+            self.store.get_work(new)["reevaluation_required"], 0)
+
+
+class ClaimLabelKeepsTheSteer(SteerFixture):
+    """An applied steer makes its revised criteria the work's
+    fingerprint; a kit-only reconcile of the queued work keeps it, so
+    the replacement still runs under the steer's criteria and budgets."""
+
+    def test_a_claim_label_reconcile_keeps_the_applied_steer(self):
+        claim = _claiming(self)
+        work_key = self._accept(5)
+        self.assertEqual(self._steer(5)["steer_state"], "applied")
+        criteria = steering.criteria_fingerprint(CRITERIA_V2)
+        [steer] = self._steers(work_key)
+        self.assertEqual(
+            _kit_reconcile(self, claim, 5, "d-claim")["outcome"],
+            "reconciled")
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["context_fingerprint"], criteria)
+        self.assertEqual(work["issue_revision"], "2026-10-06/d-claim")
+        # The same criteria are still the current ones.
+        out = self._steer(5)
+        self.assertEqual((out["outcome"], out["reason"]),
+                         ("rejected", "criteria-unchanged"))
+        self.lane.tick()
+        ctx = self.worker.started[0]
+        self.assertIn(criteria[:12], ctx.acceptance_ref)
+        self.assertEqual(ctx.limits["steer"]["steer_id"],
+                         steer["steer_id"])
+
+    def test_an_issue_edit_after_the_steer_still_moves_it(self):
+        claim = _claiming(self)
+        work_key = self._accept(5)
+        self._steer(5)
+        _kit_reconcile(self, claim, 5, "d-label", extra=("bug",))
+        self.assertNotEqual(
+            self.store.get_work(work_key)["context_fingerprint"],
+            steering.criteria_fingerprint(CRITERIA_V2))
 
 
 if __name__ == "__main__":

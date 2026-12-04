@@ -307,5 +307,65 @@ class TestIssueWrites(unittest.TestCase):
         self.assertEqual(runner.calls, [])
 
 
+class TestClaimLabelPort(unittest.TestCase):
+    """#83 — the claim label read and write the broker sends."""
+
+    def _remote(self, runner):
+        return GhCliRemote(REPO_ID, REPO, runner=runner)
+
+    def test_read_issue_labels_argv_and_names(self):
+        runner = Runner({"gh issue": {"labels": [
+            {"name": "factory-kit"}, {"name": "agent:working"}]}})
+        labels = self._remote(runner).read_issue_labels(7)
+        self.assertEqual(labels, ["factory-kit", "agent:working"])
+        self.assertEqual(runner.calls[0]["argv"],
+                         ["gh", "issue", "view", "7", "--repo", REPO,
+                          "--json", "labels"])
+
+    def test_unreadable_labels_raise_never_read_as_none(self):
+        for answer in ("not json", {}, {"labels": "agent:working"},
+                       {"labels": [{"id": 1}]}):
+            with self.subTest(answer=answer):
+                with self.assertRaises(RemoteError):
+                    self._remote(Runner({"gh issue": answer})) \
+                        .read_issue_labels(7)
+
+    def test_claim_label_write_argv(self):
+        runner = GhApiRunner()
+        remote = self._remote(runner)
+        remote.write_claim_label(7, "agent:working", add=True)
+        remote.write_claim_label(7, "agent:working", add=False)
+        add, remove = runner.calls
+        self.assertEqual(add, ["gh", "api", "-X", "POST",
+                               f"repos/{REPO}/issues/7/labels", "-f",
+                               "labels[]=agent:working"])
+        self.assertEqual(remove, ["gh", "api", "-X", "DELETE",
+                                  f"repos/{REPO}/issues/7/labels/"
+                                  "agent%3Aworking"])
+
+    def test_removing_an_absent_claim_label_is_not_an_error(self):
+        runner = GhApiRunner(fail={("DELETE", "agent%3Aworking"):
+                                   "HTTP 404: Label does not exist"})
+        self._remote(runner).write_claim_label(7, "agent:working",
+                                               add=False)
+
+    def test_claim_write_refuses_the_opt_in_label(self):
+        for remote in (self._remote(GhApiRunner()),
+                       ScriptedRemote(REPO_ID, REPO)):
+            with self.subTest(remote=type(remote).__name__):
+                with self.assertRaises(LabelRefused):
+                    remote.write_claim_label(7, "Factory-Kit", add=False)
+
+    def test_scripted_labels_are_one_state(self):
+        remote = ScriptedRemote(REPO_ID, REPO)
+        remote.issue_labels[7] = ["factory-kit"]
+        remote.write_claim_label(7, "agent:working", add=True)
+        remote.write_claim_label(7, "agent:working", add=True)
+        self.assertEqual(remote.read_issue_labels(7),
+                         ["factory-kit", "agent:working"])
+        remote.write_claim_label(7, "Agent:Working", add=False)
+        self.assertEqual(remote.read_issue_labels(7), ["factory-kit"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -568,5 +568,74 @@ class ParserContractTests(unittest.TestCase):
         self.assertEqual(data, {"a": 1, "b": ["x", "y"], "c": "it's"})
 
 
+class ClaimConfigTests(unittest.TestCase):
+    """``endpoint.claim`` (#83) — the claim label name and the status
+    comment switch; digest-absent when unset."""
+
+    def test_claim_absent_from_effective_when_unset(self):
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertNotIn("claim", effective["endpoint"])
+        self.assertEqual(schema.claim_settings(effective),
+                         {"label": "agent:working", "status_comment": True})
+
+    def test_claim_declared(self):
+        raw = load_valid()
+        raw["endpoint"]["claim"] = {"label": "factory:busy",
+                                    "status_comment": False}
+        effective = schema.validate(raw)
+        self.assertEqual(effective["endpoint"]["claim"],
+                         {"label": "factory:busy", "status_comment": False})
+        self.assertEqual(schema.claim_settings(effective)["label"],
+                         "factory:busy")
+        self.assertNotEqual(
+            schema.effective_digest(effective),
+            schema.effective_digest(schema.load_manifest_file(MANIFEST)))
+
+    def test_claim_defaults_fill_a_partial_group(self):
+        raw = load_valid()
+        raw["endpoint"]["claim"] = {"status_comment": False}
+        effective = schema.validate(raw)
+        self.assertEqual(effective["endpoint"]["claim"],
+                         {"label": "agent:working", "status_comment": False})
+
+    def test_claim_label_shape(self):
+        for label in ("", " agent", "agent ", "-agent", "a" * 51,
+                      "agent;rm", 7):
+            with self.subTest(label=label):
+                def mutate(raw, label=label):
+                    raw["endpoint"]["claim"] = {"label": label}
+                self.assertIn("endpoint.claim.label",
+                              paths(problems_of(mutate)))
+
+    def test_status_comment_must_be_bool(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"status_comment": "no"}
+        self.assertIn("endpoint.claim.status_comment",
+                      paths(problems_of(mutate)))
+
+    def test_claim_unknown_key_rejected(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "agent:working",
+                                        "color": "red"}
+        self.assertIn("endpoint.claim.color", paths(problems_of(mutate)))
+
+    def test_claim_label_not_the_opt_in_label(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "Factory-Kit"}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+    def test_claim_label_not_a_triage_label(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "Triage:Needs-Human"}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+    def test_triage_label_not_the_default_claim_label(self):
+        def mutate(raw):
+            raw["factory_kit"] = 2
+            raw["flow"] = {"stages": {"triage": {
+                "labels": {"needs-human": "agent:working"}}}}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

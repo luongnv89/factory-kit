@@ -158,12 +158,18 @@ def compose(*, store, registrations, effective, worker, remote,
     and reads the issue's plan binding through ``issue_source``, with
     the intake's own :meth:`IntakeService.plan_binding` — the same kit
     labels — so the binding a plan is recorded under is the one intake
-    later compares an observation against."""
+    later compares an observation against.
+
+    The lane claims each issue it dispatches (#83) through the broker,
+    and the claim label is a kit label too."""
     now = now or time.time
     cfgs = {effective["identity"]["repo_id"]: effective}
     stage = triage_stage(effective)
     kit_labels = tuple(stage["labels"].values()) \
         if stage.get("enabled") is True else ()
+    # The claim label (#83) is the kit's too: adding it at dispatch must
+    # not retire the plan as issue-edited.
+    kit_labels += (schema.claim_settings(effective)["label"],)
     intake = intake_service.IntakeService(
         store, registrations, cfgs, signing_secret=signing_secret,
         opt_in_label=opt_in_label, factory_actors=(),
@@ -190,6 +196,7 @@ def compose(*, store, registrations, effective, worker, remote,
         store, transport or _null_transport, configs=cfgs, now=now)
     broker = PublicationBroker(store, remote, registrations, effective,
                                clock=now, alert_sink=alert_sink)
+    lane.claims = broker
     triage = TriageService(
         store, registrations, cfgs, remote=remote,
         engine=triage_engine if triage_engine is not None else
