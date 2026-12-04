@@ -479,6 +479,20 @@ class TestBuildRefusals(unittest.TestCase):
         target.write_bytes(self._BASE.replace(b"src/auth", b"src/x"))
         self._refused_without_remote(args, "flow-base-digest-mismatch")
 
+    def test_invalid_cached_base_refuses_before_any_remote_call(self):
+        # Setup caches any bytes that hash to the pin, so a base that
+        # fails validation can sit in the cache; the driver names it.
+        _, args, _ = self._extends_repo()
+        bad = self._BASE.replace(b"[luongnv89]", b"[mallory]")
+        pins = {**self._PINS, "revision": "9c8b7a6f5e" * 4,
+                "digest": flow_extends.digest_of(bad)}
+        self.assertTrue(flow_extends.store_base(args.state_dir, pins, bad))
+        manifest = Path(args.repo) / ".factory-kit.yml"
+        manifest.write_text(manifest.read_text().replace(
+            self._PINS["revision"], pins["revision"]).replace(
+            self._PINS["digest"], pins["digest"]))
+        self._refused_without_remote(args, "flow-base-invalid")
+
     def test_registration_not_enabled(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

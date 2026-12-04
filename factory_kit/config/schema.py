@@ -309,6 +309,8 @@ class FlowBaseError(ConfigError):
     an effective config. Raised only when every other group validates."""
 
     def __init__(self, code, problems, *, repo_id):
+        if code not in FLOW_BASE_CODES:
+            raise ValueError(f"unknown flow-base code {code!r}")
         super().__init__(problems)
         self.code = code
         self.repo_id = repo_id

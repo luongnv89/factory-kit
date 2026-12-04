@@ -425,6 +425,13 @@ class SchemaResolution(unittest.TestCase):
         self.assertTrue(issubclass(schema.FlowBaseError,
                                    schema.ConfigError))
 
+    def test_a_flow_base_error_carries_a_known_code(self):
+        for code in schema.FLOW_BASE_CODES:
+            self.assertEqual(schema.FlowBaseError(code, [], repo_id="R")
+                             .code, code)
+        with self.assertRaises(ValueError):
+            schema.FlowBaseError("flow-base-unknown", [], repo_id="R")
+
     def test_the_resolved_flow_is_the_effective_flow(self):
         local = {"extends": pins(),
                  "drop": {"gates": ["large-change"]},
