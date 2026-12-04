@@ -560,5 +560,66 @@ class ImportIsolation(unittest.TestCase):
                          result.stdout + result.stderr)
 
 
+def plan_facts(entries, labels=()):
+    """Facts over a plan's file list (#108), as the lane builds them."""
+    return GateFacts(changed_files=tuple(entries), listing_complete=True,
+                     labels=tuple(labels), plan_entries=True)
+
+
+class PlanEntries(unittest.TestCase):
+    """#108 — before ``implement`` the paths and size matchers read a
+    plan's file list, whose entries may be directories or patterns."""
+
+    def test_a_concrete_file_list_matches_like_a_diff(self):
+        g = gate(paths=["migrations/**"])
+        self.assertTrue(gates.deterministic_match(
+            g, plan_facts(["migrations/0001.sql", "README.md"])))
+        self.assertFalse(gates.deterministic_match(
+            g, plan_facts(["src/app.py", "README.md"])))
+
+    def test_a_directory_entry_applies_a_glob_under_it(self):
+        for pattern in ("src/**/*.py", "src/*.py", "src/**",
+                        "**/schema.py"):
+            with self.subTest(pattern=pattern):
+                self.assertTrue(gates.deterministic_match(
+                    gate(paths=[pattern]), plan_facts(["src"])))
+        self.assertFalse(gates.deterministic_match(
+            gate(paths=["docs/**"]), plan_facts(["src"])))
+
+    def test_a_pattern_entry_is_an_unknown_listing(self):
+        for entry in ("src/*.py", "src/a?.py", "a/{b,c}.py",
+                      "tests/**/test_*.py", "a,b", "[ab].py"):
+            with self.subTest(entry=entry):
+                f = plan_facts([entry])
+                self.assertIsNone(f.listed_files)
+                self.assertTrue(gates.deterministic_match(
+                    gate(paths=["docs/**"]), f))
+
+    def test_the_file_count_is_unknown(self):
+        for entries in (["src"], ["src/a.py"]):
+            with self.subTest(entries=entries):
+                f = plan_facts(entries)
+                self.assertIsNone(f.file_count)
+                self.assertTrue(gates.deterministic_match(
+                    gate(max_changed_files=5), f))
+        # The same file list read as a diff has a count.
+        diff = facts(["src/a.py"])
+        self.assertEqual(diff.file_count, 1)
+        self.assertFalse(gates.deterministic_match(
+            gate(max_changed_files=5), diff))
+
+    def test_labels_still_read_the_issue_labels(self):
+        g = gate(labels=["needs-design"])
+        self.assertFalse(gates.deterministic_match(
+            g, plan_facts(["src/a.py"], labels=["factory-kit"])))
+        self.assertTrue(gates.deterministic_match(
+            g, plan_facts(["src/a.py"], labels=["needs-design"])))
+
+    def test_plan_entries_must_be_a_bool(self):
+        with self.assertRaises(TypeError):
+            GateFacts(changed_files=("a",), listing_complete=True,
+                      plan_entries=1)
+
+
 if __name__ == "__main__":
     unittest.main()

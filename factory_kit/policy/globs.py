@@ -40,8 +40,8 @@ from __future__ import annotations
 import functools
 import re
 
-__all__ = ["check_path", "lint_glob", "match", "match_any",
-           "matched_paths"]
+__all__ = ["check_path", "could_match_under", "lint_glob", "match",
+           "match_any", "matched_paths"]
 
 _UNSUPPORTED = (("[", "character classes"), ("]", "character classes"),
                 ("{", "brace expansion"), ("}", "brace expansion"),
@@ -135,6 +135,29 @@ def match(pattern, path):
     """Whether ``path`` matches ``pattern``. Raises :class:`ValueError`
     for an invalid pattern or path."""
     return _match_segments(_compile(pattern), check_path(path))
+
+
+def could_match_under(pattern, path):
+    """Whether some path strictly under ``path`` (``path`` taken as a
+    directory) could match ``pattern``: ``path``'s segments are consumed
+    by a prefix of the pattern's parts and at least one part is left
+    over, or a ``**`` is reached, which absorbs what remains. A plan
+    (#108) may list a directory, so a gate on ``src/**/*.py`` must apply
+    to a plan entry ``src``. Raises :class:`ValueError` as :func:`match`
+    does."""
+    parts, segments = _compile(pattern), check_path(path)
+
+    def go(i, j):
+        if j == len(segments):
+            return i < len(parts)
+        if i == len(parts):
+            return False
+        if parts[i] is None:
+            return True
+        return parts[i].fullmatch(segments[j]) is not None and \
+            go(i + 1, j + 1)
+
+    return go(0, 0)
 
 
 def match_any(patterns, path):

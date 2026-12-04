@@ -185,5 +185,44 @@ class PathsAreRepoRelative(unittest.TestCase):
         self.assertEqual(globs.check_path("a/b/c.py"), ("a", "b", "c.py"))
 
 
+class CouldMatchUnder(unittest.TestCase):
+    """#108 — a plan entry may name a directory: a glob applies to it
+    when some path under it could match. Rows: (pattern, entry,
+    expected)."""
+
+    CASES = [
+        ("src/**/*.py", "src", True),
+        ("src/*.py", "src", True),
+        ("src/**", "src", True),
+        ("**/schema.py", "a/b", True),
+        ("a/b/c.py", "a", True),
+        ("a/b/c.py", "a/b", True),
+        ("*/c.py", "x", True),
+        # The entry itself is not under itself.
+        ("a/b", "a/b", False),
+        ("src/*.py", "src/a.py", False),
+        # A literal part that differs never matches.
+        ("docs/**", "src", False),
+        ("src/a.py", "src/b", False),
+        ("src/*.py", "lib", False),
+        # One segment, nothing left over.
+        ("*", "src", False),
+        ("*.py", "src", False),
+    ]
+
+    def test_table(self):
+        for pattern, entry, expected in self.CASES:
+            with self.subTest(pattern=pattern, entry=entry):
+                self.assertIs(globs.could_match_under(pattern, entry),
+                              expected)
+
+    def test_invalid_inputs_raise(self):
+        for pattern, entry in (("a/../b", "a"), ("a/**", "/a"),
+                               ("a/**", "a//b")):
+            with self.subTest(pattern=pattern, entry=entry):
+                with self.assertRaises(ValueError):
+                    globs.could_match_under(pattern, entry)
+
+
 if __name__ == "__main__":
     unittest.main()
