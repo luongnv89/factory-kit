@@ -476,6 +476,47 @@ CREATE UNIQUE INDEX IF NOT EXISTS one_review_per_attempt
 CREATE INDEX IF NOT EXISTS review_by_work_sha
     ON review_records(work_key, sha);
 
+-- Structured review findings (#84): one row per finding per review
+-- round, bound to the head that round read. A later round that reports
+-- the same id again marks the earlier row ``superseded`` and adds a
+-- ``reopened`` row, so every round stays on record and at most one row
+-- per id is live. A fix attempt's disposition rides the live row
+-- (``disposed``); only a re-review closes a critical or major finding.
+CREATE TABLE IF NOT EXISTS review_findings(
+    work_key TEXT NOT NULL,
+    generation INTEGER NOT NULL,
+    finding_id TEXT NOT NULL,
+    attempt_id TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    head_sha TEXT NOT NULL,
+    severity TEXT NOT NULL
+        CHECK(severity IN ('critical','major','minor','nit')),
+    category TEXT NOT NULL
+        CHECK(category IN ('correctness','security','tests','scope',
+                           'docs')),
+    path TEXT NOT NULL,
+    line INTEGER,
+    evidence TEXT NOT NULL,
+    status TEXT NOT NULL
+        CHECK(status IN ('open','disposed','reopened','closed',
+                         'superseded')),
+    disposition TEXT
+        CHECK(disposition IS NULL OR disposition IN ('fixed','declined')),
+    disposition_commit TEXT,
+    disposition_test TEXT,
+    disposition_reason TEXT,
+    fix_attempt_id TEXT,
+    fix_sha TEXT,
+    closed_by TEXT,
+    recorded_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(attempt_id, finding_id));
+CREATE UNIQUE INDEX IF NOT EXISTS one_live_finding
+    ON review_findings(work_key, generation, finding_id)
+    WHERE status != 'superseded';
+CREATE INDEX IF NOT EXISTS findings_by_work
+    ON review_findings(work_key, generation, seq);
+
 CREATE TABLE IF NOT EXISTS verification_evidence(
     evidence_id TEXT PRIMARY KEY,
     work_key TEXT NOT NULL,
@@ -2509,6 +2550,215 @@ class IntakeStore:
                                 "verdict": verdict, "sha": str(sha)},
                                sort_keys=True))
         return {"outcome": "recorded", "review_id": review_id}
+
+    # -- structured review findings (#84) ------------------------------------
+    #
+    # The lane is the only writer of a finding's lifecycle; every write
+    # here validates what the caller relies on and commits its rows and
+    # events in one transaction.
+
+    _FINDING_COLS = ("work_key", "generation", "finding_id", "attempt_id",
+                     "seq", "head_sha", "severity", "category", "path",
+                     "line", "evidence", "status", "disposition",
+                     "disposition_commit", "disposition_test",
+                     "disposition_reason", "fix_attempt_id", "fix_sha",
+                     "closed_by", "recorded_at", "updated_at")
+    _OPEN_FINDING = "status IN ('open','disposed','reopened')"
+
+    def findings_rows(self, work_key, generation=None, *, live=True):
+        """The work's findings in record order. ``live`` drops the rows
+        a later round superseded (one row per finding id)."""
+        sql = (f"SELECT {','.join(self._FINDING_COLS)} FROM"
+               " review_findings WHERE work_key=?")
+        params = [work_key]
+        if generation is not None:
+            sql += " AND generation=?"
+            params.append(generation)
+        if live:
+            sql += " AND status != 'superseded'"
+        rows = self._q(sql + " ORDER BY seq, finding_id", params)
+        return [dict(zip(self._FINDING_COLS, r)) for r in rows]
+
+    def open_findings(self, work_key, generation, *, blocking=False):
+        """The work's live findings that are not closed — the one
+        predicate the lane hand-off, the park detail and the approval
+        gate read. ``blocking`` keeps critical and major ones only.
+        Never filtered by head: a moved head does not close a finding."""
+        sql = (f"SELECT {','.join(self._FINDING_COLS)} FROM"
+               " review_findings WHERE work_key=? AND generation=?"
+               f" AND {self._OPEN_FINDING}")
+        if blocking:
+            sql += " AND severity IN ('critical','major')"
+        rows = self._q(sql + " ORDER BY seq, finding_id",
+                       (work_key, generation))
+        return [dict(zip(self._FINDING_COLS, r)) for r in rows]
+
+    def _live_finding(self, work_key, generation, finding_id):
+        row = self._q(
+            f"SELECT {','.join(self._FINDING_COLS)} FROM review_findings"
+            " WHERE work_key=? AND generation=? AND finding_id=?"
+            " AND status != 'superseded'",
+            (work_key, generation, finding_id)).fetchone()
+        return dict(zip(self._FINDING_COLS, row)) if row else None
+
+    def _insert_finding_tx(self, work_key, generation, attempt_id,
+                           head_sha, finding, status, now):
+        self._q(
+            "INSERT INTO review_findings(work_key,generation,finding_id,"
+            "attempt_id,seq,head_sha,severity,category,path,line,evidence,"
+            "status,recorded_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (work_key, generation, finding["id"], attempt_id,
+             self.next_seq(), str(head_sha), finding["severity"],
+             finding["category"], finding["path"], finding["line"],
+             finding["evidence"], status, now, now))
+
+    def _close_finding_tx(self, row, attempt_id, reason, now):
+        self._q(
+            "UPDATE review_findings SET status='closed', closed_by=?,"
+            " updated_at=? WHERE attempt_id=? AND finding_id=?",
+            (attempt_id, now, row["attempt_id"], row["finding_id"]))
+        self.record_typed_event(
+            "finding_closed", work_key=row["work_key"],
+            properties={"finding_id": row["finding_id"],
+                        "attempt_id": attempt_id, "reason": reason})
+
+    def _findings_work(self, work_key, generation):
+        work = self.get_work(work_key)
+        if work is None:
+            raise IntakeStoreError("findings for unknown work")
+        if type(generation) is not int or work["generation"] != generation:
+            raise IntakeStoreError("findings generation does not match "
+                                   "the work's generation")
+
+    def record_review_round(self, work_key, *, generation, attempt_id,
+                            head_sha, findings, resolved=()):
+        """Record one review round's parsed findings (from
+        :func:`factory_kit.execution.findings.parse_review`) at the head
+        it read, and settle the earlier ones:
+
+        - a reported id with a live row reopens it (the old row is
+          superseded and stays on record); a new id opens;
+        - a ``resolved`` id closes its open row — it must name one;
+        - a disposed minor or nit finding the round did not reopen
+          closes; a disposed critical or major one stays open until a
+          round resolves it.
+
+        Idempotent per (attempt, finding): a replayed round changes
+        nothing. Returns ``{"outcome": "recorded", "open": rows}``."""
+        if not isinstance(head_sha, str) or not head_sha:
+            raise IntakeStoreError("a review round needs its head sha")
+        with self.transact() as tx:
+            tx._findings_work(work_key, generation)
+            now = _utcnow()
+            reported = set()
+            for finding in findings:
+                reported.add(finding["id"])
+                if tx._q("SELECT 1 FROM review_findings WHERE attempt_id=?"
+                         " AND finding_id=?",
+                         (attempt_id, finding["id"])).fetchone():
+                    continue
+                live = tx._live_finding(work_key, generation, finding["id"])
+                if live is not None:
+                    tx._q("UPDATE review_findings SET status='superseded',"
+                          " updated_at=? WHERE attempt_id=? AND"
+                          " finding_id=?",
+                          (now, live["attempt_id"], live["finding_id"]))
+                tx._insert_finding_tx(
+                    work_key, generation, attempt_id, head_sha, finding,
+                    "open" if live is None else "reopened", now)
+                tx.record_typed_event(
+                    "finding_reopened" if live is not None
+                    else "finding_recorded",
+                    work_key=work_key,
+                    properties={"finding_id": finding["id"],
+                                "attempt_id": attempt_id,
+                                "generation": generation,
+                                "severity": finding["severity"],
+                                "category": finding["category"],
+                                "head_sha": str(head_sha)})
+            for fid in resolved:
+                live = tx._live_finding(work_key, generation, fid)
+                if live is None:
+                    raise IntakeStoreError("a resolved finding id names no "
+                                           "finding")
+                if live["status"] == "closed":
+                    continue
+                tx._close_finding_tx(live, attempt_id, "resolved", now)
+            for live in tx.open_findings(work_key, generation):
+                if live["status"] == "disposed" and \
+                        live["finding_id"] not in reported and \
+                        live["severity"] not in ("critical", "major"):
+                    tx._close_finding_tx(live, attempt_id, "disposed", now)
+            return {"outcome": "recorded",
+                    "open": tx.open_findings(work_key, generation)}
+
+    def record_scope_findings(self, work_key, *, generation, attempt_id,
+                              head_sha, findings):
+        """Record findings the factory derived itself (the out-of-plan
+        files, #109) beside the review's: an id that already has a live
+        row is left as it is, so a replay writes nothing twice. No
+        lifecycle settles here."""
+        with self.transact() as tx:
+            tx._findings_work(work_key, generation)
+            now = _utcnow()
+            written = 0
+            for finding in findings:
+                if tx._live_finding(work_key, generation,
+                                    finding["id"]) is not None:
+                    continue
+                tx._insert_finding_tx(work_key, generation, attempt_id,
+                                      head_sha, finding, "open", now)
+                tx.record_typed_event(
+                    "finding_recorded", work_key=work_key,
+                    properties={"finding_id": finding["id"],
+                                "attempt_id": attempt_id,
+                                "generation": generation,
+                                "severity": finding["severity"],
+                                "category": finding["category"],
+                                "head_sha": str(head_sha)})
+                written += 1
+            return {"outcome": "recorded", "written": written}
+
+    def dispose_findings(self, work_key, *, generation, attempt_id,
+                         head_sha, dispositions):
+        """Commit a fix attempt's validated dispositions (from
+        :func:`factory_kit.execution.findings.parse_fix`): every open
+        finding gets exactly one, bound to the fix attempt and its
+        head. A disposition never closes a finding here."""
+        with self.transact() as tx:
+            tx._findings_work(work_key, generation)
+            open_rows = tx.open_findings(work_key, generation)
+            if {r["finding_id"] for r in open_rows} != set(dispositions):
+                raise IntakeStoreError("dispositions must cover exactly "
+                                       "the open findings")
+            now = _utcnow()
+            for row in open_rows:
+                disp = dispositions[row["finding_id"]]
+                tx._q(
+                    "UPDATE review_findings SET status='disposed',"
+                    " disposition=?, disposition_commit=?,"
+                    " disposition_test=?, disposition_reason=?,"
+                    " fix_attempt_id=?, fix_sha=?, updated_at=?"
+                    " WHERE attempt_id=? AND finding_id=?",
+                    (disp["disposition"], disp["commit"], disp["test"],
+                     disp["reason"], attempt_id, str(head_sha), now,
+                     row["attempt_id"], row["finding_id"]))
+                tx.record_typed_event(
+                    "finding_disposed", work_key=work_key,
+                    properties={"finding_id": row["finding_id"],
+                                "attempt_id": attempt_id,
+                                "disposition": disp["disposition"],
+                                "head_sha": str(head_sha)})
+            return {"outcome": "disposed", "count": len(open_rows)}
+
+    def reject_dispositions(self, work_key, *, attempt_id, reason, field):
+        """The durable denial of a fix attempt whose dispositions do not
+        answer the open findings: the attempt stays spent, its result
+        is not accepted as a fix."""
+        return self.record_typed_event(
+            "disposition_rejected", work_key=work_key, reason=reason,
+            properties={"attempt_id": attempt_id, "field": field})
 
     def review_rows(self, work_key=None, sha=None):
         rows = self._rows("review_records")
@@ -4588,6 +4838,7 @@ class IntakeStore:
         ("execution_fence", "work_key"),
         ("work_control", "work_key"),
         ("review_records", "work_key"),
+        ("review_findings", "work_key"),
         ("verification_evidence", "work_key"),
         ("operator_effort", "work_key"),
         ("preview_records", "work_key"),
