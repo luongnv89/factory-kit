@@ -44,7 +44,7 @@ from tests.run.test_no_preview import _none_manifest  # noqa: E402
 BLOCK_KEYS = {"issue", "work_key", "state", "state_reason",
               "queue_state", "queue_reason", "attempts", "head_sha",
               "linked_pr", "verification", "preview", "approval",
-              "merge"}
+              "merge", "flow_override"}
 
 
 class StatusCli(unittest.TestCase):

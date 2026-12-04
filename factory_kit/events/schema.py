@@ -46,6 +46,9 @@ __all__ = [
     "TRIAGE_COMMENT_OUTCOMES",
     "TRIAGE_RECONFIRM_DENIALS",
     "RETRY_DENIALS",
+    "FLOW_OVERRIDE_STAGES",
+    "FLOW_OVERRIDE_REASONS",
+    "FLOW_OVERRIDE_DENIALS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -172,6 +175,33 @@ TRIAGE_RECONFIRM_DENIALS = ("no-actor", "forged-actor", "not-authorized",
 #: ``authorization.github_actors``) or ``not-authorized`` (the execution
 #: policy does not authorize it).
 RETRY_DENIALS = ("no-actor", "forged-actor", "not-authorized")
+
+#: The only stages an operator's per-task flow override (#92) may skip:
+#: the optional agent stages. Mirrors
+#: :data:`factory_kit.config.flow.OPTIONAL_STAGES`.
+FLOW_OVERRIDE_STAGES = ("triage", "plan")
+
+#: Why an operator asked for a flow override (#92) — an enumerated
+#: reason, never free text.
+FLOW_OVERRIDE_REASONS = ("prototype", "operator-authored", "re-run")
+
+#: Why an operator's flow override (#92) was refused, with no state
+#: change: no usable login, the operator CLI rule
+#: (:func:`factory_kit.approval.service.operator_permit`) —
+#: ``forged-actor`` / ``not-authorized``; a ``--skip`` naming a
+#: mandatory or kit stage (``mandatory-stage``), a declared gate
+#: (``gate-not-skippable``), something that is no stage
+#: (``unknown-stage``), an optional stage the flow does not run
+#: (``stage-not-enabled``) or one a gate holds work before or reads
+#: (``gated-stage``); no live work for the issue at the active
+#: generation (``no-work``), work already past the skipped stages
+#: (``stages-passed``), or an issue whose work carries no
+#: ``context_fingerprint`` to bind to (``unbound-work``).
+FLOW_OVERRIDE_DENIALS = ("no-actor", "forged-actor", "not-authorized",
+                         "mandatory-stage", "gate-not-skippable",
+                         "unknown-stage", "stage-not-enabled",
+                         "gated-stage", "no-work", "stages-passed",
+                         "unbound-work")
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -504,6 +534,36 @@ EVENT_SCHEMAS = {
         "nullable": ("actor_ref",),
         "enums": {"reason": RETRY_DENIALS},
     },
+    # Issue #92 — an authorized operator recorded a per-task flow
+    # override: the optional stages it skips, the enumerated reason and
+    # the verified ``github:<login>`` reference, bound to the work key
+    # (the event's column), generation and the issue's
+    # ``context_fingerprint``. Closed values only — no free text.
+    "flow_override_recorded": {
+        "required": ("issue", "override_id", "skipped_stages",
+                     "override_reason", "actor_ref", "generation",
+                     "context_fingerprint"),
+        "nullable": ("supersedes",),
+        "enums": {"override_reason": FLOW_OVERRIDE_REASONS},
+        "list_enums": {"skipped_stages": FLOW_OVERRIDE_STAGES},
+    },
+    # Issue #92 — a flow override request was refused, with the
+    # enumerated reason. Recorded under the issue's latest work row; the
+    # refused stage is recorded only when it is a stage name the schema
+    # knows, never the operator's raw token.
+    "flow_override_denied": {
+        "required": ("issue", "reason"),
+        "nullable": ("actor_ref", "refused_stage", "override_reason"),
+        "enums": {"reason": FLOW_OVERRIDE_DENIALS,
+                  "override_reason": FLOW_OVERRIDE_REASONS},
+    },
+    # Issue #92 — the work passed the stages its override skips (its
+    # first implementation attempt started): the override is used and
+    # can never be re-granted for that binding.
+    "flow_override_consumed": {
+        "required": ("issue", "override_id", "skipped_stages"),
+        "list_enums": {"skipped_stages": FLOW_OVERRIDE_STAGES},
+    },
 }
 
 
@@ -542,6 +602,16 @@ def validate_event(kind, properties):
                 "missing": missing}
     for field, allowed in (schema.get("enums") or {}).items():
         if _present(props, field) and props[field] not in allowed:
+            return {"ok": False, "reason": "invalid-value",
+                    "missing": [], "field": field}
+    # A list property whose every element comes from a closed set (an
+    # empty list is no value).
+    for field, allowed in (schema.get("list_enums") or {}).items():
+        if not _present(props, field):
+            continue
+        value = props[field]
+        if not isinstance(value, list) or not value or \
+                any(v not in allowed for v in value):
             return {"ok": False, "reason": "invalid-value",
                     "missing": [], "field": field}
     return {"ok": True}

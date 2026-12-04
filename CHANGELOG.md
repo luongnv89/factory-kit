@@ -207,6 +207,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `flow-base-repinned` migration step with a diff of the resolved flows.
   See `docs/decisions/declared-flow.md`. Manifests without `extends`
   load and digest as before.
+- Operator flow override (#92, epic #87): `python3 -m factory_kit.run
+  override --repo … --issue N --skip triage[,plan] --reason
+  prototype|operator-authored|re-run [--actor LOGIN]` lets one task skip
+  the optional `triage` and `plan` stages without editing
+  `.factory-kit.yml`. Every other stage (`implement`, `review`,
+  `verify`, `approve`, `merge`, the kit stages) and every declared gate
+  is refused by name, and so is an optional stage a gate holds or reads:
+  `plan` under `approval: operator` or a diff-matcher gate before
+  `implement`. The actor is the credential's verified login, checked by
+  the operator rule `approve`/`reject`/`retry` use; a different
+  `--actor` is `forged-actor`. The override binds the work key,
+  generation and issue `context_fingerprint`: an issue edit or a new
+  generation voids it, and it is consumed when the first implementation
+  attempt starts. New `flow_overrides` table (rides the repo's history
+  export and delete) and `flow_override_recorded`,
+  `flow_override_denied` and `flow_override_consumed` event kinds,
+  closed values only. `run status` shows the override per item. Only
+  the CLI creates one: worker result metadata, issue text, comments and
+  labels never do.
 
 ### Changed
 

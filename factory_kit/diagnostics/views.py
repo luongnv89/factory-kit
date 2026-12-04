@@ -41,6 +41,7 @@ from factory_kit.config import flow as _flow
 from factory_kit.config import schema as _config_schema
 from factory_kit.diagnostics import report as _report
 from factory_kit.run import flow as _run_flow
+from factory_kit.run import override as _run_override
 
 __all__ = [
     "HELD_BUCKETS",
@@ -400,8 +401,9 @@ def stage_view(store, effective, *, now,
     ``limits.implementation_attempts``, the last event's kind and age,
     the state reason (redacted), the live gate request ids of work held
     in ``awaiting-gate`` (``awaiting_plan_approval`` when one of them is
-    the reserved ``plan-approval`` gate's, undecided, #108) and the stuck
-    rules it trips:
+    the reserved ``plan-approval`` gate's, undecided, #108), the
+    operator flow override that applies to it (``flow_override``, #92;
+    ``None`` when none does) and the stuck rules it trips:
 
     - ``parked`` / ``quarantined`` — the work state itself;
     - ``approval-expired`` — at the approve stage with its latest
@@ -487,6 +489,8 @@ def stage_view(store, effective, *, now,
             },
             "last_event": last_event,
             "stuck": reasons,
+            "flow_override": _run_override.status_block(
+                store, effective, work_key),
         }
         buckets.setdefault(stage, []).append(item)
         if reasons:
@@ -598,6 +602,12 @@ def _fmt_item(item):
         line += "; awaiting plan approval"
     if item.get("gate_requests"):
         line += f"; gate requests {', '.join(item['gate_requests'])}"
+    override = item.get("flow_override")
+    if override:
+        line += (f"; operator override skips "
+                 f"{', '.join(override.get('skipped_stages') or [])} "
+                 f"({override.get('override_reason')}, "
+                 f"{override.get('state')})")
     if item.get("stuck"):
         line += f"; STUCK: {', '.join(item['stuck'])}"
     return line + "."

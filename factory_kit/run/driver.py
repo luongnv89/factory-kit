@@ -60,6 +60,7 @@ from factory_kit.publication.remote import RemoteError
 from factory_kit.recovery import RecoveryService
 from factory_kit.recovery.poller import issue_observation
 from factory_kit.run import flow as _run_flow
+from factory_kit.run import override as _run_override
 from factory_kit.triage import engine as _triage_engine
 from factory_kit.triage.service import TriageService, triage_stage
 from factory_kit.verification import VerificationService
@@ -1170,5 +1171,7 @@ class Driver:
                     "state": (last_merge or {}).get("state"),
                     "merge_sha": (last_merge or {}).get("merge_sha"),
                 },
+                "flow_override": _run_override.status_block(
+                    self.store, self.effective, work_key),
             })
         return {"repo": self.repo, "work": blocks}

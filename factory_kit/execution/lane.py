@@ -89,6 +89,7 @@ from ..config import schema as _schema
 from ..durable.store import work_key_for
 from ..policy import gates as _policy_gates
 from ..run import flow as _run_flow
+from ..run import override as _override
 from . import limits as _limits
 from . import plan as _plan
 from .preflight import dispatch_gate
@@ -290,8 +291,10 @@ class ExecutionLane:
 
     def _dispatch_gate_stages(self, work):
         """The stages whose gates hold ``work``'s dispatch: with the plan
-        stage on, ``implement``'s wait for the plan (#108)."""
-        if self._plan_spec(self.configs.get(work["repo_id"])) is not None:
+        stage on, ``implement``'s wait for the plan (#108). Work an
+        operator override skips the plan for (#92) has no plan boundary,
+        so its ``implement`` gates hold the dispatch."""
+        if self._work_plan_spec(work) is not None:
             return tuple(s for s in self.DISPATCH_GATE_STAGES
                          if s != "implement")
         return self.DISPATCH_GATE_STAGES
@@ -524,7 +527,7 @@ class ExecutionLane:
                 work_key, role="implementation") > 0:
             resume_stage = "review"
         elif held_at == ("lane", "implement") and \
-                self._plan_spec(effective) is not None:
+                self._work_plan_spec(work) is not None:
             # A plan-boundary hold (#108) resumes at the implementation
             # it held, even past a later recorded pause stage.
             resume_stage = "implementation"
@@ -642,7 +645,7 @@ class ExecutionLane:
             if pause["pause_state"] == "resumed" else "implementation"
         if start_stage is not None:
             stage = start_stage
-        plan_spec = self._plan_spec(self.configs.get(work["repo_id"]))
+        plan_spec = self._work_plan_spec(work)
         if plan_spec is None:
             if stage == _plan.PLAN_ROLE:
                 stage = "implementation"    # the stage was turned off
@@ -803,6 +806,12 @@ class ExecutionLane:
                 attempt_kw = {"runtime_role": plan_spec.get("role"),
                               "skill": plan_spec.get("skill") or
                               _plan.PLAN_SKILL}
+            if stage == "implementation":
+                # The skipped stages are passed: an operator override
+                # (#92) is used once implementation starts.
+                _override.consume(self.store,
+                                  self.configs.get(work["repo_id"]),
+                                  work_key)
             result = self._run_attempt(work_key, attempt_base, stage,
                                        limits, **attempt_kw)
             if stage == _plan.PLAN_ROLE and \
@@ -1053,6 +1062,19 @@ class ExecutionLane:
             return None
         return (_config_flow.flow_of(effective).get("stages") or {}) \
             .get(_plan.PLAN_ROLE) or {}
+
+    def _work_plan_spec(self, work):
+        """:meth:`_plan_spec` for one work: ``None`` also when an
+        operator's flow override skips the plan for the work's current
+        binding (#92, :func:`factory_kit.run.override.skips`). Every lane
+        site that asks whether a work plans goes through this, so the
+        dispatch gates, the resume stage and the session loop agree."""
+        effective = self.configs.get(work["repo_id"])
+        spec = self._plan_spec(effective)
+        if spec is not None and _override.skips(
+                self.store, effective, work["work_key"], _plan.PLAN_ROLE):
+            return None
+        return spec
 
     def _plan_ready(self, work, spec):
         """Decide whether this dispatch needs a planning session.
