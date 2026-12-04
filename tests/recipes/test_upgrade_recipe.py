@@ -278,7 +278,6 @@ class TestUpgradeRepairRecipe(UpgradeRecipeFixture):
         self.assertIn("no open migrations", proc.stderr)
 
 
-
 #: A schema-2 candidate that adds a declared gate — a policy change, so
 #: readiness run on it before migrate records a pending policy (#116).
 GATED_CANDIDATE_FLOW = """flow:

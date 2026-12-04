@@ -174,14 +174,14 @@ Editing them moves the digest, and no approval carries across.
   `TestPendingPolicyClearedByMigrate`). Work bound to the old
   generation must be re-bound, and its gates are requested again under
   the new digest. Approve those new requests; the old ids stay lapsed.
-- A generation minted under a different policy digest leaves the
-  pending policy in place: an operator `run retry` on the old
-  configuration never hides a drift nobody authorized
-  (`tests/test_config_registration.py`,
-  `test_authorized_generation_for_other_digest_keeps_pending`). So
-  migrate to the manifest that readiness saw: a pending policy recorded
-  for one candidate is not cleared by migrating to another, and no CLI
-  command removes it.
+- Only `setup migrate --accepted-by` clears a pending policy, and
+  only for the digest it authorizes. `run retry` never does, even when
+  it binds the changed manifest on disk: a retry is not a reviewed
+  upgrade (`tests/test_config_registration.py`,
+  `test_retry_under_the_drifted_policy_keeps_pending`). So migrate to
+  the manifest readiness saw: a pending policy recorded for one
+  candidate is not cleared by migrating to another, and no CLI command
+  removes it.
 
 factory-kit's own move to schema 2 with gates (#101) is such a change:
 any approval pending when it lands lapses, and the registration's

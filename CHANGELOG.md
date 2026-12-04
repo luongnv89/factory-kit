@@ -210,9 +210,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy as pending, `RegistrationStore.authorize_generation` minted the
   new generation but left `pending_policy` in place, so gate requests
   kept being denied `policy-changed` and live gate and merge requests
-  kept lapsing. A generation bound to the pending policy digest now
-  clears it and reports it as `pending_policy_was`; a generation under
-  any other policy (an operator retry on the old configuration) keeps it.
+  kept lapsing. The reviewed migrate now clears the pending policy when
+  it binds that same digest and reports it as `pending_policy_was`; an
+  operator retry never clears it, whatever manifest it binds.
   `docs/recipes/operations.md` drops the ordering workaround.
 - `run retry` no longer fails open (#119). An unreadable credential login
   let any `--actor` through, and a readable one was never checked against

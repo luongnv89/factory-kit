@@ -510,7 +510,8 @@ class RegistrationStore:
     # -- operator retry (Task 2.4 / F03 A5) ------------------------------------
 
     def authorize_generation(self, repo_id, effective, *, authorized_by,
-                             reason="operator-retry", now=None):
+                             reason="operator-retry", now=None,
+                             settle_pending=False):
         """Mint a new audited execution generation under *fresh*
         authorization — the operator-retry path.
 
@@ -528,11 +529,12 @@ class RegistrationStore:
 
         A pending policy (recorded by an unauthorized drift — ``setup
         apply``/``setup readiness`` on a changed manifest) is settled
-        only when the new generation binds that same policy digest: the
-        reviewed migrate authorizing it clears the marker and reports it
-        as ``pending_policy_was``. A generation minted under any other
-        policy (an operator retry on the old configuration) leaves the
-        marker in place — an unauthorized drift is never hidden (#116).
+        only with ``settle_pending=True`` — passed by the reviewed
+        ``setup migrate`` alone — and only when the new generation binds
+        that same policy digest; the cleared marker is reported as
+        ``pending_policy_was``. An operator retry never settles it, even
+        when it binds the drifted on-disk manifest: only a reviewed
+        upgrade authorizes a policy drift (#116).
         """
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise RegistrationError(
@@ -544,7 +546,8 @@ class RegistrationStore:
                     if work["state"] == "active"]
         new_policy = schema.policy_digest(effective)
         pending = record.get("pending_policy")
-        if pending and pending.get("policy_digest") == new_policy:
+        if settle_pending and pending and \
+                pending.get("policy_digest") == new_policy:
             record.pop("pending_policy")
         else:
             pending = None

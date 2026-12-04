@@ -201,7 +201,7 @@ class PolicyChangeTests(unittest.TestCase):
         pending = self.store.get(self.repo_id)["pending_policy"]
         result = self.store.authorize_generation(
             self.repo_id, changed, authorized_by="luongnv89",
-            reason="reviewed-upgrade")
+            reason="reviewed-upgrade", settle_pending=True)
         self.assertEqual(result["generation"], 2)
         self.assertEqual(result["pending_policy_was"], pending)
         record = self.store.get(self.repo_id)
@@ -216,6 +216,19 @@ class PolicyChangeTests(unittest.TestCase):
         pending = self.store.get(self.repo_id)["pending_policy"]
         result = self.store.authorize_generation(
             self.repo_id, self.eff, authorized_by="luongnv89")
+        self.assertIsNone(result["pending_policy_was"])
+        self.assertEqual(self.store.get(self.repo_id)["pending_policy"],
+                         pending)
+
+    def test_retry_under_the_drifted_policy_keeps_pending(self):
+        """#116 — a retry binding the drifted on-disk manifest is not a
+        reviewed upgrade: it never settles the pending policy."""
+        changed = policy_changed(self.eff)
+        self.store.apply_policy_change(self.repo_id, changed)
+        pending = self.store.get(self.repo_id)["pending_policy"]
+        result = self.store.authorize_generation(
+            self.repo_id, changed, authorized_by="luongnv89",
+            reason="operator-retry")
         self.assertIsNone(result["pending_policy_was"])
         self.assertEqual(self.store.get(self.repo_id)["pending_policy"],
                          pending)
