@@ -117,6 +117,12 @@ def check_triage_labels(add, remove, allowed, *, opt_in=OPT_IN_LABEL):
     return out[0], out[1]
 
 
+def _first_line(body):
+    """A comment's first line, tolerant of the CRLF a web-UI edit leaves
+    behind, so an edited kit comment is still found by its marker."""
+    return str(body or "").split("\n", 1)[0].rstrip("\r").strip()
+
+
 def _own_marked(rows, marker, login, comment_id=None):
     """The kit's own comment carrying ``marker`` as its first line:
     authored by ``login`` (anyone can paste a marker), preferring the
@@ -124,7 +130,7 @@ def _own_marked(rows, marker, login, comment_id=None):
     none."""
     own = [r for r in rows
            if login and r.get("author") == login
-           and str(r.get("body") or "").split("\n", 1)[0] == marker]
+           and _first_line(r.get("body")) == marker]
     if not own:
         return None
     if comment_id is not None:

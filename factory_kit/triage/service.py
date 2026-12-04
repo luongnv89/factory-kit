@@ -16,8 +16,9 @@ For each open issue, only when ``flow.stages.triage.enabled``:
    current digest — a new issue or an edited one. The answers are closed
    values (engine failures are ``unknown``); :func:`~.routing.route`
    maps them to one verdict, which is stored on the issue's one verdict
-   row. At most ``max_per_pass`` issues are asked per pass, so a first
-   enablement over a large backlog spreads across passes.
+   row. At most ``max_per_pass`` issues are worked per pass (asked, or
+   their writes retried), so a first enablement over a large backlog, or
+   a remote that keeps refusing writes, spreads across passes.
 3. **Write** the comment (:func:`~.render.render_comment`) through
    :meth:`~factory_kit.publication.remote.RemotePort.upsert_issue_comment`
    — edited in place, created once — and the verdict's configured label
@@ -47,8 +48,8 @@ from .routing import TriageAnswers, content_digest, route
 
 __all__ = ["DEFAULT_MAX_PER_PASS", "TriageService", "triage_stage"]
 
-#: Engine question rounds per pass — the bound on how long one reconcile
-#: pass can spend on triage.
+#: Issues worked per pass — engine rounds plus comment/label write
+#: retries — the bound on how long one reconcile pass spends on triage.
 DEFAULT_MAX_PER_PASS = 5
 
 
@@ -160,6 +161,13 @@ class TriageService:
                 row.get("comment_digest") == digest:
             report["unchanged"] += 1
             return
+        if context["budget"] <= 0:
+            report["deferred"].append(number)
+            return
+        # Every issue that needs work spends the pass budget — an engine
+        # round or a write retry — so a remote that keeps refusing the
+        # writes never turns one pass into a write per open issue.
+        context["budget"] -= 1
         if row is not None and row["issue_digest"] == digest:
             # The verdict is current but its comment or label never
             # landed: write them from the stored answers, no engine call.
@@ -167,10 +175,6 @@ class TriageService:
             verdict = row["verdict"]
             outcome = "synced"
         else:
-            if context["budget"] <= 0:
-                report["deferred"].append(number)
-                return
-            context["budget"] -= 1
             subject = TriageSubject(
                 repository=context["repository"], issue=number,
                 title=str(issue.get("title") or ""),

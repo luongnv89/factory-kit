@@ -248,6 +248,15 @@ class OneCommentPerIssue(TriageFixture):
                          MARKER + "\n**Recommendation:** `agent-ready`")
         self.assertEqual(comments[1]["author"], self.remote.actor_login)
 
+    def test_kit_comment_edited_with_crlf_is_still_found(self):
+        self.run_pass(issue(7))
+        kit = self.comments(7)[0]
+        kit["body"] = kit["body"].replace("\n", "\r\n")
+        self.engine.script = UNCLEAR
+        self.run_pass(self.polled(7, body="Edited."))
+        self.assertEqual([c["id"] for c in self.comments(7)], [kit["id"]])
+        self.assertIn("`needs-info`", self.comments(7)[0]["body"])
+
     def test_marker_not_on_first_line_is_not_the_kit_comment(self):
         self.remote.issue_comments[7] = [
             {"id": "1", "author": self.remote.actor_login,
@@ -311,6 +320,19 @@ class PassBound(TriageFixture):
         report = self.run_pass(*(self.polled(n) for n in (1, 2, 3)))
         self.assertEqual([t["issue"] for t in report["triaged"]], [3])
         self.assertEqual(report["unchanged"], 2)
+
+    def test_write_retries_spend_the_budget_too(self):
+        self._build(max_per_pass=2)
+        self.remote.faults["comment-list"] = "raise"
+        self.run_pass(issue(1), issue(2))
+        self.assertEqual(len(self.store.triage_verdict_rows()), 2)
+        before = len(self.remote.calls)
+        report = self.run_pass(issue(1), issue(2), issue(3))
+        # Two write retries fill the budget; issue 3 waits a pass.
+        self.assertEqual(report["deferred"], [3])
+        self.assertEqual(len([c for c in self.remote.calls[before:]
+                              if c["op"] == "comment-list"]), 2)
+        self.assertEqual(self.engine.calls, [1, 2])
 
     def test_pending_engine_records_nothing_and_asks_again(self):
         def pending(questions, subject):
