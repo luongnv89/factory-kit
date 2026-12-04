@@ -28,6 +28,18 @@ effective ``policy_digest``, plus one of:
   ``implement`` or an earlier stage, where there is no diff yet. An
   issue edit retires it.
 
+**Plan binding** (#108). A request the lane mints after the plan stage
+recorded a plan (the reserved ``plan-approval`` gate of
+``flow.stages.plan.approval: operator``, and every declared gate before
+``implement``) is ``context``-bound and also binds that plan's
+``plan_id``, ``plan_digest`` and binding fingerprint. It stands only
+while that plan is the work's live plan: the work's
+``context_fingerprint`` is not compared (the kit's own plan comment
+bumps the issue revision), and a plan invalidated by an edit or a steer,
+or superseded by a newer plan, retires it (in the same commit, by the
+store, and here as a lapse). A grant is satisfied, consumed or matched
+for the same plan only, so a re-plan always asks again.
+
 A request expires after ``endpoint.merge.approval_expiry_minutes``.
 
 **Lapses** (:data:`~factory_kit.events.schema.GATE_INVALIDATION_REASONS`)
@@ -96,6 +108,15 @@ def _files_digest(files):
         sorted(set(files)), separators=(",", ":")).encode()).hexdigest()
 
 
+def _bound_to(row, plan):
+    """Whether gate request ``row`` is bound to ``plan`` (a plan row):
+    the same plan id and digest. A request minted with no plan never
+    is."""
+    return row.get("plan_id") is not None and \
+        row.get("plan_id") == plan["plan_id"] and \
+        row.get("plan_digest") == plan["plan_digest"]
+
+
 def _matched(gate, changed_files, listing_complete):
     """The gate's matched files for a head, or ``None`` when the
     collector did not vouch for a complete listing (unknown)."""
@@ -131,13 +152,18 @@ class GateService:
     # ------------------------------------------------------------------ #
 
     def request_gate(self, work_key, gate_id, *, head_sha=None,
-                     changed_files=None, listing_complete=False):
+                     changed_files=None, listing_complete=False,
+                     plan=None):
         """Mint the one-use request for ``gate_id`` on ``work_key``.
 
         A head-bound gate needs ``head_sha``; ``changed_files`` with
         ``listing_complete=True`` fixes its matched set (otherwise the
         set is unknown, and any later head retires the request). A
-        context-bound gate binds the work's ``context_fingerprint``.
+        context-bound gate binds the work's ``context_fingerprint``, and
+        with ``plan`` (the live plan row, #108) that plan too: a live
+        request bound to another plan, or to none, is retired
+        (``plan-superseded`` unless it lapsed otherwise) and replaced,
+        and a request minted after one for another plan is ``rebound``.
 
         Outcomes: ``requested`` (row and ``gate_required`` event
         committed), ``converged`` (the live request still holds for
@@ -203,6 +229,9 @@ class GateService:
             if live is not None:
                 lapse = self._lapse_reason(tx, live, work, effective, now,
                                            head=head)
+                if lapse is None and plan is not None and \
+                        not _bound_to(live, plan):
+                    lapse = "plan-superseded"
                 if lapse is None:
                     return {"outcome": "converged",
                             "request_id": live["request_id"],
@@ -219,9 +248,12 @@ class GateService:
                 if last is not None and last["state"] == "rejected" and \
                         self._same_binding(last, policy, head_sha,
                                            _files_digest(matched),
-                                           context):
+                                           context, plan=plan):
                     return {"outcome": "denied", "reason": "gate-rejected",
                             "request_id": last["request_id"]}
+                if plan is not None and last is not None and \
+                        not _bound_to(last, plan):
+                    reason = "rebound"
             tx.insert_gate_request(
                 request_id, work_key=work_key,
                 generation=work["generation"],
@@ -236,7 +268,12 @@ class GateService:
                 else None,
                 issued_at=_utcnow(),
                 expires_epoch=now + expiry_minutes * 60.0,
-                reason=reason)
+                reason=reason,
+                plan_id=plan["plan_id"] if plan is not None else None,
+                plan_digest=plan["plan_digest"] if plan is not None
+                else None,
+                plan_binding_fingerprint=plan["binding_fingerprint"]
+                if plan is not None else None)
         row = self.store.get_gate_request(request_id)
         return {"outcome": "requested", "request_id": request_id,
                 "work_key": work_key, "gate_id": gate_id,
@@ -415,7 +452,8 @@ class GateService:
     # ------------------------------------------------------------------ #
 
     def hold(self, work_key, stages, *, facts=None, answers=None,
-             head_sha=None, changed_files=None, listing_complete=False):
+             head_sha=None, changed_files=None, listing_complete=False,
+             plan=None):
         """Whether ``work_key`` may start the next of ``stages`` (#100).
 
         ``stages`` names the stages about to start: the lane passes
@@ -445,6 +483,12 @@ class GateService:
         A gate with a live request applies whatever ``facts`` and
         ``answers`` say now: evaluation only adds gates.
 
+        ``plan`` (the work's live plan row, #108) is given by the lane's
+        hold after the plan stage: every request is then minted bound
+        to it, and a request bound to another plan, or to none, counts
+        for nothing here: it is neither spent, satisfied nor parked on,
+        and :meth:`request_gate` replaces it with one for this plan.
+
         Outcomes: ``clear`` (nothing applies, or every applying gate is
         satisfied: approved grants are consumed here, in one commit),
         ``held`` (a gate waits; nothing is consumed while one waits;
@@ -459,7 +503,7 @@ class GateService:
         if work is None:
             return dict(result, outcome="refused", reason="unknown-work")
         effective = self.configs.get(work["repo_id"])
-        declared = (_flow.flow_of(effective).get("gates") or {}) \
+        declared = _flow.gates_of(effective) \
             if effective is not None else {}
         wanted = tuple(stages)
         gates = {gate_id: gate for gate_id, gate in declared.items()
@@ -488,6 +532,9 @@ class GateService:
         for gate_id in applying:
             gate = gates[gate_id]
             live = self.store.live_gate_request(work_key, gate_id)
+            if plan is not None and live is not None and \
+                    not _bound_to(live, plan):
+                live = None             # request_gate rebinds it
             if live is not None:
                 lapse = self._retire_if_lapsed(live, head)
                 if lapse is not None:
@@ -499,12 +546,15 @@ class GateService:
             if live is None:
                 rows = self.store.gate_request_rows(work_key, gate_id)
                 last = rows[-1] if rows else None
+                if plan is not None and last is not None and \
+                        not _bound_to(last, plan):
+                    last = None         # another plan's says nothing
                 if last is not None and last["state"] == "consumed" and \
                         self._same_binding(
                             last, policy, head_sha,
                             _files_digest(_matched(
                                 gate, changed_files, listing_complete)),
-                            work.get("context_fingerprint")):
+                            work.get("context_fingerprint"), plan=plan):
                     result["satisfied"].append(gate_id)
                     continue
                 if last is not None and \
@@ -512,7 +562,7 @@ class GateService:
                     return dict(result, outcome="parked",
                                 reason=f"gate-lapsed:{gate_id}:"
                                        f"{last.get('reason')}")
-            out = self.request_gate(work_key, gate_id, **head)
+            out = self.request_gate(work_key, gate_id, plan=plan, **head)
             if out["outcome"] in ("requested", "converged"):
                 result["waiting"].append(
                     {"gate_id": gate_id, "request_id": out["request_id"],
@@ -671,6 +721,8 @@ class GateService:
         gate = self._gate(effective, req["gate_id"])
         if gate is None:
             return "policy-changed"
+        if req.get("plan_id") is not None:
+            return self._plan_lapse(tx, req, work)
         if req["binding"] == "context":
             if work.get("context_fingerprint") != \
                     req["context_fingerprint"]:
@@ -723,13 +775,32 @@ class GateService:
     # ------------------------------------------------------------------ #
 
     @staticmethod
-    def _gate(effective, gate_id):
-        return (_flow.flow_of(effective).get("gates") or {}).get(gate_id)
+    def _plan_lapse(tx, req, work):
+        """A plan-bound request (#108) stands while its plan is the
+        work's live plan; otherwise the reason that plan stopped being
+        live: the edit or steer that invalidated it, else
+        ``plan-superseded``."""
+        live = tx.live_plan(req["work_key"], generation=work["generation"])
+        if live is not None and _bound_to(req, live):
+            return None
+        old = tx.get_plan(req["plan_id"])
+        if old is not None and old["state"] == "invalidated" and \
+                old.get("reason") in \
+                _events_schema.GATE_INVALIDATION_REASONS:
+            return old["reason"]
+        return "plan-superseded"
 
     @staticmethod
-    def _same_binding(row, policy, head_sha, matched_digest, context):
+    def _gate(effective, gate_id):
+        return _flow.gates_of(effective).get(gate_id)
+
+    @staticmethod
+    def _same_binding(row, policy, head_sha, matched_digest, context,
+                      plan=None):
         if row["policy_digest"] != policy:
             return False
+        if plan is not None:
+            return _bound_to(row, plan)
         if row["binding"] == "context":
             return row["context_fingerprint"] == context
         if row["head_sha"] == head_sha:

@@ -96,9 +96,12 @@ GATE_BINDINGS = ("head", "context")
 #: Why a live gate request (#99) stopped being live. The first four are
 #: the binding lapses: a new head that changed the gate's matched file
 #: set, an issue edit under a context-bound gate, a policy digest
-#: change and expiry after ``approval_expiry_minutes``. The rest are
-#: the work itself going away: deleted, terminal, fenced, or no longer
-#: the registration's active generation.
+#: change and expiry after ``approval_expiry_minutes``. The next four
+#: are the work itself going away: deleted, terminal, fenced, or no
+#: longer the registration's active generation. The last two retire a
+#: request bound to a plan (#108) whose plan stopped being live: an
+#: operator steer invalidated it (``steered``; an issue edit is
+#: ``issue-edited``), or a newer plan replaced it (``plan-superseded``).
 GATE_INVALIDATION_REASONS = (
     "matched-files-changed",
     "issue-edited",
@@ -108,6 +111,8 @@ GATE_INVALIDATION_REASONS = (
     "work-terminal",
     "fenced",
     "stale-generation",
+    "steered",
+    "plan-superseded",
 )
 
 #: The outcome of one gate decision attempt (#99).
@@ -405,7 +410,7 @@ EVENT_SCHEMAS = {
                      "binding", "policy_digest", "reason"),
         "nullable": ("generation", "head_sha", "matched_digest",
                      "matched_count", "context_fingerprint",
-                     "expires_epoch"),
+                     "expires_epoch", "plan_id", "plan_digest"),
         "enums": {"reason": GATE_REQUIRED_REASONS,
                   "binding": GATE_BINDINGS},
     },

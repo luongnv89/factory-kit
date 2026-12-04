@@ -154,7 +154,10 @@ Tables:
   request binds work key, generation, gate id and ``policy_digest``
   plus either the head SHA and matched file set or the issue's
   ``context_fingerprint``; one live request per (work, gate),
-  index-enforced. Decisions are append-only with enumerated reasons.
+  index-enforced. A request minted after a plan is recorded (#108)
+  also binds that plan's ``plan_id``, ``plan_digest`` and
+  ``plan_binding_fingerprint``, and is retired in the commit that
+  retires the plan. Decisions are append-only with enumerated reasons.
 
 The ``events`` table also carries ``supersedes`` (Task 2.9 / A1): a
 correction appends a new event pointing at the earlier row's seq —
@@ -901,7 +904,10 @@ CREATE TABLE IF NOT EXISTS gate_requests(
     expires_epoch REAL NOT NULL,
     consumed_seq INTEGER,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL);
+    updated_at TEXT NOT NULL,
+    plan_id TEXT,
+    plan_digest TEXT,
+    plan_binding_fingerprint TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS one_live_gate_per_work_gate
     ON gate_requests(work_key, gate_id)
     WHERE state IN ('awaiting','approved');
@@ -1029,6 +1035,12 @@ class IntakeStore:
         if "backstop" not in cols:
             self.db.execute(
                 "ALTER TABLE triage_verdicts ADD COLUMN backstop TEXT")
+        cols = {r[1] for r in
+                self.db.execute("PRAGMA table_info(gate_requests)")}
+        for col in ("plan_id", "plan_digest", "plan_binding_fingerprint"):
+            if col not in cols:
+                self.db.execute(
+                    f"ALTER TABLE gate_requests ADD COLUMN {col} TEXT")
 
     def close(self):
         db = getattr(self, "db", None)
@@ -3477,7 +3489,8 @@ class IntakeStore:
         "head_sha", "matched_files", "matched_digest",
         "context_fingerprint", "state", "reason", "decision_id",
         "actor_ref", "issued_at", "expires_epoch", "consumed_seq",
-        "created_at", "updated_at")
+        "created_at", "updated_at", "plan_id", "plan_digest",
+        "plan_binding_fingerprint")
 
     _GATE_DECISION_COLS = (
         "decision_id", "request_id", "work_key", "gate_id", "seq",
@@ -3493,12 +3506,21 @@ class IntakeStore:
                             authority_key=None, repo_id=None,
                             head_sha=None, matched_files=None,
                             matched_digest=None, context_fingerprint=None,
-                            reason="gate-applies"):
+                            reason="gate-applies", plan_id=None,
+                            plan_digest=None,
+                            plan_binding_fingerprint=None):
         """Mint one ``awaiting`` gate request and its ``gate_required``
         event (inside ``transact``). ``reason`` is one of
         :data:`factory_kit.events.schema.GATE_REQUIRED_REASONS`. A
         second live request for the same (work, gate) fails on the
-        partial unique index."""
+        partial unique index. ``plan_id``, ``plan_digest`` and
+        ``plan_binding_fingerprint`` bind the request to the live plan
+        it was minted for (#108): all three or none."""
+        plan = (plan_id, plan_digest, plan_binding_fingerprint)
+        if any(v is not None for v in plan) and \
+                not all(isinstance(v, str) and v for v in plan):
+            raise IntakeStoreError("a plan-bound gate request needs the "
+                                   "plan id, digest and fingerprint")
         if reason not in _events_schema.GATE_REQUIRED_REASONS:
             raise IntakeStoreError(
                 f"unknown gate request reason {reason!r}")
@@ -3520,7 +3542,8 @@ class IntakeStore:
              repo_id, gate_id, before_stage, binding, policy_digest,
              head_sha, files, matched_digest, context_fingerprint,
              "awaiting", None, None, None, issued_at,
-             float(expires_epoch), None, now, now))
+             float(expires_epoch), None, now, now, plan_id, plan_digest,
+             plan_binding_fingerprint))
         self.record_typed_event(
             "gate_required", work_key=work_key, reason=reason,
             properties={"request_id": request_id, "gate_id": gate_id,
@@ -3532,7 +3555,8 @@ class IntakeStore:
                         "matched_count": None if matched_files is None
                         else len(set(matched_files)),
                         "context_fingerprint": context_fingerprint,
-                        "expires_epoch": float(expires_epoch)})
+                        "expires_epoch": float(expires_epoch),
+                        "plan_id": plan_id, "plan_digest": plan_digest})
         return seq
 
     def transition_gate_request(self, request_id, *, expect, state,
@@ -3699,8 +3723,10 @@ class IntakeStore:
     # be used even before anything invalidates it. Intake invalidates the
     # live plan when an edit changes the binding (``issue-edited``) and
     # steering does when it rewrites the context (``steered``). Anything
-    # bound to a plan (the part-3 plan approval) must check the plan is
-    # still live by its ``plan_id``, so it is invalid with the plan.
+    # bound to a plan (a plan-bound gate request, #108) must check the
+    # plan is still live by its ``plan_id``, so it is invalid with the
+    # plan; both writers below also retire those requests in the same
+    # commit.
 
     #: Plan states; ``recorded`` is the only live one.
     PLAN_STATES = ("recorded", "invalidated", "superseded")
@@ -3778,6 +3804,7 @@ class IntakeStore:
                 " reason='replaced', updated_at=? WHERE plan_id=?",
                 (now, live["plan_id"]))
             superseded = live["plan_id"]
+            self._retire_plan_gates_tx(work_key, "plan-superseded")
         seq = self.next_seq()
         self._q(
             "INSERT INTO plan_records(plan_id,work_key,generation,seq,"
@@ -3871,6 +3898,7 @@ class IntakeStore:
             " invalidated_at=?, updated_at=? WHERE plan_id=?"
             " AND state='recorded'",
             (reason, now, now, live["plan_id"]))
+        self._retire_plan_gates_tx(work_key, reason)
         self.record_typed_event(
             "plan_invalidated", work_key=work_key, reason=reason,
             delivery_id=delivery_id,
@@ -3878,6 +3906,18 @@ class IntakeStore:
                         "plan_digest": live["plan_digest"],
                         "generation": live["generation"]})
         return live["plan_id"]
+
+    def _retire_plan_gates_tx(self, work_key, reason):
+        """Retire every live plan-bound gate request of the work (#108)
+        in the commit that retires its plan: a plan approval dies with
+        the plan it approved. ``reason`` is the plan's (``issue-edited``,
+        ``steered``) or ``plan-superseded``. Returns the retired ids."""
+        retired = []
+        for req in self.live_gate_requests(work_key):
+            if req.get("plan_id") is not None and \
+                    self.invalidate_gate_tx(req, reason):
+                retired.append(req["request_id"])
+        return retired
 
     @classmethod
     def _plan_row(cls, row):
