@@ -699,6 +699,10 @@ class Driver:
         if info.get("kanban_task_id"):
             artifacts.append({"kind": "kanban-task",
                               "ref": info["kanban_task_id"]})
+        # Written before the review record: once that commits the stage
+        # reads as current and never comes back for these (idempotent).
+        self._record_out_of_plan(ctx["work"], row["attempt_id"], head,
+                                 out_of_plan)
         out = self.services.verifier.record_review(
             work_key, attempt_id=row["attempt_id"],
             session_id=row["session_id"], sha=head,
@@ -712,8 +716,6 @@ class Driver:
                            "outcome": "parked",
                            "reason": out.get("reason")})
             return False
-        self._record_out_of_plan(ctx["work"], row["attempt_id"], head,
-                                 out_of_plan)
         stages.append({"stage": "review", "outcome": "recorded",
                        "review_id": out.get("review_id")})
         self._log(f"review recorded for {work_key} "

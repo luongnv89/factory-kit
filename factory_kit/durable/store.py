@@ -201,6 +201,15 @@ class IntakeStoreError(Exception):
     """A durable write failed or was ambiguous — never acknowledge it."""
 
 
+#: Review finding severities, most severe first (#84); the table's CHECK
+#: and :data:`factory_kit.execution.findings.SEVERITIES` name the same.
+_FINDING_SEVERITIES = ("critical", "major", "minor", "nit")
+
+
+def _severity_rank(severity):
+    return _FINDING_SEVERITIES.index(severity)
+
+
 def _utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
 
@@ -2664,6 +2673,12 @@ class IntakeStore:
                           " updated_at=? WHERE attempt_id=? AND"
                           " finding_id=?",
                           (now, live["attempt_id"], live["finding_id"]))
+                if live is not None and _severity_rank(live["severity"]) < \
+                        _severity_rank(finding["severity"]):
+                    # Only resolved_findings takes a finding out of the
+                    # blocking set; re-reporting its id at a lower
+                    # severity never does.
+                    finding = dict(finding, severity=live["severity"])
                 tx._insert_finding_tx(
                     work_key, generation, attempt_id, head_sha, finding,
                     "open" if live is None else "reopened", now)

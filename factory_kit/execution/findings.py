@@ -183,9 +183,10 @@ def parse_review(metadata, verdict):
     meta = metadata if isinstance(metadata, dict) else {}
     if verdict == "changes-requested" and "structured_findings" not in meta:
         raise FindingsError("missing-section", "structured_findings")
-    findings = parse_findings(meta.get("structured_findings") or [])
-    resolved = _ids(meta.get("resolved_findings") or [],
-                    "resolved_findings")
+    findings = parse_findings(meta["structured_findings"]) \
+        if "structured_findings" in meta else ()
+    resolved = _ids(meta["resolved_findings"], "resolved_findings") \
+        if "resolved_findings" in meta else ()
     for fid in resolved:
         if any(f["id"] == fid for f in findings):
             raise FindingsError("conflicting-id", "resolved_findings")

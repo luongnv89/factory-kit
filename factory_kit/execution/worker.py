@@ -612,7 +612,8 @@ class HermesKanbanWorker(WorkerPort):
                    "attempt. Put the id of each one the change now "
                    "resolves (fixed, or declined for a sound reason) in "
                    "resolved_findings; report one that is not resolved "
-                   "again under its id to reopen it.\n"
+                   "again under its id to reopen it. A new finding "
+                   "needs an id not listed above.\n"
                    if ctx.findings else "")
                 + f"- Report each finding as {{\"id\": \"F1\", "
                 f'"severity": {_shape(_findings.SEVERITIES)}, "category": '
