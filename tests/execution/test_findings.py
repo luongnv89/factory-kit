@@ -141,9 +141,12 @@ class TestParseReview(unittest.TestCase):
                           out["reviewed_sha"]), ((), (), None))
 
     def test_a_present_key_is_parsed_for_every_verdict(self):
-        with self.assertRaises(findings.FindingsError):
-            findings.parse_review({"structured_findings": "none"},
-                                  "approved")
+        for key in ("structured_findings", "resolved_findings"):
+            for bad in ("none", "", {}, 0, None):
+                with self.subTest(key=key, value=bad), \
+                        self.assertRaises(findings.FindingsError) as cm:
+                    findings.parse_review({key: bad}, "approved")
+                self.assertEqual(cm.exception.reason, "bad-type")
 
     def test_findings_need_the_head_they_read(self):
         meta = {"structured_findings": [finding()]}

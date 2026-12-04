@@ -156,7 +156,9 @@ class TestDispositionValidation(FindingsLane):
 
         work_key = self._run(implementation,
                              changes_requested(FINDING, MINOR, sha=SHA_A))
-        [event] = self._events("disposition_rejected", work_key)
+        events = self._events("disposition_rejected", work_key)
+        self.assertEqual(len(events), 1)
+        [event] = events
         self.assertEqual(event["reason"], "missing-disposition")
         self.assertIn("fk-task-000001-a03", event["detail"])
         # The attempt is spent and never reviewed; nothing was disposed.
@@ -243,6 +245,20 @@ class TestReReviewAndGate(FindingsLane):
         self.assertEqual(self.store.queue_entry(work_key)["detail"],
                          "open findings: F1 major src/app.py:3")
         self.assertEqual(self._status(work_key), {"F1": "disposed"})
+
+    def test_a_re_review_cannot_downgrade_a_blocking_finding(self):
+        # The re-review reuses F1 for a nit and resolves nothing: the
+        # critical stays critical and still blocks.
+        work_key = self._run(fixing, [
+            changes_requested(CRITICAL, sha=SHA_A),
+            WorkerResult(verdict="approved", metadata={
+                "reviewed_sha": FIX_SHA,
+                "structured_findings": [dict(CRITICAL, severity="nit")]})])
+        self.assertEqual(self.store.get_work(work_key)["parked_reason"],
+                         "open-blocking-findings")
+        [live] = self._rows(work_key, live=True)
+        self.assertEqual((live["status"], live["severity"]),
+                         ("reopened", "critical"))
 
     def test_a_disposed_minor_finding_closes_on_the_fix_head(self):
         work_key = self._run(fixing, [
@@ -333,8 +349,11 @@ class TestFixBriefSurvivesRestart(FindingsLane):
         fresh = ScriptedWorker(script={"implementation": fixing,
                                        "review": resolving_review()})
         self._lane(worker=fresh).tick()
-        fix, rereview = fresh.started
+        fix = fresh.started[0]
+        self.assertEqual(fix.role, "implementation")
+        self.assertIsNotNone(fix.findings)
         self.assertEqual([f["id"] for f in fix.findings], ["F1"])
+        rereview = fresh.started[1]
         self.assertEqual(fix.findings[0]["evidence"], FINDING["evidence"])
         self.assertEqual(fix.findings[0]["status"], "open")
         # The re-review is briefed with the disposition to check.
