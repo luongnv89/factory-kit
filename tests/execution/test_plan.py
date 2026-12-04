@@ -221,7 +221,10 @@ class TestDigestAndRenderer(unittest.TestCase):
         plan = fkplan.parse_plan(valid_plan())
         body = fkplan.render_plan_comment(plan)
         lines = body.splitlines()
-        self.assertEqual(lines[0], fkplan.PLAN_MARKER.format(
+        # A stable first line (the comment upsert's marker, #107) and the
+        # digest on the second.
+        self.assertEqual(lines[0], fkplan.PLAN_MARKER)
+        self.assertEqual(lines[1], fkplan.PLAN_DIGEST_LINE.format(
             digest=fkplan.plan_digest(plan)))
         for heading in ("### Files to change", "### Tasks",
                         "### Tests to add", "### Risks"):
@@ -242,10 +245,11 @@ class TestDigestAndRenderer(unittest.TestCase):
             tasks=[task(summary=hostile)], tests=[hostile],
             risks=[hostile]))
         body = fkplan.render_plan_comment(plan)
-        # Exactly one marker line: the real one, first.
-        self.assertEqual(body.count("<!--"), 1)
-        self.assertTrue(body.startswith("<!-- factory-kit:plan v1"))
-        rest = body.split("\n", 1)[1]
+        # Exactly the two kit lines: the marker, then the digest.
+        self.assertEqual(body.count("<!--"), 2)
+        self.assertTrue(body.startswith("<!-- factory-kit:plan v1 -->\n"
+                                        "<!-- factory-kit:plan-digest "))
+        rest = body.split("\n", 2)[2]
         for raw in ("@owner", "](", "![", "**b**", "`c`", "-->",
                     "http://", "https://", "www."):
             self.assertNotIn(raw, rest)
@@ -258,6 +262,34 @@ class TestDigestAndRenderer(unittest.TestCase):
         with self.assertRaises(TypeError):
             fkplan.render_plan_comment(
                 fkplan.parse_plan(valid_plan()), "issue body")
+
+    def test_comment_marker_is_stable_and_upsertable(self):
+        # #107: every plan of an issue shares the first line, so the
+        # comment upsert edits the one plan comment in place, and the
+        # marker passes the remote's marker check.
+        from factory_kit.publication.remote import check_comment_marker
+        a = fkplan.render_plan_comment(fkplan.parse_plan(valid_plan()))
+        b = fkplan.render_plan_comment(fkplan.parse_plan(
+            valid_plan(files=["other.py"])))
+        self.assertNotEqual(a, b)
+        self.assertEqual(a.split("\n", 1)[0], b.split("\n", 1)[0])
+        check_comment_marker(fkplan.PLAN_MARKER, a)
+        check_comment_marker(fkplan.PLAN_MARKER, b)
+
+    def test_brief_renderer_emits_typed_sections_only(self):
+        plan = fkplan.parse_plan(valid_plan())
+        lines = fkplan.render_plan_brief(plan).splitlines()
+        for line in ("Files to change:",
+                     "- factory_kit/execution/plan.py",
+                     "Tasks (criteria each task covers):",
+                     "- T1: Add the typed plan model (covers: AC3, AC4)",
+                     "Tests to add:", "- parser table tests", "Risks:"):
+            self.assertIn(line, lines)
+        no_risk = fkplan.render_plan_brief(
+            fkplan.parse_plan(valid_plan(risks=[])))
+        self.assertIn("- none stated", no_risk.splitlines())
+        with self.assertRaises(TypeError):
+            fkplan.render_plan_brief(valid_plan())
 
 
 class TestBindingFingerprint(unittest.TestCase):

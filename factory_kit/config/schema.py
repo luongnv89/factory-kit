@@ -105,9 +105,11 @@ SUPPORTED_MERGE_METHODS = ("squash",)
 REQUIRED_ROLES = ("implementation", "review")
 
 #: Roles a manifest may declare but need not (#102): ``triage`` is needed
-#: only when ``flow.stages.triage`` is enabled and binds it — the flow
-#: validation checks that binding. Each validates like a required role.
-OPTIONAL_ROLES = ("triage",)
+#: only when ``flow.stages.triage`` is enabled and binds it, and
+#: ``planning`` only when ``flow.stages.plan`` binds it (#107; the plan
+#: stage may bind ``implementation`` instead) — the flow validation
+#: checks that binding. Each validates like a required role.
+OPTIONAL_ROLES = ("triage", "planning")
 
 #: Capabilities permanently off for the MVP; the schema carries no key that
 #: can enable them, so worker input can never turn them on (A4).

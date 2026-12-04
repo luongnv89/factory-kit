@@ -57,6 +57,7 @@ from factory_kit.publication import (
     OPERATION_BRANCH_PUBLISH, OPERATION_PR_PUBLISH, PublicationBroker)
 from factory_kit.publication.remote import RemoteError
 from factory_kit.recovery import RecoveryService
+from factory_kit.recovery.poller import issue_observation
 from factory_kit.run import flow as _run_flow
 from factory_kit.triage import engine as _triage_engine
 from factory_kit.triage.service import TriageService, triage_stage
@@ -116,6 +117,21 @@ def _err_tail(exc):
 
 
 
+def _plan_binding_reader(issue_source, intake):
+    """The lane's ``plan_binding`` seam (#107): observe the issue and
+    fingerprint it the way intake does for every delivery, so a plan
+    the lane records is not retired by the next unchanged observation.
+    ``None`` when the issue no longer resolves."""
+    def read(work):
+        issue = issue_source.observe_issue(work["issue"])
+        if issue is None:
+            return None
+        return intake.plan_binding(issue_observation(
+            work["repo_id"], issue_source.full_name, issue,
+            delivery_id=f"plan-binding-{work['work_key']}"))
+    return read
+
+
 def compose(*, store, registrations, effective, worker, remote,
             preview_port, issue_source, workspace_root, readings=None,
             signing_secret=None, opt_in_label="factory-kit",
@@ -131,7 +147,13 @@ def compose(*, store, registrations, effective, worker, remote,
     (``triage_engine`` overrides it for tests). It does nothing while
     the stage is disabled; enabled, its configured labels join the
     intake's kit labels so the kit's own triage label never retires a
-    plan."""
+    plan.
+
+    The lane's plan stage (#107) posts its comment through ``remote``
+    and reads the issue's plan binding through ``issue_source``, with
+    the intake's own :meth:`IntakeService.plan_binding` — the same kit
+    labels — so the binding a plan is recorded under is the one intake
+    later compares an observation against."""
     now = now or time.time
     cfgs = {effective["identity"]["repo_id"]: effective}
     stage = triage_stage(effective)
@@ -153,7 +175,10 @@ def compose(*, store, registrations, effective, worker, remote,
                              now=now, approval=approval)
     lane = ExecutionLane(store, registrations, cfgs, worker=worker,
                          workspace_root=workspace_root,
-                         readings=readings, now=now, gates=gates)
+                         readings=readings, now=now, gates=gates,
+                         remote=remote)
+    if issue_source is not None:
+        lane.plan_binding = _plan_binding_reader(issue_source, intake)
     merge = MergeService(store, remote, approval, registrations, cfgs,
                          now=now, alert_sink=alert_sink)
     notifier = NotificationService(

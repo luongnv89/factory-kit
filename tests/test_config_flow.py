@@ -63,6 +63,7 @@ import inspect
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -357,10 +358,6 @@ class InvalidFlowTable(unittest.TestCase):
         ("kit stage bound to a skill",
          {"stages": {"publish": {"skill": "issue-resolver"}}},
          "flow.stages.publish.skill"),
-        ("plan enabled without its implementation (#82)",
-         {"stages": {"plan": {"enabled": True,
-                              "role": "implementation"}}},
-         "flow.stages.plan.enabled"),
         ("empty gate",
          {"gates": {"security": {}}}, "flow.gates.security"),
         ("approve disabled",
@@ -384,16 +381,39 @@ class InvalidFlowTable(unittest.TestCase):
                 found = {p["path"] for p in problems_for(group)}
                 self.assertIn(path, found, (label, found))
 
-    def test_registered_implementation_makes_plan_enableable(self):
+    def test_plan_is_registered_so_enabling_it_validates(self):
+        # #107 registers the plan implementation: no stub needed, and a
+        # test stub never outlives its block.
         group = {"stages": {"plan": {"enabled": True,
                                      "role": "implementation",
                                      "skill": "issue-resolver"}}}
-        with flow.registered_stage("plan", "test-stub"):
-            eff = schema.validate(v2(flow_group=group))
+        static = flow.stage_implementation("plan")
+        self.assertIsNotNone(static)
+        eff = schema.validate(v2(flow_group=group))
         self.assertEqual(flow.sequence(eff)[:2], ("plan", "implement"))
-        self.assertIsNone(flow.stage_implementation("plan"))
-        with self.assertRaises(schema.ConfigError):
-            schema.validate(v2(flow_group=group))
+        with flow.registered_stage("plan", "test-stub"):
+            self.assertEqual(flow.stage_implementation("plan"),
+                             "test-stub")
+        self.assertEqual(flow.stage_implementation("plan"), static)
+
+    def test_optional_stage_without_an_implementation_fails(self):
+        group = {"stages": {"plan": {"enabled": True,
+                                     "role": "implementation"}}}
+        with mock.patch.dict(flow._IMPLEMENTATIONS, clear=True):
+            found = {p["path"] for p in problems_for(group)}
+        self.assertIn("flow.stages.plan.enabled", found)
+
+    def test_plan_may_bind_the_optional_planning_role(self):
+        # #107: the plan stage may run under its own optional role.
+        raw = v2(flow_group={"stages": {"plan": {
+            "enabled": True, "role": "planning",
+            "skill": "issue-resolver"}}})
+        raw["runtime"]["roles"]["planning"] = dict(
+            raw["runtime"]["roles"]["implementation"])
+        eff = schema.validate(raw)
+        self.assertEqual(eff["flow"]["stages"]["plan"]["role"],
+                         "planning")
+        self.assertIn("planning", eff["runtime"]["roles"])
 
     def test_triage_is_registered_so_enabling_it_validates(self):
         # #104 registers the triage implementation: no stub needed, and
@@ -746,11 +766,10 @@ class DeclaredGates(unittest.TestCase):
         })
         self.assertEqual(flow.sequence(eff)[:2], ("plan", "implement"))
 
-    def test_the_same_gates_fail_without_the_plan_stage(self):
-        with self.assertRaises(schema.ConfigError) as ctx:
-            schema.load_manifest(self._text())
-        self.assertIn("flow.stages.plan.enabled",
-                      {p["path"] for p in ctx.exception.problems})
+    def test_the_same_gates_validate_with_the_registered_plan_stage(self):
+        # #107 registered the plan stage, so no stub is needed now.
+        eff = schema.load_manifest(self._text())
+        self.assertEqual(flow.sequence(eff)[:2], ("plan", "implement"))
 
     def test_effective_gates_feed_required_gates(self):
         eff = self._load()

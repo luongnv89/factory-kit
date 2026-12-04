@@ -157,8 +157,10 @@ STUCK_RULES = ("parked", "quarantined", "approval-expired",
 DEFAULT_CHECK_GRACE_S = 900.0
 
 #: The attempt role that runs each lane-owned agent stage
-#: (``factory_kit.config.flow.STAGE_ROLES`` inverted).
+#: (``factory_kit.config.flow.STAGE_ROLES`` inverted), plus the plan
+#: stage's own ledger role (#107): a plan attempt shows under ``plan``.
 _ROLE_STAGE = {role: stage for stage, role in _flow.STAGE_ROLES.items()}
+_ROLE_STAGE["plan"] = "plan"
 
 #: Post-lane stages the driver runs, by flow name — the stages a
 #: ``reviewed``/``awaiting-approval`` work walks through.

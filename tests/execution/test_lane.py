@@ -945,5 +945,568 @@ class TestGateBeforeReviewSession(GatedLaneFixture):
                          ["implementation"])
 
 
+# ---------------------------------------------------------------------------
+# #107 — the plan stage: one plan attempt and one plan comment before the
+# first implementation attempt
+# ---------------------------------------------------------------------------
+
+def plan_effective(stage_yaml="      enabled: true\n      role: implementation\n",
+                   limits=None):
+    """The reference manifest at schema 2 with the plan stage enabled."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    text = text.replace("factory_kit: 1", "factory_kit: 2", 1)
+    eff = schema.load_manifest(
+        text + "\nflow:\n  stages:\n    plan:\n" + stage_yaml)
+    if limits:
+        eff["limits"].update(limits)
+    return eff
+
+
+def plan_metadata(files=("src/a.py", "tests/test_a.py"), summary="Do A"):
+    return {"plan": {
+        "files": list(files),
+        "tasks": [{"id": "T1", "summary": summary,
+                   "criteria": ["A1"]}],
+        "tests": ["a unit test for A"],
+        "risks": ["none beyond A"]}}
+
+
+class PlanLaneFixture(LaneFixture):
+    """The lane over a plan-enabled manifest, with the production plan
+    binding reader over a scripted issue source and a scripted remote."""
+
+    LIMITS = ()          # (key, value) pairs over the manifest's limits
+
+    def setUp(self):
+        from factory_kit.publication.remote import ScriptedRemote
+        from factory_kit.recovery.poller import ScriptedIssueSource
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.eff = plan_effective(limits=dict(self.LIMITS))
+        self.repo_id = self.eff["identity"]["repo_id"]
+        self.clock = [time.time()]
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration.json")
+        self.registrations.register(
+            self.eff, readiness=READY,
+            supported_versions=VERSIONS + ["manifest/2"])
+        self.store = durable.IntakeStore(Path(self.tmp.name) / "in.db")
+        self.service = service.IntakeService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit")
+        self.worker = ScriptedWorker()
+        self.issues = ScriptedIssueSource(
+            self.repo_id, "luongnv89/money-mind", issues={
+                42: {"title": "t", "body": BODY,
+                     "labels": ["factory-kit"]}})
+        self.remote = ScriptedRemote(self.repo_id, "luongnv89/money-mind")
+
+    def _plan_lane(self, **kw):
+        from factory_kit.run.driver import _plan_binding_reader
+        lane = self._lane(remote=self.remote, **kw)
+        lane.plan_binding = _plan_binding_reader(self.issues, self.service)
+        return lane
+
+    def _edit(self, issue, body, delivery):
+        """An issue edit observed by intake (the reconcile channel)."""
+        self.issues.issues[issue]["body"] = body
+        env = {"delivery_id": delivery, "channel": "reconciliation",
+               "repo_id": self.repo_id,
+               "repository": "luongnv89/money-mind", "issue": issue,
+               "action": "reconcile", "sender": "luongnv89",
+               "labels": ["factory-kit"], "issue_title": "t",
+               "issue_body": body, "issue_revision": delivery}
+        return self.service.deliver(env)
+
+    def _comments(self, issue=42):
+        return self.remote.issue_comments.get(issue, [])
+
+    def _roles(self):
+        return [c.role for c in self.worker.started]
+
+
+class TestPlanStageOrder(PlanLaneFixture):
+    """AC1 — one plan record and one plan comment before the first
+    implementation session; a second dispatch re-plans nothing."""
+
+    def test_plan_record_and_comment_precede_first_implementation(self):
+        work_key = self._accept(42)
+        seen = {}
+
+        def implementation(ctx):
+            # The plan record and its comment exist before the first
+            # implementation session starts.
+            live = self.store.live_plan(work_key)
+            seen["live"] = live
+            seen["comments"] = [dict(c) for c in self._comments()]
+            seen["impl_plan"] = ctx.plan
+            return WorkerResult(verdict="completed")
+
+        def review(ctx):
+            seen["review_plan"] = ctx.plan
+            return WorkerResult(verdict="completed")
+
+        self.worker.script = {
+            "plan": WorkerResult(verdict="completed",
+                                 metadata=plan_metadata()),
+            "implementation": implementation, "review": review}
+        report = self._plan_lane().tick()
+        self.assertEqual(report["outcome"], "idle")
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        live = seen["live"]
+        self.assertIsNotNone(live)
+        self.assertEqual(live["files"], ["src/a.py", "tests/test_a.py"])
+        self.assertEqual(len(live["plan_digest"]), 64)
+        self.assertEqual(live["binding_fingerprint"],
+                         self.service.plan_binding({
+                             "issue_title": "t", "issue_body": BODY,
+                             "labels": ["factory-kit"]}))
+        self.assertEqual(len(seen["comments"]), 1)
+        comment = seen["comments"][0]
+        self.assertEqual(live["comment_id"], comment["id"])
+        self.assertTrue(comment["body"].startswith(
+            "<!-- factory-kit:plan v1 -->\n"))
+        self.assertIn(live["plan_digest"], comment["body"])
+        # Both briefs carry the live plan's typed mapping.
+        self.assertEqual(seen["impl_plan"], live["plan"])
+        self.assertEqual(seen["review_plan"], live["plan"])
+        # Plan attempts have their own ids; implementation numbering is
+        # unchanged by them.
+        self.assertEqual(
+            [r["attempt_id"].rsplit("-", 1)[1]
+             for r in self._attempts(work_key)], ["p01", "a01", "a02"])
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+        upserted = self.store.event_rows("plan_comment_upserted")
+        self.assertEqual(len(upserted), 1)
+        self.assertEqual(json.loads(upserted[0]["detail"])["outcome"],
+                         "created")
+
+    def test_second_dispatch_does_not_replan_or_comment_again(self):
+        work_key = self._accept(42)
+
+        def plan(ctx):
+            # A pause requested while the plan session runs takes effect
+            # at the next stage boundary: the work returns to pending
+            # after the plan, so a second dispatch really happens.
+            self.store.set_pause(work_key, "requested")
+            return WorkerResult(verdict="completed",
+                                metadata=plan_metadata())
+
+        self.worker.script = {"plan": plan}
+        lane = self._plan_lane()
+        report = lane.tick()
+        self.assertEqual(report["paused"][0]["work_key"], work_key)
+        self.assertEqual(self._roles(), ["plan"])
+        plan_id = self.store.live_plan(work_key)["plan_id"]
+        # An unchanged observation keeps the plan: the lane recorded it
+        # under the binding intake computes.
+        self.assertEqual(self._edit(42, BODY, "d-same")["outcome"],
+                         "reconciled")
+        self.assertEqual(self.store.live_plan(work_key)["plan_id"],
+                         plan_id)
+        calls = len(self.remote.calls)
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertEqual(len(self._comments()), 1)
+        self.assertEqual(len(self.remote.calls), calls)
+        self.assertEqual(len(self.store.plan_rows(work_key)), 1)
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+
+    def test_issue_edit_replans_and_updates_the_same_comment(self):
+        """AC2 — an edit invalidates the plan; the next dispatch plans
+        again and edits the one plan comment in place."""
+        work_key = self._accept(42)
+        plans = [plan_metadata(summary="First plan"),
+                 plan_metadata(files=("src/b.py",),
+                               summary="Second plan")]
+
+        def plan(ctx):
+            if len(self._attempts(work_key, "plan")) == 1:
+                self.store.set_pause(work_key, "requested")
+            return WorkerResult(verdict="completed",
+                                metadata=plans[len([
+                                    c for c in self.worker.started
+                                    if c.role == "plan"]) - 1])
+
+        self.worker.script = {"plan": plan}
+        lane = self._plan_lane()
+        lane.tick()
+        first = self.store.live_plan(work_key)
+        comment_id = first["comment_id"]
+        edited = BODY + "\nEdited.\n"
+        self._edit(42, edited, "d-edit")
+        self.assertIsNone(self.store.live_plan(work_key))
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        second = self.store.live_plan(work_key)
+        self.assertNotEqual(second["plan_id"], first["plan_id"])
+        self.assertEqual(second["files"], ["src/b.py"])
+        self.assertEqual(second["comment_id"], comment_id)
+        comments = self._comments()
+        self.assertEqual(len(comments), 1)
+        self.assertEqual(comments[0]["id"], comment_id)
+        self.assertIn("Second plan", comments[0]["body"])
+        self.assertIn(second["plan_digest"], comments[0]["body"])
+        self.assertEqual(
+            [json.loads(e["detail"])["outcome"] for e in
+             self.store.event_rows("plan_comment_upserted")],
+            ["created", "updated"])
+        self.assertEqual(
+            [r["attempt_id"].rsplit("-", 1)[1]
+             for r in self._attempts(work_key)],
+            ["p01", "p02", "a01", "a02"])
+
+
+class TestPlanStageCrashWindow(PlanLaneFixture):
+    """A finished plan attempt keeps the zero-attempt crash window: work
+    activated after its plan but before the implementation claim is
+    still eligible, and the re-dispatch does not plan again."""
+
+    def test_crash_after_plan_redispatches_without_replanning(self):
+        work_key = self._accept(42)
+
+        def plan(ctx):
+            self.store.set_pause(work_key, "requested")
+            return WorkerResult(verdict="completed",
+                                metadata=plan_metadata())
+
+        self.worker.script = {"plan": plan}
+        lane = self._plan_lane()
+        lane.tick()
+        self.store.set_pause(work_key, "resumed")
+        # The crash window: activated, no implementation claim yet.
+        self.store.set_work_state(work_key, "active")
+        self.assertIn(work_key,
+                      [w["work_key"] for w in lane.eligible_work()])
+        lane.tick()
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertTrue(self._attempts(work_key, "implementation")[0]
+                        ["attempt_id"].endswith("-a01"))
+
+
+class TestPlanStageBudget(PlanLaneFixture):
+    """AC4 — a plan attempt spends no implementation attempt."""
+
+    LIMITS = (("implementation_attempts", 1),)
+
+    def test_plan_attempt_does_not_spend_implementation_budget(self):
+        work_key = self._accept(42)
+        self.worker.script = {"plan": WorkerResult(
+            verdict="completed", metadata=plan_metadata())}
+        self._plan_lane().tick()
+        # One implementation attempt allowed, and it still ran: the plan
+        # attempt before it did not count.
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertEqual(len(self._attempts(work_key, "implementation")),
+                         1)
+        self.assertEqual(self.store.queue_entry(work_key)["state"],
+                         "reviewed")
+
+
+class TestPlanStageFailures(PlanLaneFixture):
+    """AC4 — a planning failure parks with an enumerated reason and no
+    implementation starts; remote trouble holds without re-planning."""
+
+    def _assert_parked(self, work_key, reason):
+        work = self.store.get_work(work_key)
+        self.assertEqual(work["state"], "parked")
+        self.assertEqual(work["parked_reason"], reason)
+        self.assertEqual(self._attempts(work_key, "implementation"), [])
+        self.assertEqual(self._comments(), [])
+        self.assertIsNone(self.store.live_plan(work_key))
+
+    def test_failed_blocked_and_invalid_plans_park(self):
+        cases = [
+            (WorkerResult(verdict="failed"), "plan-failed"),
+            (WorkerResult(verdict="blocked", detail="cannot plan"),
+             "plan-blocked"),
+            (WorkerResult(verdict="completed", metadata={}),
+             "plan-invalid:missing-section"),
+            (WorkerResult(verdict="completed", metadata={"plan": {
+                "files": ["/etc/passwd"], "tasks": [], "tests": [],
+                "risks": []}}), "plan-invalid:bad-path"),
+        ]
+        for issue, (result, reason) in enumerate(cases, start=1):
+            with self.subTest(reason=reason):
+                self.issues.issues[issue] = {
+                    "title": "t", "body": BODY, "labels": ["factory-kit"]}
+                work_key = self._accept(issue)
+                self.worker.script = {"plan": result}
+                self.worker.started.clear()
+                self._plan_lane().tick()
+                self._assert_parked(work_key, reason)
+                self.assertEqual(self._roles(), ["plan"])
+
+    def test_worker_start_failure_parks_with_enumerated_reason(self):
+        work_key = self._accept(42)
+
+        class Refusing(ScriptedWorker):
+            def start(self, ctx):
+                if ctx.role == "plan":
+                    raise WorkerError("profile missing: secret text")
+                return super().start(ctx)
+
+        self.worker = Refusing()
+        self._plan_lane().tick()
+        self._assert_parked(work_key, "plan-failed")
+
+    def test_enabled_without_remote_or_binding_parks_unavailable(self):
+        work_key = self._accept(42)
+        self._lane().tick()               # no remote, no binding seam
+        self._assert_parked(work_key, "plan-unavailable")
+        self.assertEqual(self._roles(), [])
+
+    def test_comment_failure_holds_then_posts_without_replanning(self):
+        work_key = self._accept(42)
+        self.worker.script = {"plan": WorkerResult(
+            verdict="completed", metadata=plan_metadata())}
+        self.remote.faults["comment-create"] = "raise"
+        lane = self._plan_lane()
+        report = lane.tick()
+        self.assertEqual(report["held"],
+                         [{"work_key": work_key,
+                           "reason": "plan-comment-pending"}])
+        self.assertEqual(self._roles(), ["plan"])
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "pending")
+        self.assertEqual(self.store.queue_entry(work_key)["reason"],
+                         "plan-comment-pending")
+        self.assertIsNone(self.store.live_plan(work_key)["comment_id"])
+        del self.remote.faults["comment-create"]
+        lane.tick()
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertEqual(len(self._comments()), 1)
+        self.assertEqual(self.store.live_plan(work_key)["comment_id"],
+                         self._comments()[0]["id"])
+
+    def test_unreadable_issue_holds_before_any_attempt(self):
+        work_key = self._accept(42)
+        self.issues.faults["observe"] = "down"
+        report = self._plan_lane().tick()
+        self.assertEqual(report["held"][0]["reason"],
+                         "plan-binding-pending")
+        self.assertEqual(self._roles(), [])
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "pending")
+
+
+class TestPlanStageDisabled(LaneFixture):
+    """AC5 — the default flow runs no plan attempt and touches neither
+    the remote nor the binding seam."""
+
+    def test_default_flow_has_no_plan_attempt_or_comment(self):
+        from factory_kit.publication.remote import ScriptedRemote
+
+        work_key = self._accept(42)
+        remote = ScriptedRemote(self.repo_id, "luongnv89/money-mind")
+        lane = self._lane(remote=remote)
+
+        def binding(work):
+            raise AssertionError("binding read with the stage off")
+
+        lane.plan_binding = binding
+        lane.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(remote.calls, [])
+        self.assertEqual(self.store.plan_rows(work_key), [])
+        self.assertTrue(self._attempts(work_key)[0]["attempt_id"]
+                        .endswith("-a01"))
+
+
+class TestPlanStageStatus(PlanLaneFixture):
+    """``run status`` places work whose plan attempt is open under the
+    ``plan`` stage."""
+
+    def test_open_plan_attempt_shows_under_plan(self):
+        from factory_kit.diagnostics import views
+
+        work_key = self._accept(42)
+        seen = {}
+
+        def plan(ctx):
+            view = views.stage_view(self.store, self.eff, now=self._now())
+            groups = {g["stage"]: g["items"] for g in view["stages"]}
+            seen["plan"] = [i["work_key"] for i in groups.get("plan", [])]
+            return WorkerResult(verdict="completed",
+                                metadata=plan_metadata())
+
+        self.worker.script = {"plan": plan}
+        self._plan_lane().tick()
+        self.assertEqual(seen["plan"], [work_key])
+
+
+class TestPlanStageResumes(PlanLaneFixture):
+    """The plan stage across stage boundaries: a steer re-plans before
+    the replacement implements, a review resume still briefs the live
+    plan, and a stage turned off mid-pause is not run."""
+
+    def test_steer_after_the_plan_replans_before_implementation(self):
+        from factory_kit.control import steering
+
+        work_key = self._accept(42)
+        seen = {}
+
+        def plan(ctx):
+            if len(self._attempts(work_key, "plan")) == 1:
+                work = self.store.get_work(work_key)
+                with self.store.transact() as tx:
+                    self.store.record_steer(
+                        "steer-plan-1", command_id="c-plan-1",
+                        work_key=work_key,
+                        authority_key=work["authority_key"],
+                        repo_id=self.repo_id, issue=42, generation=1,
+                        revision=1, criteria="- [ ] A1. it works better",
+                        criteria_fingerprint=steering.criteria_fingerprint(
+                            "- [ ] A1. it works better"),
+                        actor_ref="telegram:1", seq=tx.next_seq(),
+                        received_at="2026-10-05T00:00:00Z")
+            return WorkerResult(verdict="completed",
+                                metadata=plan_metadata())
+
+        def implementation(ctx):
+            seen["plan"] = ctx.plan
+            seen["live"] = self.store.live_plan(work_key)
+            return WorkerResult(verdict="completed")
+
+        self.worker.script = {"plan": plan,
+                              "implementation": implementation}
+        self._plan_lane().tick()
+        self.assertEqual(self.store.get_steer("steer-plan-1")["state"],
+                         "applied")
+        self.assertEqual(self._roles(),
+                         ["plan", "plan", "implementation", "review"])
+        rows = self.store.plan_rows(work_key)
+        self.assertEqual([r["state"] for r in rows],
+                         ["invalidated", "recorded"])
+        self.assertEqual(rows[0]["reason"], "steered")
+        self.assertEqual(seen["live"]["plan_id"], rows[1]["plan_id"])
+        self.assertEqual(seen["plan"], rows[1]["plan"])
+        # One comment, kept in place; the replacement's attempt ids.
+        self.assertEqual(len(self._comments()), 1)
+        self.assertEqual(rows[1]["comment_id"], rows[0]["comment_id"])
+        self.assertEqual(
+            [r["attempt_id"].rsplit("-", 1)[1]
+             for r in self._attempts(work_key)],
+            ["p01", "p02", "a01", "a02"])
+
+    def test_review_resume_still_briefs_the_live_plan(self):
+        work_key = self._accept(42)
+        seen = {}
+
+        def implementation(ctx):
+            # Paused after implementation: the next dispatch resumes at
+            # the review stage, past the plan stage.
+            self.store.set_pause(work_key, "requested")
+            return WorkerResult(verdict="completed")
+
+        def review(ctx):
+            seen["plan"] = ctx.plan
+            return WorkerResult(verdict="completed")
+
+        self.worker.script = {
+            "plan": WorkerResult(verdict="completed",
+                                 metadata=plan_metadata()),
+            "implementation": implementation, "review": review}
+        lane = self._plan_lane()
+        lane.tick()
+        self.assertEqual(self.store.pause_info(work_key)["paused_stage"],
+                         "review")
+        self.store.set_pause(work_key, "resumed")
+        lane.tick()
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertEqual(seen["plan"],
+                         self.store.live_plan(work_key)["plan"])
+
+    def test_pause_at_plan_resumes_at_implementation_once_disabled(self):
+        work_key = self._accept(42)
+        self.store.set_pause(work_key, "resumed", stage="plan")
+        default = effective()
+        lane = self._lane(remote=self.remote,
+                          eff=dict(self.eff, flow=default.get("flow")))
+        lane.tick()
+        self.assertEqual(self._roles(), ["implementation", "review"])
+        self.assertEqual(self.store.plan_rows(work_key), [])
+        self.assertEqual(self.remote.calls, [])
+
+    def test_comment_upsert_without_an_id_holds(self):
+        work_key = self._accept(42)
+        self.worker.script = {"plan": WorkerResult(
+            verdict="completed", metadata=plan_metadata())}
+        self.remote.upsert_issue_comment = \
+            lambda *a, **k: {"outcome": "created"}
+        report = self._plan_lane().tick()
+        self.assertEqual(report["held"][0]["reason"],
+                         "plan-comment-pending")
+        self.assertEqual(self._roles(), ["plan"])
+        self.assertIsNone(self.store.live_plan(work_key)["comment_id"])
+
+
+class TestPlanStageRestart(PlanLaneFixture):
+    """A restart between a finished plan attempt and the implementation
+    claim re-queues the work (the zero-attempt window), and the next
+    dispatch plans nothing again."""
+
+    def test_restart_after_plan_requeues_and_does_not_replan(self):
+        from factory_kit.recovery.service import RecoveryService
+
+        work_key = self._accept(42)
+
+        def plan(ctx):
+            self.store.set_pause(work_key, "requested")
+            return WorkerResult(verdict="completed",
+                                metadata=plan_metadata())
+
+        self.worker.script = {"plan": plan}
+        lane = self._plan_lane()
+        lane.tick()
+        self.store.set_pause(work_key, "resumed")
+        # The crash: activated for the implementation, never claimed.
+        self.store.set_work_state(work_key, "active")
+        recovery = RecoveryService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            intake=self.service, lane=lane, now=self._now)
+        recovery.recover()
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "active")
+        self.assertEqual(self.store.queue_entry(work_key)["reason"],
+                         "restart-recovered")
+        lane.tick()
+        self.assertEqual(self._roles(),
+                         ["plan", "implementation", "review"])
+        self.assertEqual(len(self.store.plan_rows(work_key)), 1)
+
+
+class TestPlanStagePreflight(unittest.TestCase):
+    """The pre-dispatch gate checks the model of the role the plan stage
+    binds (#107), as it does the required roles'."""
+
+    def test_planning_role_model_is_checked(self):
+        from factory_kit.execution.preflight import dispatch_gate
+
+        eff = plan_effective()
+        eff["flow"]["stages"]["plan"]["role"] = "planning"
+        eff["runtime"]["roles"]["planning"] = {
+            "model": "other-provider/plan-model"}
+        gate = dispatch_gate(eff, readings=READINGS)
+        self.assertFalse(gate["dispatchable"])
+        self.assertIn("role planning", " ".join(
+            b["detail"] for b in gate["blockers"]))
+        eff["runtime"]["roles"]["planning"] = {
+            "model": "openai-codex/gpt-6-luna"}
+        gate = dispatch_gate(eff, readings=READINGS)
+        self.assertTrue(gate["dispatchable"], gate["blockers"])
+
+
 if __name__ == "__main__":
     unittest.main()
