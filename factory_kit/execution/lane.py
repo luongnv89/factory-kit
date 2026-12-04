@@ -266,14 +266,10 @@ class ExecutionLane:
         return out
 
     def _lane_attempts(self, work_key):
-        """Attempt records the lane's crash-window rules count: every
-        implementation and review attempt, and a plan attempt (#107)
-        only while it has no durable end, because its worker may still
-        run. A finished plan attempt never makes a re-dispatch unsafe:
-        the next dispatch finds its live plan and starts no second
-        planning session."""
-        return sum(1 for r in self.store.attempt_record_rows(work_key)
-                   if r["role"] != _plan.PLAN_ROLE or not r.get("ended"))
+        """Attempt records the lane's crash-window rules count
+        (:meth:`IntakeStore.started_attempts`): a finished plan attempt
+        (#107) does not count, an unfinished one does."""
+        return self.store.started_attempts(work_key)
 
     def _gate_waiting(self, work_key):
         """Whether a gate request of ``work_key`` awaits a decision."""

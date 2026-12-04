@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import shutil
 
+from ..config import flow as _config_flow
 from ..config import schema
 
 __all__ = [
@@ -58,6 +59,19 @@ def skill_pin_satisfied(pin, installed) -> bool:
     return pin.lstrip("v") == installed.lstrip("v")
 
 
+def _checked_roles(effective):
+    """The roles whose model a dispatch may run: the required roles,
+    plus the role the plan stage binds when the flow runs it (#107) —
+    e.g. the optional ``planning`` role."""
+    roles = list(schema.REQUIRED_ROLES)
+    if "plan" in _config_flow.sequence(effective):
+        bound = ((_config_flow.flow_of(effective).get("stages") or {})
+                 .get("plan") or {}).get("role")
+        if bound and bound not in roles:
+            roles.append(bound)
+    return tuple(roles)
+
+
 def dispatch_gate(effective, *, readings=None, which=None) -> dict:
     """Evaluate the pre-dispatch gate; return blockers + the selected
     execution surface.
@@ -90,7 +104,7 @@ def dispatch_gate(effective, *, readings=None, which=None) -> dict:
     roles = runtime.get("roles") or {}
     models = readings.get("models") or {}
     selected_models = {}
-    for role in schema.REQUIRED_ROLES:
+    for role in _checked_roles(effective):
         spec = roles.get(role) or {}
         model = spec.get("model")
         if not model:

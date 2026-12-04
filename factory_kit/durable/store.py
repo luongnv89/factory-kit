@@ -1743,6 +1743,23 @@ class IntakeStore:
             return len(rows)
         return len([r for r in rows if r["role"] == role])
 
+    #: The plan stage's attempt role (#107) —
+    #: ``factory_kit.execution.plan.PLAN_ROLE``, named here so the store
+    #: needs no import from the execution package.
+    PLAN_ATTEMPT_ROLE = "plan"
+
+    def started_attempts(self, work_key):
+        """Attempt records that mean the work's lane stages started — the
+        count every zero-attempt crash-window rule reads (the lane's
+        eligibility and recovery, the restart settle, the triage hold).
+        Every implementation and review record counts; a plan record
+        (#107) counts only while it has no durable end, since its worker
+        may still run. A finished plan attempt never makes a re-dispatch
+        unsafe: the next dispatch finds its live plan and plans nothing."""
+        return sum(1 for r in self.attempt_record_rows(work_key)
+                   if r["role"] != self.PLAN_ATTEMPT_ROLE or
+                   not r.get("ended"))
+
     def work_active_seconds(self, work_key):
         """(measured_seconds, unknown_count) across every role attempt —
         unknown usage is counted *as unknown*, never as zero (A4)."""

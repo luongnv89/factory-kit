@@ -143,11 +143,12 @@ def gate_hold(queue):
 
 def _fresh(store, work):
     """Whether ``work`` is about to be freshly dispatched: ``pending``,
-    or ``active`` with no attempt record."""
+    or ``active`` with no started attempt record (a finished plan
+    attempt, #107, is not one: :meth:`IntakeStore.started_attempts`)."""
     if work.get("state") == "pending":
         return True
     return work.get("state") == "active" and \
-        store.count_attempts(work["work_key"]) == 0
+        store.started_attempts(work["work_key"]) == 0
 
 
 def triage_hold(store, effective, work):

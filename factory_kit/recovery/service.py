@@ -538,10 +538,12 @@ class RecoveryService:
             # attempt the sweep left (A3).
             return self._quarantine_orphaned(work, source,
                                              active[0]["attempt_id"])
-        if not records:
+        if not records or self.store.started_attempts(work_key) == 0:
             # Active with zero attempts = the accepted→first-claim
             # crash window; the lane re-dispatches it honestly (it
-            # provably never ran).
+            # provably never ran). A finished plan attempt (#107) is
+            # inside the window: the re-dispatch finds its live plan
+            # and plans nothing again.
             with self.store.transact() as tx:
                 tx.enqueue_work(work_key, tx.next_seq(), state="queued",
                                 reason="restart-recovered")
