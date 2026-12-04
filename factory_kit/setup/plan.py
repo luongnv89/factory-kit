@@ -43,7 +43,7 @@ import os
 import subprocess
 from datetime import datetime, timezone
 
-from factory_kit.config import precedence, schema, yamlmini
+from factory_kit.config import flow_extends, precedence, schema, yamlmini
 from .ownership import sha256_bytes, sha256_file
 
 __all__ = [
@@ -285,7 +285,7 @@ def _dependency_entry(effective):
     }
 
 
-def inspect(repo_root, manifest_source=None, *, now=None):
+def inspect(repo_root, manifest_source=None, *, now=None, flow_base=None):
     """Inspect ``repo_root`` and produce a reviewable, additive plan.
 
     ``manifest_source`` is the operator-prepared ``.factory-kit.yml``
@@ -297,6 +297,11 @@ def inspect(repo_root, manifest_source=None, *, now=None):
     This function is strictly read-only: it must be safe to run on a
     developer's dirty tree, and the tests assert byte-for-byte that nothing
     changed (A1).
+
+    ``flow_base`` is the cache-only reader a ``flow.extends`` manifest
+    resolves its base through (#91, :func:`schema.validate
+    <factory_kit.config.schema.validate>`); the CLI fetches the base into
+    the cache first.
     """
     repo_root = os.path.abspath(str(repo_root))
     if not os.path.isdir(repo_root):
@@ -337,7 +342,7 @@ def inspect(repo_root, manifest_source=None, *, now=None):
     else:
         try:
             effective = schema.load_manifest(
-                manifest_bytes.decode("utf-8"))
+                manifest_bytes.decode("utf-8"), flow_base=flow_base)
         except UnicodeDecodeError:
             manifest_problems = [{"path": MANIFEST_PATH,
                                   "message": "manifest is not UTF-8 text"}]
@@ -434,12 +439,15 @@ def inspect(repo_root, manifest_source=None, *, now=None):
     # -- secret hygiene over every proposed byte (A5) ---------------------------
     # Scan the *content* fields — the bytes that would be committed — never
     # the metadata envelope: checksums and pinned 40-hex revisions are
-    # legitimate hex blobs, not secrets.
+    # legitimate hex blobs, not secrets. The validated flow.extends pins
+    # (#91) are masked out of the content for the same reason.
+    pins = ((effective or {}).get("flow") or {}).get("extends")
     canaries = []
     for entry in entries:
         for field in ("payload", "diff"):
             if entry.get(field):
-                canaries.extend(canary_scan(str(entry[field])))
+                canaries.extend(canary_scan(
+                    flow_extends.mask_pins(str(entry[field]), pins)))
     if canaries:
         conflicts.append({
             "source": "secret-canary",

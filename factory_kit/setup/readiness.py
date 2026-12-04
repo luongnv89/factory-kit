@@ -56,6 +56,7 @@ __all__ = [
     "BLOCKER_REMEDIATION",
     "collect_readings",
     "evaluate",
+    "record_flow_base_blocked",
     "run_setup_checked",
 ]
 
@@ -106,6 +107,18 @@ BLOCKER_REMEDIATION = {
     "missing-transport": "configure the Telegram adapter "
                          "(plugins/platforms/telegram) and gateway "
                          "supervision",
+    "flow-base-missing": "re-run factory-setup readiness with access to "
+                         "the flow.extends source repository so the "
+                         "pinned base flow is fetched into the state "
+                         "directory",
+    "flow-base-digest-mismatch": "the base flow at the pinned revision "
+                                 "does not hash to flow.extends.digest "
+                                 "— review the pin and correct the "
+                                 "digest or the revision",
+    "flow-base-invalid": "the base flow is not a valid one-level flow "
+                         "for this manifest — fix the base, or pin a "
+                         "revision whose roles, skills and approvers "
+                         "this repo declares",
 }
 
 
@@ -801,10 +814,7 @@ def run_setup_checked(*, project_id, effective, store=None,
     report = evaluate(readings, effective, project_id=project_id,
                       duration_ms=duration_ms)
 
-    if store is not None and project_id:
-        # Bind the ledger to this project before any event lands; a
-        # ledger owned by another project refuses (OwnershipError).
-        store.set_project_id(project_id)
+    _bind_ledger(store, project_id)
 
     repo_id = (effective.get("identity") or {}).get("repo_id")
     if registration_store is not None and repo_id:
@@ -834,6 +844,62 @@ def run_setup_checked(*, project_id, effective, store=None,
         report["setup_enabled"] = False
         report["registration"] = {"status": "no-store"}
 
+    _record_checked(store, project_id, report)
+    return report
+
+
+def record_flow_base_blocked(*, error, store=None,
+                             registration_store=None):
+    """Record a not-ready verdict for a manifest whose ``flow.extends``
+    base cannot be used (#91) — ``error`` is the
+    :class:`~factory_kit.config.schema.FlowBaseError`.
+
+    There is no effective config, so no probe runs: the report carries
+    one named blocker (``error.code``), ``dispatch: denied``, and the
+    same ``setup_checked`` event as any run. An existing registration
+    row stops being ready; none is created."""
+    project_id = error.repo_id
+    detail = "; ".join(p["message"] for p in error.problems)
+    report = {
+        "event": "setup_checked",
+        "project_id": project_id,
+        "checked_at": _utcnow(),
+        "duration_ms": 0,
+        "verdict": "not-ready",
+        "dispatch": "denied",
+        "dispatched": False,
+        "blockers": [_b(error.code, detail)],
+        "blocker_codes": [error.code],
+        "prerequisite_outcomes": [_outcome("flow-base", "blocked",
+                                           detail)],
+        "version_set": {"kit": VERSION},
+        "setup_enabled": False,
+    }
+    report["canary_scan"] = "clean" if not canary_scan(
+        json.dumps(report, ensure_ascii=True)) else "FLAGGED"
+    _bind_ledger(store, project_id)
+    if registration_store is None:
+        report["registration"] = {"status": "no-store"}
+    elif registration_store.record_readiness(project_id, report):
+        report["registration"] = {"status": "not-ready",
+                                  "repo_id": project_id}
+    else:
+        report["registration"] = {
+            "status": "absent",
+            "detail": "no registration row whose readiness setup may "
+                      "refresh — nothing is registered or enabled"}
+    _record_checked(store, project_id, report)
+    return report
+
+
+def _bind_ledger(store, project_id):
+    if store is not None and project_id:
+        # Bind the ledger to this project before any event lands; a
+        # ledger owned by another project refuses (OwnershipError).
+        store.set_project_id(project_id)
+
+
+def _record_checked(store, project_id, report):
     if store is not None:
         store.record_event("setup_checked", {
             "project_id": project_id,
@@ -843,4 +909,3 @@ def run_setup_checked(*, project_id, effective, store=None,
             "blocker_codes": report["blocker_codes"],
             "prerequisite_outcomes": report["prerequisite_outcomes"],
         })
-    return report

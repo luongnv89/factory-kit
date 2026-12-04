@@ -30,7 +30,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factory_kit.approval import ApprovalService  # noqa: E402
-from factory_kit.config import registration, schema  # noqa: E402
+from factory_kit.config import (  # noqa: E402
+    flow_extends, registration, schema)
 from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
@@ -416,6 +417,67 @@ class TestBuildRefusals(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
         return run_cli.build(args, recover=False)
+
+    _BASE = (b"flow:\n  gates:\n    security-areas:\n"
+             b"      paths: [\"src/auth/**\"]\n      before: merge\n"
+             b"      require: [luongnv89]\n")
+    _PINS = {"source": "luongnv89/factory-flows:flows/default.flow.yml",
+             "revision": "5e6f7a8b9c" * 4,
+             "digest": flow_extends.digest_of(_BASE)}
+
+    def _extends_repo(self):
+        """#91 — a ready registration whose manifest extends a base
+        cached in the temp state dir, as setup leaves it."""
+        text = MANIFEST.read_text().replace("factory_kit: 1",
+                                            "factory_kit: 2", 1) + (
+            "\nflow:\n  extends:\n"
+            f"    source: \"{self._PINS['source']}\"\n"
+            f"    revision: \"{self._PINS['revision']}\"\n"
+            f"    digest: \"{self._PINS['digest']}\"\n")
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+        (repo / ".factory-kit.yml").write_text(text)
+        state = Path(tmp.name) / "state"
+        self.assertTrue(flow_extends.store_base(state, self._PINS,
+                                                self._BASE))
+        eff = schema.load_manifest_file(
+            repo / ".factory-kit.yml",
+            flow_base=flow_extends.cache_reader(state))
+        registration.RegistrationStore(
+            state / "registrations.json").register(
+                eff, readiness=READY, supported_versions=VERSIONS)
+        args = type("A", (), {"repo": str(repo), "state_dir": str(state),
+                              "profile": "default", "board": None})()
+        target = next((state / "flows").rglob("*.yml"))
+        return eff, args, target
+
+    def _refused_without_remote(self, args, reason):
+        with mock.patch.object(run_cli, "GhCliRemote") as gh:
+            with self.assertRaises(run_cli.Refusal) as cm:
+                run_cli.build(args, recover=False)
+        self.assertEqual(cm.exception.reason, reason)
+        gh.assert_not_called()
+
+    def test_a_verified_base_cache_passes_the_manifest_check(self):
+        eff, args, _ = self._extends_repo()
+        self.assertIn("security-areas", eff["flow"]["gates"])
+        # The build gets past the manifest and the remote identity to
+        # the first preview precondition the temp clone lacks.
+        with self.assertRaises(run_cli.Refusal) as cm:
+            self._build(eff, args)
+        self.assertEqual(cm.exception.reason, "vercel-project-unlinked")
+
+    def test_missing_base_cache_refuses_before_any_remote_call(self):
+        _, args, target = self._extends_repo()
+        target.unlink()
+        self._refused_without_remote(args, "flow-base-missing")
+
+    def test_changed_base_cache_refuses_before_any_remote_call(self):
+        _, args, target = self._extends_repo()
+        target.write_bytes(self._BASE.replace(b"src/auth", b"src/x"))
+        self._refused_without_remote(args, "flow-base-digest-mismatch")
 
     def test_registration_not_enabled(self):
         tmp = tempfile.TemporaryDirectory()

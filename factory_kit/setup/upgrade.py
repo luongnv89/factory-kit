@@ -47,6 +47,7 @@ conflict, never overwritten.
 from __future__ import annotations
 
 import base64
+import difflib
 import hashlib
 import json
 import os
@@ -54,7 +55,7 @@ import re
 from datetime import datetime, timezone
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS, VERSION
-from factory_kit.config import migrations, schema, yamlmini
+from factory_kit.config import flow_extends, migrations, schema, yamlmini
 from factory_kit.config.registration import RegistrationError
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 
@@ -272,13 +273,18 @@ def _owned_files(repo_root, store, *, candidate_bytes, resolutions):
 
 def inspect_upgrade(repo_root, store, manifest_source=None, *,
                     registration_store=None, intake_store=None,
-                    supported_versions=None, resolutions=None, now=None):
+                    supported_versions=None, resolutions=None, now=None,
+                    flow_base=None):
     """Inspect the installed state and emit a reviewable upgrade plan.
 
     Strictly read-only (A1): every compatibility check, changed owned
     file, user-edit conflict, migration step and rollback instruction is
     a datum for review — the plan mutates nothing, and ``appliable`` is
     true only when no conflict exists.
+
+    ``flow_base`` is the cache-only reader ``flow.extends`` bases
+    resolve through (#91); this never fetches, so a base missing from
+    the cache, for either manifest, is a ``flow-base`` conflict.
     """
     repo_root = os.path.abspath(str(repo_root))
     if not os.path.isdir(repo_root):
@@ -378,11 +384,14 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
     if manifest_bytes is not None and manifest_owned:
         try:
             installed_effective = schema.load_manifest(
-                manifest_bytes.decode("utf-8"))
+                manifest_bytes.decode("utf-8"), flow_base=flow_base)
             installed["schema_version"] = \
                 installed_effective["factory_kit"]
             installed["skill_pins"] = dict(
                 installed_effective["skills"]["approved"])
+        except schema.FlowBaseError as exc:
+            _conflict(conflicts, "flow-base",
+                      f"installed manifest: {exc}", code=exc.code)
         except Exception as exc:  # noqa: BLE001 — recorded, not hidden
             findings.append({"source": "installed-manifest",
                              "detail": f"installed manifest bytes do "
@@ -424,7 +433,7 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
     else:
         try:
             new_effective = schema.load_manifest(
-                candidate_bytes.decode("utf-8"))
+                candidate_bytes.decode("utf-8"), flow_base=flow_base)
             checks.append(_check(
                 "manifest", True,
                 f"candidate validates; schema "
@@ -439,6 +448,10 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
                       f"candidate manifest does not parse: {exc}")
             checks.append(_check("manifest", False,
                                  f"parse error: {exc}"))
+        except schema.FlowBaseError as exc:
+            _conflict(conflicts, "flow-base",
+                      f"candidate manifest: {exc}", code=exc.code)
+            checks.append(_check("manifest", False, exc.code))
         except schema.ConfigError as exc:
             _conflict(conflicts, "manifest",
                       "candidate manifest failed validation",
@@ -487,10 +500,13 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
             "candidate re-keys authority — refused"))
 
     # -- secret hygiene over candidate bytes ---------------------------------------
+    # The validated flow.extends pins (#91) are provenance hex, not key
+    # material: only those exact values are masked before the scan.
     canaries = []
     if candidate_bytes is not None:
-        canaries = plan_mod.canary_scan(
-            candidate_bytes.decode("utf-8", "replace"))
+        canaries = plan_mod.canary_scan(flow_extends.mask_pins(
+            candidate_bytes.decode("utf-8", "replace"),
+            ((new_effective or {}).get("flow") or {}).get("extends")))
     if canaries:
         _conflict(conflicts, "secret-canary",
                   "candidate manifest matches a secret canary — store "
@@ -690,6 +706,7 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
                      f"MIGRATIONS[({src}, {dst})] hop; the reviewed "
                      f"candidate manifest is already schema {dst}"}
           for src, dst in (hops or [])),
+        *_flow_base_steps(installed_effective, new_effective),
         {"stage": "files-migrated",
          "detail": "owned files written to the reviewed bytes; the "
                    "ownership ledger re-checksums them"},
@@ -745,6 +762,35 @@ def inspect_upgrade(repo_root, store, manifest_source=None, *,
     plan["upgrade_digest"] = upgrade_digest(plan)
     plan["acceptance"] = None
     return plan
+
+
+def _flow_base_steps(installed_effective, new_effective):
+    """One reviewable step when the ``flow.extends`` provenance changes
+    between the installed and the candidate manifest (#91): the pins on
+    each side and a unified diff of the two resolved flows. None for an
+    unchanged pin, so those plans are unchanged."""
+    if installed_effective is None or new_effective is None:
+        return []
+    old, new = installed_effective["flow"], new_effective["flow"]
+    if old.get("extends") == new.get("extends"):
+        return []
+
+    def lines(flow):
+        resolved = {k: v for k, v in flow.items() if k != "extends"}
+        return (json.dumps(resolved, indent=2, sort_keys=True) + "\n") \
+            .splitlines(keepends=True)
+
+    return [{
+        "stage": "flow-base-repinned",
+        "from": old.get("extends"),
+        "to": new.get("extends"),
+        "diff": "".join(difflib.unified_diff(
+            lines(old), lines(new), fromfile="installed resolved flow",
+            tofile="candidate resolved flow")),
+        "detail": "the flow.extends base pin changes — review the "
+                  "resolved-flow diff; the new pin rekeys the policy "
+                  "digest like any policy change",
+    }]
 
 
 class UpgradeError(Exception):
@@ -924,7 +970,7 @@ def _fence_authority(plan, intake_store, terminator, *, deadline_s):
     return settled, quarantined
 
 
-def _capture_checkpoint(repo_root, store, registration):
+def _capture_checkpoint(repo_root, store, registration, flow_base):
     """Snapshot the pre-migration validated state — the restore anchor
     repair and rollback share (A3/A5)."""
     files = {}
@@ -949,7 +995,8 @@ def _capture_checkpoint(repo_root, store, registration):
         if payload:
             try:
                 effective = schema.load_manifest(
-                    base64.b64decode(payload).decode("utf-8"))
+                    base64.b64decode(payload).decode("utf-8"),
+                    flow_base=flow_base)
             except Exception as exc:  # noqa: BLE001 — recorded, not hid
                 effective = {"_unrestorable": str(exc)}
         reg_checkpoint = {
@@ -1147,13 +1194,15 @@ def _verify_restore(repo_root, migration, registration_store):
 
 def apply_upgrade(plan, repo_root, store, *, registration_store=None,
                   intake_store=None, terminator=None, effects=None,
-                  deadline_s=30.0, stop_after=None) -> dict:
+                  deadline_s=30.0, stop_after=None, flow_base=None) -> dict:
     """Apply an accepted upgrade plan across durable stage boundaries.
 
     ``terminator``/``deadline_s`` are the same seams removal uses for
     live-worker exit confirmation; ``effects`` the remote-effect sink.
     ``stop_after`` is the test-only interruption seam — it halts *after*
     committing the named stage, exactly where a crash lands (A3).
+    ``flow_base`` is the cache-only reader the checkpoint and the
+    written manifest resolve a ``flow.extends`` base through (#91).
 
     Outcomes: ``upgraded`` · ``already-upgraded`` (idempotent) ·
     ``interrupted`` (stop_after seam) · ``quarantined`` (unconfirmed
@@ -1260,7 +1309,8 @@ def apply_upgrade(plan, repo_root, store, *, registration_store=None,
         # -- checkpointed: the restore anchor commits before bytes change -----
         registration = registration_store.get(repo_id) \
             if (registration_store is not None and repo_id) else None
-        checkpoint = _capture_checkpoint(repo_root, store, registration)
+        checkpoint = _capture_checkpoint(repo_root, store, registration,
+                                         flow_base)
         store.update_migration(migration_id, checkpoint=checkpoint)
         commit("checkpointed",
                detail=f"{len(checkpoint['files'])} owned file(s) "
@@ -1361,7 +1411,7 @@ def apply_upgrade(plan, repo_root, store, *, registration_store=None,
         if not validation_errors and os.path.isfile(manifest_target):
             try:
                 written_effective = schema.load_manifest_file(
-                    manifest_target)
+                    manifest_target, flow_base=flow_base)
                 if schema.effective_digest(written_effective) != \
                         schema.effective_digest(new_effective):
                     validation_errors.append(

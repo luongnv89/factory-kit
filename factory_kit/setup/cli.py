@@ -36,6 +36,13 @@ resolves to ``~/.hermes/factory-kit/``, named profiles to
 store — required when ``--history export|delete`` must touch task
 history (F08 A4). ``upgrade``/``migrate`` accept the same flag so the
 generation fence can commit over live work (F10 A2).
+
+A manifest whose flow extends a base (#91) needs that base in the state
+directory's cache. ``plan``, ``readiness`` and ``upgrade`` fetch it there
+through the remote port — the only place a base is ever fetched — and
+every load re-verifies it. ``--state-dir`` names the directory; it
+defaults to the folder holding ``--registrations``, else the profile
+state directory, which is also ``factory-run``'s default.
 """
 
 from __future__ import annotations
@@ -46,10 +53,13 @@ import sys
 from pathlib import Path
 
 from factory_kit import VERSION
+from factory_kit.config import flow_extends, yamlmini
 from factory_kit.config.paths import profile_state_dir
 from factory_kit.config.registration import RegistrationStore
-from factory_kit.config.schema import ConfigError, load_manifest_file
+from factory_kit.config.schema import (ConfigError, FlowBaseError,
+                                       load_manifest_file)
 from factory_kit.durable.store import IntakeStore
+from factory_kit.publication.remote import GhCliRemote, RemoteError
 
 from . import apply as apply_mod
 from . import ownership
@@ -76,6 +86,67 @@ def _registrations_path(args):
     return str(profile_state_dir(args.profile) / "registrations.json")
 
 
+#: ``--state-dir`` help, shared by every command that loads a manifest.
+_STATE_DIR_HELP = ("state directory holding the flow.extends base cache "
+                   "(default: the --registrations folder, else the "
+                   "profile state directory, as for factory-run)")
+
+
+def _state_dir(args):
+    """The state directory the base-flow cache lives in — the one
+    ``factory-run --state-dir`` reads."""
+    if getattr(args, "state_dir", None):
+        return args.state_dir
+    if getattr(args, "registrations", None):
+        return str(Path(args.registrations).parent)
+    return str(profile_state_dir(args.profile))
+
+
+def _fetch_flow_base(repo, manifest_path, state_dir):
+    """Cache the ``flow.extends`` base of the manifest at
+    ``manifest_path`` (#91). Returns ``None`` when there is nothing to
+    do or the base is now cached, else ``(code, message)`` naming why it
+    could not be. A manifest that does not parse, or whose pins are
+    malformed, is left to validation, which names its problems: no
+    fetch or cache path is ever built from an unchecked pin."""
+    try:
+        raw = yamlmini.load_file(manifest_path)
+    except (OSError, UnicodeDecodeError, yamlmini.ParseError):
+        return None
+    node = raw.get("flow") if isinstance(raw, dict) else None
+    if not isinstance(node, dict) or "extends" not in node:
+        return None
+    pins = flow_extends.validate_provenance([], node["extends"])
+    if pins is None:
+        return None
+    cached = flow_extends.cache_reader(state_dir)(pins["source"],
+                                                  pins["revision"])
+    if cached is not None and \
+            flow_extends.digest_of(cached) == pins["digest"]:
+        return None
+    identity = raw.get("identity") if isinstance(raw.get("identity"),
+                                                 dict) else {}
+    remote = GhCliRemote(identity.get("repo_id"),
+                         f"{identity.get('owner')}/{identity.get('name')}",
+                         cwd=repo)
+    source_repo, path = flow_extends.split_source(pins["source"])
+    try:
+        data = remote.read_file_at(source_repo, path, pins["revision"])
+    except RemoteError as exc:
+        return ("flow-base-missing",
+                f"could not fetch the base flow {pins['source']}: {exc}")
+    if not flow_extends.store_base(state_dir, pins, data):
+        return ("flow-base-digest-mismatch",
+                f"the base flow {pins['source']} at the pinned revision "
+                "does not hash to flow.extends.digest — nothing cached")
+    return None
+
+
+def _report_fetch(failure):
+    if failure is not None:
+        print(f"✗ flow.extends: {failure[1]}", file=sys.stderr)
+
+
 def _load_plan(path):
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
@@ -84,12 +155,19 @@ def _load_plan(path):
         return None
 
 
-def _load_effective(args):
-    """The validated manifest behind a plan or readiness run."""
-    manifest_path = args.manifest or \
-        str(Path(args.repo) / plan_mod.MANIFEST_PATH)
+def _manifest_path(args):
+    return args.manifest or str(Path(args.repo) / plan_mod.MANIFEST_PATH)
+
+
+def _load_effective(args, flow_base):
+    """The validated manifest behind a plan or readiness run. An
+    unusable ``flow.extends`` base propagates as :class:`FlowBaseError`
+    — readiness reports it as a named blocker."""
+    manifest_path = _manifest_path(args)
     try:
-        return load_manifest_file(manifest_path)
+        return load_manifest_file(manifest_path, flow_base=flow_base)
+    except FlowBaseError:
+        raise
     except FileNotFoundError:
         print(f"✗ no manifest at {manifest_path} — supply --manifest",
               file=sys.stderr)
@@ -101,10 +179,14 @@ def _load_effective(args):
 
 
 def cmd_plan(args):
+    state_dir = _state_dir(args)
+    _report_fetch(_fetch_flow_base(args.repo, _manifest_path(args),
+                                   state_dir))
     try:
         plan = plan_mod.inspect(
             args.repo,
-            manifest_source=args.manifest)
+            manifest_source=args.manifest,
+            flow_base=flow_extends.cache_reader(state_dir))
     except (plan_mod.PlanError, OSError) as exc:
         print(f"✗ inspection failed: {exc}", file=sys.stderr)
         return 4
@@ -160,7 +242,22 @@ def cmd_apply(args):
 
 
 def cmd_readiness(args):
-    effective = _load_effective(args)
+    state_dir = _state_dir(args)
+    failure = _fetch_flow_base(args.repo, _manifest_path(args), state_dir)
+    try:
+        effective = _load_effective(
+            args, flow_extends.cache_reader(state_dir))
+    except FlowBaseError as exc:
+        if failure is not None:
+            exc = FlowBaseError(failure[0], [{"path": "flow.extends",
+                                              "message": failure[1]}],
+                                repo_id=exc.repo_id)
+        report = readiness_mod.record_flow_base_blocked(
+            error=exc, store=ownership.SetupStore(_state_path(args)),
+            registration_store=RegistrationStore(
+                _registrations_path(args)))
+        _emit(report)
+        return 1
     if effective is None:
         return 3
     readings = None
@@ -304,6 +401,11 @@ def cmd_upgrade(args):
             return 2
         entry_id, resolution = spec.split("=", 1)
         resolutions[entry_id] = resolution
+    state_dir = _state_dir(args)
+    installed = str(Path(args.repo) / plan_mod.MANIFEST_PATH)
+    for manifest_path in dict.fromkeys((installed, _manifest_path(args))):
+        _report_fetch(_fetch_flow_base(args.repo, manifest_path,
+                                       state_dir))
     try:
         plan = upgrade_mod.inspect_upgrade(
             args.repo, store,
@@ -311,7 +413,8 @@ def cmd_upgrade(args):
             registration_store=RegistrationStore(
                 _registrations_path(args)),
             intake_store=_intake_store(args),
-            resolutions=resolutions or None)
+            resolutions=resolutions or None,
+            flow_base=flow_extends.cache_reader(state_dir))
     except (upgrade_mod.UpgradeError, OSError) as exc:
         print(f"✗ upgrade inspection failed: {exc}", file=sys.stderr)
         return 4
@@ -357,7 +460,8 @@ def cmd_migrate(args):
             accepted, args.repo, store,
             registration_store=RegistrationStore(
                 _registrations_path(args)),
-            intake_store=_intake_store(args))
+            intake_store=_intake_store(args),
+            flow_base=flow_extends.cache_reader(_state_dir(args)))
     except upgrade_mod.UpgradeError as exc:
         print(f"✗ upgrade refused: {exc}", file=sys.stderr)
         return 1
@@ -458,6 +562,7 @@ def main(argv=None):
                                       "(default: <repo>/.factory-kit.yml)")
     p.add_argument("--out", help="write the plan JSON here instead of "
                                  "stdout")
+    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
     p.set_defaults(func=cmd_plan)
 
     p = sub.add_parser("apply", help="apply an accepted plan "
@@ -482,6 +587,7 @@ def main(argv=None):
     p.add_argument("--hermes-home")
     p.add_argument("--state")
     p.add_argument("--registrations")
+    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
     p.set_defaults(func=cmd_readiness)
 
     p = sub.add_parser("status", help="dump the setup ledger")
@@ -540,6 +646,7 @@ def main(argv=None):
                         "entry (e.g. file:.factory-kit.yml=discard) — "
                         "the digest re-keys over it so acceptance "
                         "binds the resolution")
+    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
     p.set_defaults(func=cmd_upgrade)
 
     p = sub.add_parser("migrate", help="apply an accepted upgrade plan "
@@ -552,6 +659,7 @@ def main(argv=None):
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db")
+    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
     p.set_defaults(func=cmd_migrate)
 
     p = sub.add_parser("repair", help="restore interrupted migrations "

@@ -218,6 +218,21 @@ class RegistrationStore:
     def get(self, repo_id):
         return self._data["registrations"].get(repo_id)
 
+    def record_readiness(self, repo_id, readiness):
+        """Replace a row's observational readiness without an effective
+        config — the not-ready verdict setup records when the manifest's
+        ``flow.extends`` base cannot be used (#91). Never creates a row
+        and never touches a generation; a tombstoned row, or one whose
+        removal or upgrade fence is open, keeps its fenced readiness.
+        Returns whether a row was updated."""
+        record = self._data["registrations"].get(repo_id)
+        if record is None or record.get("tombstone") or \
+                record.get("removal") or record.get("upgrade"):
+            return False
+        record["readiness"] = dict(readiness)
+        self._save()
+        return True
+
     def is_tombstone(self, repo_id):
         """True when the row exists as a removal gravestone — identity
         retained for audit, no authority (F08 A4)."""
