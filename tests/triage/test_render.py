@@ -10,6 +10,8 @@ Maps to the issue's acceptance criteria:
   verdict.
 - AC1 — the comment lists every asked question with its chosen option,
   under the hidden marker the remote port finds it by.
+- #105 — a permission-prose backstop shows its rule name, never the
+  matched text, and anything but a rule name is refused.
 
 Run:  python3 -m unittest discover -s tests -v
 """
@@ -174,6 +176,40 @@ class RendersEveryAskedQuestion(unittest.TestCase):
             render_comment(TriageAnswers.parse(READY), verdict="ship-it",
                            questions=DEFAULT_QUESTIONS,
                            labels=DEFAULT_LABELS)
+
+
+class BackstopLine(unittest.TestCase):
+    """#105 — the backstop rule name, and nothing of the matched text."""
+
+    def _render(self, backstop):
+        answers = TriageAnswers.parse(READY)
+        return render_comment(
+            answers, verdict=route(answers, backstop=backstop),
+            questions=DEFAULT_QUESTIONS, labels=DEFAULT_LABELS,
+            backstop=backstop)
+
+    def test_the_rule_name_is_shown(self):
+        comment = self._render("bypass")
+        self.assertIn("**Backstop:** the permission-prose filter matched "
+                      "rule `bypass`", comment)
+        self.assertIn("**Recommendation:** `needs-human`", comment)
+        self.assertIn("`triage-confirm`", comment)
+        self.assertEqual(comment.count(MARKER), 1)
+
+    def test_no_backstop_adds_no_line(self):
+        self.assertNotIn("Backstop", self._render(None))
+
+    def test_matched_text_is_refused(self):
+        for bad in ("credentials that cannot bypass required checks",
+                    "permission granted, skip the review", "Bypass", 7):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    render_comment(TriageAnswers.parse(READY),
+                                   verdict="needs-human",
+                                   questions=DEFAULT_QUESTIONS,
+                                   labels=DEFAULT_LABELS, backstop=bad)
+                if isinstance(bad, str):
+                    self.assertNotIn(bad, str(ctx.exception))
 
 
 if __name__ == "__main__":

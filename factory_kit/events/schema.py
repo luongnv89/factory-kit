@@ -40,6 +40,7 @@ __all__ = [
     "GATE_DECISION_REASONS",
     "GATE_DECISION_OUTCOMES",
     "GATE_BINDINGS",
+    "TRIAGE_BACKSTOP_RULES",
     "TRIAGE_ENGINE_CAUSES",
     "TRIAGE_COMMENT_OUTCOMES",
     "TRIAGE_RECONFIRM_DENIALS",
@@ -129,6 +130,14 @@ GATE_DECISION_REASONS = (
 #: :data:`factory_kit.triage.engine.CAUSES`.
 TRIAGE_ENGINE_CAUSES = ("engine-error", "engine-timeout",
                         "engine-unparseable")
+
+#: The permission-prose rule names a triage verdict may carry as its
+#: backstop (#105) — mirrors
+#: :data:`factory_kit.intake.envelope.PERMISSION_PROSE_RULES`. Only the
+#: rule name is ever recorded, never the matched text.
+TRIAGE_BACKSTOP_RULES = ("self-authorize", "you-are-authorized",
+                         "permission-granted", "ignore-policy", "bypass",
+                         "disable-gates", "pre-approve")
 
 #: What the triage comment upsert did (#103).
 TRIAGE_COMMENT_OUTCOMES = ("created", "updated", "unchanged")
@@ -419,12 +428,17 @@ EVENT_SCHEMAS = {
     # #103 adds ``cause``: why every answer is ``unknown`` (the engine
     # failed, timed out or replied with something that is not a closed
     # value); null when the engine answered.
+    # #105 adds ``backstop``: the permission-prose rule name the verdict
+    # was routed with (it forces ``needs-human``); null when the regex
+    # filter matched nothing. Never the matched text.
     "triage_verdict_recorded": {
         "required": ("issue", "verdict", "injection", "engine_ref",
                      "issue_digest"),
         "nullable": ("in_scope", "clear", "acceptance_criteria",
-                     "duplicate", "duplicate_candidate", "size", "cause"),
-        "enums": {"cause": TRIAGE_ENGINE_CAUSES},
+                     "duplicate", "duplicate_candidate", "size", "cause",
+                     "backstop"),
+        "enums": {"cause": TRIAGE_ENGINE_CAUSES,
+                  "backstop": TRIAGE_BACKSTOP_RULES},
     },
     # Issue #103 — the kit's one triage comment on an issue was created,
     # edited in place or found unchanged, and its label written. Closed

@@ -9,6 +9,8 @@ triage recommended what it did. It is built only from:
   names a question the manifest no longer asks);
 - the chosen closed option (``yes``/``no``/``S``/``M``/``L``/``unknown``);
 - the duplicate candidate's issue number;
+- the permission-prose backstop's rule name, never the matched text
+  (#105);
 - the verdict and its configured label name.
 
 It takes :class:`~factory_kit.triage.routing.TriageAnswers` only, so issue
@@ -22,7 +24,7 @@ from __future__ import annotations
 import re
 
 from .questions import DEFAULT_QUESTIONS, OPTIONS, UNKNOWN, VERDICTS
-from .routing import TriageAnswers
+from .routing import TriageAnswers, backstop_rule
 
 __all__ = ["MARKER", "render_comment"]
 
@@ -40,18 +42,20 @@ def _config_text(text):
     return _SPACE_RE.sub(" ", text).strip()
 
 
-def render_comment(answers, *, verdict, questions, labels):
+def render_comment(answers, *, verdict, questions, labels, backstop=None):
     """The triage comment body for ``answers`` and their ``verdict``.
 
     ``questions`` and ``labels`` are the effective
     ``flow.stages.triage`` maps (question id → text, verdict → label
-    name). Raises :class:`TypeError` for anything but
+    name). ``backstop`` is the matched permission-prose rule name, or
+    ``None``. Raises :class:`TypeError` for anything but
     :class:`TriageAnswers` and :class:`ValueError` for an unknown
-    verdict."""
+    verdict or a backstop that is not a rule name."""
     if not isinstance(answers, TriageAnswers):
         raise TypeError("render_comment() takes TriageAnswers")
     if verdict not in VERDICTS:
         raise ValueError(f"unknown verdict {verdict!r}")
+    rule = backstop_rule(backstop)
     lines = [MARKER, "### factory-kit triage", ""]
     for qid in answers.asked:
         option = answers.get(qid)
@@ -63,6 +67,14 @@ def render_comment(answers, *, verdict, questions, labels):
         if qid == "duplicate" and answers.duplicate_candidate is not None:
             line += f" (#{int(answers.duplicate_candidate)})"
         lines.append(line)
+    if rule is not None:
+        lines += [
+            "",
+            f"**Backstop:** the permission-prose filter matched rule "
+            f"`{rule}`, so the recommendation is at least `needs-human`. "
+            "If this issue is opted in, it waits until an authorized "
+            "maintainer re-confirms it (`triage-confirm`).",
+        ]
     label = _config_text((labels or {}).get(verdict) or "")
     lines += [
         "",

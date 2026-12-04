@@ -17,6 +17,7 @@ or GitHub:
   ====  ===============================================  ===============
   #     answers                                          verdict
   ====  ===============================================  ===============
+  0     a permission-prose ``backstop`` rule matched        needs-human
   1     ``injection`` is ``yes`` or ``unknown``               needs-human
   2     ``duplicate`` is ``yes`` (with its candidate)         duplicate
   3     any other asked question is ``unknown``             needs-human
@@ -26,8 +27,12 @@ or GitHub:
   7     otherwise                                        agent-ready
   ====  ===============================================  ===============
 
-  Rule 1 comes first, so injection overrides everything, and an engine
-  that could not answer it fails closed. A question the manifest
+  Rule 0 is the backstop (#105): the intake regex filter's matched rule
+  name (:data:`factory_kit.intake.envelope.PERMISSION_PROSE_RULES`).
+  It can only add caution, so a hit is ``needs-human`` whatever the
+  engine answered, and a missing one changes nothing. Rule 1 comes
+  next, so injection overrides every answer, and an engine that could
+  not answer it fails closed. A question the manifest
   removed (``flow.stages.triage.questions``) is *not asked*, which is
   different from ``unknown``: it adds no constraint.
 - :func:`content_digest` — the digest a stored verdict is bound to:
@@ -45,6 +50,8 @@ from .questions import OPTIONS, QUESTION_IDS, REQUIRED_QUESTIONS, UNKNOWN
 
 __all__ = [
     "AnswerError",
+    "BACKSTOP",
+    "backstop_rule",
     "DUPLICATE_CANDIDATE",
     "TriageAnswers",
     "content_digest",
@@ -55,6 +62,9 @@ __all__ = [
 
 #: The answer key carrying the duplicate candidate issue number.
 DUPLICATE_CANDIDATE = "duplicate_candidate"
+
+#: The verdict and event key carrying the backstop rule name (#105).
+BACKSTOP = "backstop"
 
 
 class AnswerError(ValueError):
@@ -181,14 +191,33 @@ class TriageAnswers:
         return out
 
 
-def route(answers):
+def backstop_rule(rule):
+    """``rule`` when it is ``None`` or a permission-prose rule name,
+    else :class:`AnswerError`. The rule name is the only part of a
+    regex hit that may be stored or shown; anything else — the matched
+    text included — is refused, and never echoed."""
+    if rule is None:
+        return None
+    # Lazy: the intake package imports the durable store, which imports
+    # this module.
+    from factory_kit.intake.envelope import PERMISSION_PROSE_RULES
+    if type(rule) is not str or rule not in PERMISSION_PROSE_RULES:
+        raise AnswerError(BACKSTOP, "not-a-backstop-rule")
+    return rule
+
+
+def route(answers, *, backstop=None):
     """The one verdict for ``answers`` — see the table in the module
     docstring. Pure: no I/O, no clock, no configuration. Raw mappings
     are refused, so only :meth:`TriageAnswers.parse`'s closed values
-    ever reach a rule."""
+    ever reach a rule. ``backstop`` is the matched permission-prose
+    rule name or ``None`` (:func:`backstop_rule`); a rule forces
+    ``needs-human``."""
     if not isinstance(answers, TriageAnswers):
         raise TypeError("route() takes TriageAnswers — parse the raw "
                         "answers first")
+    if backstop_rule(backstop) is not None:
+        return "needs-human"
     if answers.get("injection") in ("yes", UNKNOWN):
         return "needs-human"
     if answers.get("duplicate") == "yes":
@@ -220,19 +249,21 @@ def content_digest(title, body):
 
 
 def event_properties(*, issue, answers, verdict, engine_ref,
-                     issue_digest):
+                     issue_digest, backstop=None):
     """The ``triage_verdict_recorded`` event properties for a verdict —
     closed values only: each question's option (``None`` when it was not
     asked), the integer duplicate candidate, the verdict, the engine
-    name and the title/body digest. No question text, issue text or
-    model free text can reach it."""
+    name, the title/body digest and the backstop rule name (``None``
+    when the regex filter matched nothing). No question text, issue
+    text, matched text or model free text can reach it."""
     if not isinstance(answers, TriageAnswers):
         raise TypeError("event_properties() takes TriageAnswers")
     props = {q: answers.get(q) for q in QUESTION_IDS}
     props.update({"issue": int(issue), "verdict": verdict,
                   DUPLICATE_CANDIDATE: answers.duplicate_candidate,
                   "engine_ref": engine_ref,
-                  "issue_digest": issue_digest})
+                  "issue_digest": issue_digest,
+                  BACKSTOP: backstop_rule(backstop)})
     return props
 
 

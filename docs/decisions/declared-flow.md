@@ -91,6 +91,16 @@ flow:
   enabled it is the precondition check over the stored verdict and
   starts no worker attempt of its own. Tests stub an implementation
   through `config.flow.registered_stage`.
+- **Permission-prose backstop (#105).** While `triage` is enabled, the
+  intake regex filter no longer has the last word on an issue body. The
+  triage pass runs it too: a matched rule forces the verdict to
+  `needs-human`, whatever the engine answered, and the rule name (never
+  the matched text) is stored on the verdict, carried on its event and
+  shown in the comment. Intake accepts a hit only once that verdict is
+  stored for the issue's current title and body, and denies it
+  `permission-prose` until then. The #104 hold then keeps the work back
+  until an operator runs `triage-confirm`. With triage disabled, intake
+  denies every hit as before.
 
 ### Transitions route; they never authorize
 

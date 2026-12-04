@@ -28,6 +28,16 @@ For each open issue, only when ``flow.stages.triage.enabled``:
    failed write leaves that digest unset, so the next pass writes again
    from the stored answers without asking the engine a second time.
 
+**Backstop (#105).** The pass also runs the intake regex filter
+(:func:`factory_kit.intake.envelope.permission_prose_reason`) over the
+body. A matched rule name forces ``needs-human`` whatever the engine
+answered (:func:`~.routing.route`), is stored on the verdict row, carried
+on the ``triage_verdict_recorded`` event and shown in the comment —
+the rule name only, never the matched text. A stored verdict whose
+backstop differs from the current one is triaged again. Intake accepts a
+regex hit only once such a ``needs-human`` verdict is stored for the
+issue's current title/body, so the #104 hold below keeps it back.
+
 Triage only recommends: it never adds the opt-in label (the port refuses
 it), creates no work row and grants nothing. Its events carry closed
 values only, under a per-repo ``triage:<authority_key>#<issue>``
@@ -48,6 +58,7 @@ from __future__ import annotations
 from factory_kit.config.flow import flow_of
 from factory_kit.config.schema import is_execution_authorized
 from factory_kit.durable.store import IntakeStoreError
+from factory_kit.intake.envelope import permission_prose_reason
 from factory_kit.publication.remote import LabelRefused, RemoteError
 
 from . import routing
@@ -169,9 +180,14 @@ class TriageService:
         repo_id = context["repo_id"]
         stage = context["stage"]
         digest = content_digest(issue.get("title"), issue.get("body"))
+        backstop = permission_prose_reason(issue.get("body"))
         row = self.store.triage_verdict(repo_id, number)
-        if row is not None and row["issue_digest"] == digest and \
-                row.get("comment_digest") == digest:
+        # Current: recorded for this title/body and with this backstop. A
+        # row recorded before the backstop existed (#105) is triaged
+        # again, so a regex hit is never left on an older verdict.
+        current = row is not None and row["issue_digest"] == digest and \
+            row.get("backstop") == backstop
+        if current and row.get("comment_digest") == digest:
             report["unchanged"] += 1
             return
         if context["budget"] <= 0:
@@ -181,7 +197,7 @@ class TriageService:
         # round or a write retry — so a remote that keeps refusing the
         # writes never turns one pass into a write per open issue.
         context["budget"] -= 1
-        if row is not None and row["issue_digest"] == digest:
+        if current:
             # The verdict is current but its comment or label never
             # landed: write them from the stored answers, no engine call.
             answers = TriageAnswers.parse(row["answers"])
@@ -198,14 +214,16 @@ class TriageService:
             except EnginePending:
                 report["pending"].append(number)
                 return
-            verdict = route(answers)
+            verdict = route(answers, backstop=backstop)
             row = self.store.record_triage_verdict(
                 authority_key=context["authority_key"], repo_id=repo_id,
                 issue=number, issue_digest=digest, answers=answers,
-                verdict=verdict, engine_ref=context["engine_ref"])
+                verdict=verdict, engine_ref=context["engine_ref"],
+                backstop=backstop)
             props = routing.event_properties(
                 issue=number, answers=answers, verdict=verdict,
-                engine_ref=context["engine_ref"], issue_digest=digest)
+                engine_ref=context["engine_ref"], issue_digest=digest,
+                backstop=backstop)
             props["cause"] = cause
             self.store.record_typed_event(
                 "triage_verdict_recorded", properties=props,
@@ -215,7 +233,7 @@ class TriageService:
         label = stage["labels"][verdict]
         body = render_comment(answers, verdict=verdict,
                               questions=stage["questions"],
-                              labels=stage["labels"])
+                              labels=stage["labels"], backstop=backstop)
         written = self.remote.upsert_issue_comment(
             number, MARKER, body, comment_id=row.get("comment_id"))
         self._write_label(number, label, stage["labels"],

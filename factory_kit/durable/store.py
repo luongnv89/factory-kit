@@ -133,8 +133,9 @@ Tables:
   must not make its verdict stale. It holds only closed values: the
   answers as JSON, the verdict, the engine name, the triage comment id,
   the digest that comment was last written for (``comment_digest``,
-  #103 — the pass skips an issue only when both digests are current)
-  and timestamps. Verdicts exist before opt-in, so they have no
+  #103 — the pass skips an issue only when both digests are current),
+  the permission-prose backstop's rule name (``backstop``, #105 — the
+  rule name only, never the matched text) and timestamps. Verdicts exist before opt-in, so they have no
   ``work_key``; history export and delete scope them by
   ``authority_key``, and their events (``triage_verdict_recorded``,
   ``triage_comment_upserted``) by the ``triage:<authority_key>#<issue>``
@@ -843,6 +844,7 @@ CREATE TABLE IF NOT EXISTS triage_verdicts(
     engine_ref TEXT NOT NULL,
     comment_id TEXT,
     comment_digest TEXT,
+    backstop TEXT,
     seq INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -1024,6 +1026,9 @@ class IntakeStore:
         if "comment_digest" not in cols:
             self.db.execute(
                 "ALTER TABLE triage_verdicts ADD COLUMN comment_digest TEXT")
+        if "backstop" not in cols:
+            self.db.execute(
+                "ALTER TABLE triage_verdicts ADD COLUMN backstop TEXT")
 
     def close(self):
         db = getattr(self, "db", None)
@@ -4005,7 +4010,7 @@ class IntakeStore:
 
     def record_triage_verdict(self, *, authority_key, repo_id, issue,
                               issue_digest, answers, verdict,
-                              engine_ref, comment_id=None):
+                              engine_ref, comment_id=None, backstop=None):
         """Record the triage verdict for one issue, in place.
 
         One row per (``repo_id``, ``issue``): re-recording — for the same
@@ -4016,7 +4021,10 @@ class IntakeStore:
         ``answers`` must be :class:`~factory_kit.triage.routing.TriageAnswers`
         or a mapping it accepts; anything else — free text included —
         raises :class:`IntakeStoreError`, so only closed values are
-        ever stored. Returns the stored row."""
+        ever stored. ``backstop`` is the permission-prose rule name the
+        verdict was routed with (#105), or ``None``; it is rewritten on
+        every record, and only a rule name is accepted. Returns the
+        stored row."""
         if type(issue) is not int or issue < 1:
             raise IntakeStoreError("triage verdict needs a positive "
                                    "integer issue number")
@@ -4049,6 +4057,11 @@ class IntakeStore:
             except _triage_routing.AnswerError as exc:
                 raise IntakeStoreError(
                     f"triage verdict answers rejected: {exc}") from exc
+        try:
+            backstop = _triage_routing.backstop_rule(backstop)
+        except _triage_routing.AnswerError as exc:
+            raise IntakeStoreError(
+                f"triage verdict backstop rejected: {exc}") from exc
         payload = _json.dumps(answers.as_dict(), sort_keys=True,
                               separators=(",", ":"))
         now = _utcnow()
@@ -4056,8 +4069,9 @@ class IntakeStore:
             seq = tx.next_seq()
             tx._q(
                 "INSERT INTO triage_verdicts(repo_id,issue,authority_key,"
-                "issue_digest,answers,verdict,engine_ref,comment_id,seq,"
-                "created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+                "issue_digest,answers,verdict,engine_ref,comment_id,"
+                "backstop,seq,created_at,updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)"
                 " ON CONFLICT(repo_id,issue) DO UPDATE SET"
                 " authority_key=excluded.authority_key,"
                 " issue_digest=excluded.issue_digest,"
@@ -4065,11 +4079,12 @@ class IntakeStore:
                 " engine_ref=excluded.engine_ref,"
                 " comment_id=COALESCE(excluded.comment_id,"
                 " triage_verdicts.comment_id),"
+                " backstop=excluded.backstop,"
                 " seq=excluded.seq, updated_at=excluded.updated_at",
                 (repo_id, issue, authority_key, issue_digest, payload,
                  verdict, engine_ref,
-                 None if comment_id is None else str(comment_id), seq,
-                 now, now))
+                 None if comment_id is None else str(comment_id),
+                 backstop, seq, now, now))
         return self.triage_verdict(repo_id, issue)
 
     def set_triage_comment(self, repo_id, issue, comment_id, *,
@@ -4097,7 +4112,8 @@ class IntakeStore:
 
     _TRIAGE_COLS = ("repo_id", "issue", "authority_key", "issue_digest",
                     "answers", "verdict", "engine_ref", "comment_id",
-                    "comment_digest", "seq", "created_at", "updated_at")
+                    "comment_digest", "backstop", "seq", "created_at",
+                    "updated_at")
 
     #: Event kinds recorded per triaged issue, under the
     #: :meth:`triage_delivery_id` delivery id (#103, #104).
