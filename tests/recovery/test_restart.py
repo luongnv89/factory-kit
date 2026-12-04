@@ -661,5 +661,169 @@ class TestGateHoldRestart(RecoveryFixture):
         self.assertEqual(len(self._gate_required(work_key)), 1)
 
 
+# ---------------------------------------------------------------------------
+# #108 — crash recovery between the plan and the build
+# ---------------------------------------------------------------------------
+
+#: The plan stage with an operator plan approval.
+PLAN_APPROVAL_FLOW = """
+flow:
+  stages:
+    plan:
+      enabled: true
+      role: implementation
+      approval: operator
+"""
+
+
+class TestPlanApprovalRestart(RecoveryFixture):
+    """AC2 — a restart with a recorded plan and a pending plan approval
+    resumes in ``awaiting-gate`` with the same request and no re-plan;
+    a restart after the approval, before the first implementation
+    session, implements exactly once, without re-planning or
+    re-minting."""
+
+    def setUp(self):
+        from factory_kit.recovery.poller import ScriptedIssueSource
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        text = MANIFEST.read_text(encoding="utf-8").replace(
+            "factory_kit: 1", "factory_kit: 2", 1)
+        self.eff = schema.load_manifest(text + PLAN_APPROVAL_FLOW)
+        self.repo_id = self.eff["identity"]["repo_id"]
+        self.full_name = (f"{self.eff['identity']['owner']}/"
+                          f"{self.eff['identity']['name']}")
+        self.clock = [time.time()]
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration.json")
+        self.registrations.register(
+            self.eff, readiness=READY,
+            supported_versions=VERSIONS + ["manifest/2"])
+        self.store_path = Path(self.tmp.name) / "in.db"
+        self.alerts = []
+        self.associator = None
+        # GitHub survives the restart: the issue and its plan comment.
+        self.remote = CrashThenHealRemote(self.repo_id, self.full_name)
+        self.issues = ScriptedIssueSource(
+            self.repo_id, self.full_name, issues={
+                42: {"title": "t", "body": BODY,
+                     "labels": ["factory-kit"]}})
+        self._build()
+
+    def _build(self, **service_kw):
+        from factory_kit.execution import WorkerResult
+        from factory_kit.run.driver import _plan_binding_reader
+        from tests.execution.test_lane import READINGS as LANE_READINGS
+
+        super()._build(**service_kw)
+        # The plan lane's host facts (both lane skills installed).
+        self.lane.readings = LANE_READINGS
+        self.lane.remote = self.remote
+        self.lane.plan_binding = _plan_binding_reader(self.issues,
+                                                      self.service)
+        self.worker.script = {"plan": WorkerResult(
+            verdict="completed", metadata={"plan": {
+                "files": ["src/a.py"],
+                "tasks": [{"id": "T1", "summary": "Do A",
+                           "criteria": ["A1"]}],
+                "tests": ["a unit test"], "risks": ["none"]}})}
+
+    def _roles(self, work_key, role):
+        return [r for r in self.store.attempt_record_rows(work_key)
+                if r["role"] == role]
+
+    def _requests(self, work_key):
+        return self.store.gate_request_rows(work_key, "plan-approval")
+
+    def _held_after_plan(self, work_key):
+        self.lane.tick()
+        [request] = self._requests(work_key)
+        self.assertEqual(request["state"], "awaiting")
+        self.assertEqual(len(self._roles(work_key, "plan")), 1)
+        return request["request_id"]
+
+    def _decide(self, request_id):
+        out = self.lane.gates.decide_operator(
+            request_id=request_id, github_login=ACTOR,
+            verified_login=ACTOR, verdict="approve", host="t")
+        self.assertEqual(out["outcome"], "approved")
+
+    def test_restart_with_pending_plan_approval_resumes_same_request_no_replan(
+            self):
+        work_key = self._accept(42)
+        request_id = self._held_after_plan(work_key)
+
+        self._restart()
+        report = self.recovery.recover()
+        [resumed] = [r for r in report["resumed"]
+                     if r["work_key"] == work_key]
+        self.assertEqual(resumed["reason"], "awaiting-gate")
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual(queued["state"], "awaiting-gate")
+        self.assertEqual(queued["reason"], "gate:lane:implement")
+        self.assertEqual(queued["detail"], request_id)
+
+        self.lane.tick()
+        self.assertEqual([r["request_id"] for r in self._requests(work_key)],
+                         [request_id])
+        self.assertEqual(self.store.get_gate_request(request_id)["state"],
+                         "awaiting")
+        self.assertEqual(len(self._roles(work_key, "plan")), 1)
+        self.assertEqual(self._roles(work_key, "implementation"), [])
+        self.assertEqual(self.worker.started, [])
+        self.assertEqual(len(self.store.plan_rows(work_key)), 1)
+
+    def test_restart_after_plan_approval_implements_exactly_once(self):
+        work_key = self._accept(42)
+        request_id = self._held_after_plan(work_key)
+        self._decide(request_id)
+
+        self._restart()
+        report = self.recovery.recover()
+        [resumed] = [r for r in report["resumed"]
+                     if r["work_key"] == work_key]
+        self.assertEqual(resumed["reason"], "awaiting-gate")
+        self.lane.tick()
+        self.lane.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(len(self._roles(work_key, "implementation")), 1)
+        self.assertEqual(len(self._roles(work_key, "plan")), 1)
+        self.assertEqual([r["request_id"] for r in self._requests(work_key)],
+                         [request_id])
+        self.assertEqual(self.store.get_gate_request(request_id)["state"],
+                         "consumed")
+        self.assertEqual(len([e for e in self.store.event_rows(
+            "gate_required") if e["work_key"] == work_key]), 1)
+
+    def test_restart_after_the_grant_is_spent_implements_exactly_once(self):
+        work_key = self._accept(42)
+        request_id = self._held_after_plan(work_key)
+        self._decide(request_id)
+        # The crash window: the hold spent the grant, the dispatch was
+        # marked, and the controller died before the implementation
+        # claim.
+        out = self.lane.gates.hold(
+            work_key, ("implement",),
+            plan=self.store.live_plan(work_key))
+        self.assertEqual(out["consumed"], [request_id])
+        with self.store.transact() as tx:
+            tx.enqueue_work(work_key, tx.next_seq(), state="dispatched")
+
+        self._restart()
+        report = self.recovery.recover()
+        [resumed] = [r for r in report["resumed"]
+                     if r["work_key"] == work_key]
+        self.assertEqual(resumed["reason"], "dispatch-not-started")
+        self.lane.tick()
+        self.lane.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertEqual(len(self._roles(work_key, "plan")), 1)
+        self.assertEqual([r["request_id"] for r in self._requests(work_key)],
+                         [request_id])
+
+
 if __name__ == "__main__":
     unittest.main()

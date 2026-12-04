@@ -398,7 +398,10 @@ def stage_view(store, effective, *, now,
     :data:`DONE_BUCKETS`. Each item carries the issue and work key,
     its stage and age in stage, attempts per role against
     ``limits.implementation_attempts``, the last event's kind and age,
-    the state reason (redacted) and the stuck rules it trips:
+    the state reason (redacted), the live gate request ids of work held
+    in ``awaiting-gate`` (``awaiting_plan_approval`` when one of them is
+    the reserved ``plan-approval`` gate's, undecided, #108) and the stuck
+    rules it trips:
 
     - ``parked`` / ``quarantined`` — the work state itself;
     - ``approval-expired`` — at the approve stage with its latest
@@ -456,6 +459,8 @@ def stage_view(store, effective, *, now,
         reasons = _stuck(store, work, stage, last_age, now=now,
                          check_grace_s=check_grace_s,
                          freshness_s=freshness_s, queue=queue)
+        live_gates = store.live_gate_requests(work_key) \
+            if (queue or {}).get("state") == _run_flow.GATE_STATE else []
         item = {
             "issue": work.get("issue"),
             "work_key": work_key,
@@ -465,10 +470,10 @@ def stage_view(store, effective, *, now,
                                    (queue or {}).get("reason")),
             "queue_state": (queue or {}).get("state"),
             "gate_requests": [
-                r["request_id"]
-                for r in store.live_gate_requests(work_key)]
-            if (queue or {}).get("state") == _run_flow.GATE_STATE
-            else [],
+                r["request_id"] for r in live_gates],
+            "awaiting_plan_approval": any(
+                r["gate_id"] == _flow.PLAN_APPROVAL_GATE and
+                r["state"] == "awaiting" for r in live_gates),
             "age_in_stage_s": _age(now, entered),
             "attempts": {
                 "implementation": {
@@ -589,6 +594,8 @@ def _fmt_item(item):
             f"{_fmt_age(item.get('age_in_stage_s'))}; attempts "
             f"{_fmt_attempts(item.get('attempts') or {})}; last event "
             f"{last_text}; reason {item.get('state_reason') or 'none'}")
+    if item.get("awaiting_plan_approval"):
+        line += "; awaiting plan approval"
     if item.get("gate_requests"):
         line += f"; gate requests {', '.join(item['gate_requests'])}"
     if item.get("stuck"):

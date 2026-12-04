@@ -30,6 +30,12 @@ stage still checks its own deterministic preconditions
 (:mod:`factory_kit.run.flow`). The question text is configuration, never
 instructions.
 
+The plan stage takes one more key (#108): ``approval`` (``auto``, the
+default, or ``operator``). Under ``operator`` the reserved gate
+:data:`PLAN_APPROVAL_GATE` holds the work before ``implement`` until an
+``authorization.github_actors`` login approves the recorded plan; it is
+built by :func:`gates_of` and never declared under ``flow.gates``.
+
 The triage stage takes three more keys (#102): ``questions`` (closed
 question id → question text; ``injection`` cannot be removed),
 ``labels`` (verdict → label name, never the opt-in label) and
@@ -73,9 +79,12 @@ __all__ = [
     "DEFAULT_FLOW",
     "WHEN_MAX_CHARS",
     "TRIAGE_KEYS",
+    "PLAN_APPROVALS",
+    "PLAN_APPROVAL_GATE",
     "digest_form",
     "effective_flow",
     "flow_of",
+    "gates_of",
     "registered_stage",
     "sequence",
     "stage_implementation",
@@ -124,6 +133,15 @@ _AGENT_STAGE_KEYS = {"enabled", "role", "skill"}
 
 #: The keys only the triage stage takes, on top of the agent-stage keys.
 TRIAGE_KEYS = ("questions", "labels", "engine")
+#: The plan stage's ``approval`` values (#108): ``auto`` proceeds from
+#: the recorded plan to implementation; ``operator`` holds it for a
+#: one-use approval of that plan.
+PLAN_APPROVALS = ("auto", "operator")
+
+#: The reserved gate id :func:`gates_of` builds for ``approval:
+#: operator``. A declared ``flow.gates`` entry may not take it.
+PLAN_APPROVAL_GATE = "plan-approval"
+
 _KIT_STAGE_KEYS = {"enabled"}
 _TRANSITION_KEYS = {"from", "to", "when"}
 _GATE_KEYS = {"paths", "labels", "max_changed_lines", "max_changed_files",
@@ -144,6 +162,8 @@ def _stage_default(name):
                 "skill": None}
         if name == "triage":
             spec.update(_triage_defaults())
+        if name == "plan":
+            spec["approval"] = "auto"
         return spec
     return {"kind": "kit", "enabled": True}
 
@@ -244,9 +264,12 @@ def validate_flow(problems, node, *, roles, skills, github_actors):
     enabled = {name: _stage_default(name)["enabled"] for name in STAGES}
     for name, spec in (stages or {}).items():
         enabled[name] = spec.get("enabled", enabled[name])
+    skipped = _skippable(node.get("transitions"), order)
+    if ((stages or {}).get("plan") or {}).get("approval") == "operator":
+        _v_plan_approval(problems, order=order, enabled=enabled,
+                         skipped=skipped, actors=github_actors)
     _v_gates(problems, node.get("gates"), order=order, enabled=enabled,
-             skipped=_skippable(node.get("transitions"), order),
-             actors=github_actors)
+             skipped=skipped, actors=github_actors)
 
 
 def _v_stages(problems, node, *, roles, skills):
@@ -280,6 +303,8 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
     known = _KIT_STAGE_KEYS if kit else _AGENT_STAGE_KEYS
     if name == "triage":
         known = known | set(TRIAGE_KEYS)
+    if name == "plan":
+        known = known | {"approval"}
     for key in spec:
         if key in known:
             continue
@@ -311,6 +336,13 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
         return {"enabled": enabled}
     if name == "triage":
         _v_triage(problems, spec, path)
+    approval = None
+    if name == "plan" and "approval" in spec:
+        approval = spec["approval"]
+        if approval not in PLAN_APPROVALS:
+            _err(problems, f"{path}.approval",
+                 f"must be one of: {', '.join(PLAN_APPROVALS)}")
+            approval = None
     role = spec.get("role", default["role"])
     skill = spec.get("skill")
     if role is not None and (not isinstance(role, str) or not role):
@@ -336,7 +368,31 @@ def _v_stage(problems, name, spec, path, *, roles, skills):
             _err(problems, f"{path}.skill",
                  f"skill {skill!r} is not in skills.approved "
                  f"({', '.join(sorted(skills)) or 'none'})")
-    return {"enabled": enabled, "role": role, "skill": skill}
+    out = {"enabled": enabled, "role": role, "skill": skill}
+    if approval is not None:
+        out["approval"] = approval
+    return out
+
+
+def _v_plan_approval(problems, *, order, enabled, skipped, actors):
+    """``approval: operator`` (#108) holds implementation for an approval
+    of the recorded plan, so the plan stage must always run before it
+    and someone must be able to approve: the stage is enabled, in
+    ``flow.order``, skipped by no declared transition, and
+    ``authorization.github_actors`` is not empty."""
+    path = "flow.stages.plan.approval"
+    if not enabled.get("plan") or "plan" not in order:
+        _err(problems, path,
+             "approval: operator needs the plan stage enabled and in "
+             "flow.order — there is no plan to approve otherwise")
+    elif "plan" in skipped:
+        _err(problems, path,
+             "a declared transition can skip the plan stage, which "
+             "would route work around the plan approval")
+    if not any(isinstance(a, str) and a for a in actors):
+        _err(problems, path,
+             "approval: operator needs at least one login in "
+             "authorization.github_actors to approve the plan")
 
 
 def _v_triage(problems, spec, path):
@@ -555,6 +611,11 @@ def _v_gates(problems, node, *, order, enabled, skipped, actors):
         if not _RULE_ID_RE.match(str(gate_id)):
             _err(problems, path,
                  "gate id must be lowercase letters, digits, '-' or '_'")
+        elif gate_id == PLAN_APPROVAL_GATE:
+            _err(problems, path,
+                 f"{PLAN_APPROVAL_GATE!r} is reserved for "
+                 "flow.stages.plan.approval: operator — choose another "
+                 "gate id")
         if not isinstance(spec, dict):
             _err(problems, path,
                  "must be a mapping with before, require and at least "
@@ -712,6 +773,8 @@ def effective_flow(node, *, github_actors=()):
                     if q in given["questions"]}
             spec["labels"].update(given.get("labels") or {})
             spec["engine"] = given.get("engine", spec["engine"])
+        if name == "plan":
+            spec["approval"] = given.get("approval", spec["approval"])
         stages[name] = spec
     return {
         "order": list(node.get("order") or DEFAULT_ORDER),
@@ -760,6 +823,9 @@ def digest_form(flow):
         for key, value in _triage_defaults().items():
             if key in triage and triage[key] == value:
                 del triage[key]
+    plan = (out.get("stages") or {}).get("plan")
+    if isinstance(plan, dict) and plan.get("approval") == "auto":
+        del plan["approval"]
     return out
 
 
@@ -768,6 +834,34 @@ def flow_of(effective):
     v2 (a stored registration, a hand-built test config) has no
     ``flow`` key and runs the default flow."""
     return (effective or {}).get("flow") or DEFAULT_FLOW
+
+
+def gates_of(effective):
+    """The gates ``effective``'s flow holds work with, by id: the
+    declared ``flow.gates`` plus, under ``flow.stages.plan.approval:
+    operator`` (#108), the reserved :data:`PLAN_APPROVAL_GATE` before
+    ``implement``. It has no matcher and no ``when:``, so it applies to
+    every change, and its ``require`` is every
+    ``authorization.github_actors`` login. It is built here rather than
+    stored in the effective flow, which stays exactly what the manifest
+    declared; a config without the key (stored before it existed)
+    reads as ``auto``. Every reader of the flow's gates goes through
+    this function."""
+    flow = flow_of(effective)
+    gates = dict(flow.get("gates") or {})
+    plan = (flow.get("stages") or {}).get("plan") or {}
+    if plan.get("approval") == "operator":
+        actors = ((effective or {}).get("authorization") or {}) \
+            .get("github_actors") or []
+        require = []
+        for login in actors:
+            if isinstance(login, str) and login and login not in require:
+                require.append(login)
+        gates[PLAN_APPROVAL_GATE] = {
+            "paths": [], "labels": [], "max_changed_lines": None,
+            "max_changed_files": None, "when": None,
+            "before": "implement", "require": require}
+    return gates
 
 
 def sequence(effective):

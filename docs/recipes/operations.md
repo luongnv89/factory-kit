@@ -178,6 +178,36 @@ any approval pending when it lands lapses, and the registration's
 recorded digest moves at the next authorized generation. Run
 `setup upgrade` and `setup migrate` before `setup readiness`.
 
+**Plan approval (#108).** With `flow.stages.plan.approval: operator` (the
+plan stage enabled), the lane runs the plan, records it, posts the plan
+comment and then holds the work in `awaiting-gate`
+(`gate:lane:implement`) on a request of the reserved gate
+`plan-approval`. `status` marks the work `awaiting plan approval` and
+lists the `gate-…` id; approve or reject it with the commands above. Any
+`authorization.github_actors` login may decide it, under the same
+verified-login checks. `approval: auto`, the default, asks no one.
+
+- The approval is spent once, by the first implementation attempt; a
+  review's changes-requested fix runs on the same plan without a new
+  request. It is never a merge approval
+  (`tests/execution/test_plan_approval.py`).
+- The request is bound to the recorded plan. An issue edit or a steer
+  retires it (`issue-edited`, `steered`) in the commit that retires the
+  plan, and a newer plan does too (`plan-superseded`). The next dispatch
+  plans again and asks again with a new request; the old id is refused.
+- A rejection parks the work with `gate-rejected:plan-approval`. An
+  expired request, or an approval that expires before the lane spends
+  it, parks the work with `gate-lapsed:plan-approval:expired`.
+- A restart keeps the hold and its request: nothing is planned or asked
+  again, and an approval given before the restart starts the
+  implementation once (`tests/recovery/test_restart.py`,
+  `TestPlanApprovalRestart`).
+- With the plan stage enabled, every gate before `implement` is checked
+  at this point too, against the plan's file list instead of a diff. A
+  directory entry matches the globs that could match under it, an entry
+  with `*`, `?`, `[`, `]`, `{`, `}` or `,` matches every `paths` gate, and a
+  `max_changed_files` gate always applies.
+
 ## Triage hold — re-confirm needs-human work (#104)
 
 With `flow.stages.triage.enabled: true` (schema 2,
@@ -228,4 +258,5 @@ python3 -m factory_kit.run triage-confirm --repo /path/to/project \
 | Approval never consumed | `approval_requests.state` + `reason` | expired/invalidated rows stay auditable |
 | Work stays `pending` with queue reason `triage-needs-human` | the issue's triage verdict is `needs-human` | `triage-confirm --issue N` by an authorized login; the next tick dispatches |
 | Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
+| Work shows `awaiting plan approval` | the plan comment on the issue and the `plan-approval` request id in `status` | approve or reject the request; an issue edit asks again for the new plan |
 | Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |

@@ -178,6 +178,15 @@ endpoint:
 #     limits.implementation_attempts. A failed planning session parks the
 #     work (plan-failed, plan-blocked, plan-invalid:<reason>,
 #     plan-unavailable) before any implementation starts.
+#     approval (#108) — auto (default): the lane goes from the recorded
+#       plan to implementation. operator: the work waits in awaiting-gate
+#       after the plan is recorded until one authorization.github_actors
+#       login approves the request of the reserved gate plan-approval:
+#         python3 -m factory_kit.run approve --repo <path> --request gate-…
+#       The approval is one-use and bound to that plan; an issue edit, a
+#       steer or a newer plan retires it, and the next plan is asked for
+#       again. operator needs the plan stage enabled and skipped by no
+#       transition. Leaving the key out keeps the policy digest unchanged.
 #   - flow.gates (#89) names who must approve before a stage when a
 #     change matches. Each gate is a named map with these keys:
 #       paths — non-empty list of globs over the changed files. "**" as
@@ -202,6 +211,12 @@ endpoint:
 #         authorization.github_actors. Any one of them may approve the
 #         gate's request; one approval clears the gate:
 #         python3 -m factory_kit.run approve --repo <path> --request gate-…
+#     The gate id plan-approval is reserved for plan.approval: operator.
+#     With the plan stage enabled, the gates before implement are checked
+#     after the plan, before each implementation attempt, against the
+#     plan's file list: a directory entry matches the globs under it, an
+#     entry with * ? [ ] { } or , matches every paths gate, and
+#     max_changed_files always applies (#108).
 #     A gate needs at least one of paths, labels, max_changed_lines,
 #     max_changed_files or when. The matchers are alternatives: one
 #     match applies the gate. Gates only add approvals: they stack on
@@ -233,6 +248,7 @@ endpoint:
 #       enabled: false
 #       role: implementation
 #       skill: issue-analysis
+#       approval: auto
 #     implement:
 #       role: implementation
 #       skill: issue-resolver

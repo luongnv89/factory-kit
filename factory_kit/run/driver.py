@@ -76,9 +76,10 @@ _WAIT_STATUSES = ("blocked", "unknown")
 
 
 def _gates_before(effective, stages):
-    """The declared gates (``flow.gates``) whose ``before`` is one of
-    ``stages``, by id."""
-    declared = (_config_flow.flow_of(effective).get("gates") or {})
+    """The flow's gates (:func:`flow.gates_of`: ``flow.gates`` and the
+    reserved plan approval, #108) whose ``before`` is one of ``stages``,
+    by id."""
+    declared = _config_flow.gates_of(effective)
     return {gate_id: gate for gate_id, gate in declared.items()
             if gate.get("before") in stages}
 

@@ -49,6 +49,7 @@ __all__ = [
     "lines_match",
     "matched_files",
     "paths_match",
+    "plan_paths_match",
     "required_gates",
 ]
 
@@ -58,6 +59,10 @@ MATCHERS = ("paths", "labels", "max_changed_lines", "max_changed_files")
 #: Matchers that read the change itself, so they need a diff or, before
 #: ``implement``, the approved plan's file list (#82).
 DIFF_MATCHERS = ("paths", "max_changed_lines", "max_changed_files")
+
+#: Characters that make a plan entry (#108) a pattern rather than one
+#: path: a plan listing one is an unknown file set.
+PLAN_PATTERN_CHARS = frozenset("*?[]{},")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -76,6 +81,14 @@ class GateFacts:
     - ``changed_file_count``: the number of changed files.
       ``max_changed_files`` uses the larger of it and the number of
       distinct listed paths (a rename may count as two).
+    - ``plan_entries``: ``changed_files`` is a plan's file list (#108),
+      read before ``implement``, not a diff. An entry may name a
+      directory, so a ``paths`` glob applies to it when it matches the
+      entry or could match a file under it
+      (:func:`plan_paths_match`); an entry with a pattern character
+      (:data:`PLAN_PATTERN_CHARS`) makes the listing unknown; and the
+      file count is always unknown, since a directory entry hides how
+      many files it holds.
 
     An explicit empty diff is ``GateFacts(changed_files=(),
     listing_complete=True, labels=(), changed_lines=0)``.
@@ -88,6 +101,7 @@ class GateFacts:
     labels: frozenset | None = None
     changed_lines: int | None = None
     changed_file_count: int | None = None
+    plan_entries: bool = False
 
     def __post_init__(self):
         files = self.changed_files
@@ -112,6 +126,8 @@ class GateFacts:
             object.__setattr__(self, "labels", labels)
         if type(self.listing_complete) is not bool:
             raise TypeError("listing_complete must be true or false")
+        if type(self.plan_entries) is not bool:
+            raise TypeError("plan_entries must be true or false")
         for name in ("changed_lines", "changed_file_count"):
             value = getattr(self, name)
             if value is not None and (type(value) is not int or value < 0):
@@ -124,11 +140,18 @@ class GateFacts:
         listing, else ``None`` (unknown)."""
         if self.changed_files is None or not self.listing_complete:
             return None
+        if self.plan_entries and any(
+                PLAN_PATTERN_CHARS.intersection(entry)
+                for entry in self.changed_files):
+            return None
         return self.changed_files
 
     @property
     def file_count(self):
-        """The changed-file count, or ``None`` when unknown."""
+        """The changed-file count, or ``None`` when unknown (always, for
+        a plan's entries)."""
+        if self.plan_entries:
+            return None
         listed = None if self.listed_files is None \
             else len(set(self.listed_files))
         counts = [n for n in (listed, self.changed_file_count)
@@ -142,6 +165,18 @@ def paths_match(patterns, changed_files):
     if changed_files is None:
         return True
     return any(globs.match_any(patterns, path) for path in changed_files)
+
+
+def plan_paths_match(patterns, entries):
+    """Whether any glob applies to any plan entry (#108): it matches the
+    entry as a file, or could match a file under the entry as a
+    directory. Unknown entries (``None``) match; no entries match
+    nothing."""
+    if entries is None:
+        return True
+    return any(globs.match_any(patterns, entry) or
+               any(globs.could_match_under(p, entry) for p in patterns)
+               for entry in entries)
 
 
 def labels_match(gate_labels, labels):
@@ -180,7 +215,9 @@ def _declared(gate):
 def deterministic_match(gate, facts):
     """Whether any of the gate's declared matchers matches ``facts``."""
     checks = {
-        "paths": lambda: paths_match(gate["paths"], facts.listed_files),
+        "paths": lambda: (plan_paths_match if facts.plan_entries
+                          else paths_match)(gate["paths"],
+                                            facts.listed_files),
         "labels": lambda: labels_match(gate["labels"], facts.labels),
         "max_changed_lines": lambda: lines_match(
             gate["max_changed_lines"], facts.changed_lines),

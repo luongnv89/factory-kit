@@ -53,6 +53,14 @@ The repo's own gates (#101, part 4 of #89):
 - AC2 — the reference manifest's commented example documents and uses
   every gate key, as comments only, so its pinned digests hold.
 
+Plan approval (#108, part 3 of #82):
+
+- AC6 — the gate id ``plan-approval`` is reserved: a declared
+  ``flow.gates.plan-approval`` fails naming that path.
+- AC7 — a manifest that does not set ``flow.stages.plan.approval`` keeps
+  its ``policy_digest`` (pinned values from before the key existed), and
+  ``approval: operator`` changes it.
+
 Run:  python3 -m unittest discover -s tests -v
 """
 
@@ -1388,6 +1396,172 @@ class OwnManifestGates(unittest.TestCase):
         self.assertNotEqual(
             schema.policy_digest(self.eff),
             schema.policy_digest(schema.validate(gateless)))
+
+
+_PLAN_IMPL = {"plan": {"enabled": True, "role": "implementation"}}
+
+
+def _plan_stage(**keys):
+    return {"plan": dict(_PLAN_IMPL["plan"], **keys)}
+
+
+class PlanApprovalConfig(unittest.TestCase):
+    """#108 — ``flow.stages.plan.approval`` and the reserved gate id."""
+
+    CASES = [
+        ("unknown approval value",
+         {"stages": _plan_stage(approval="human")},
+         "flow.stages.plan.approval", {}),
+        ("approval not a string",
+         {"stages": _plan_stage(approval=True)},
+         "flow.stages.plan.approval", {}),
+        ("operator with the plan stage disabled",
+         {"stages": {"plan": {"approval": "operator"}}},
+         "flow.stages.plan.approval", {}),
+        ("operator with plan left out of order",
+         {"order": [s for s in _FULL if s != "plan"],
+          "stages": {"plan": {"approval": "operator"}}},
+         "flow.stages.plan.approval", {}),
+        ("operator with a transition that skips plan",
+         {"stages": _plan_stage(approval="operator"),
+          "transitions": _SKIP_PLAN},
+         "flow.stages.plan.approval", {}),
+        ("operator with no github_actors",
+         {"stages": _plan_stage(approval="operator")},
+         "flow.stages.plan.approval", {"actors": []}),
+        ("approval on another stage",
+         {"stages": {"review": {"approval": "operator"}}},
+         "flow.stages.review.approval", {}),
+        ("a declared gate takes the reserved id (AC6)",
+         {"gates": {"plan-approval": _GOOD_GATE}},
+         "flow.gates.plan-approval", {}),
+        ("the reserved id declared next to approval: operator (AC6)",
+         {"stages": _plan_stage(approval="operator"),
+          "gates": {"plan-approval": _gate(before="implement")}},
+         "flow.gates.plan-approval", {}),
+    ]
+
+    def test_each_invalid_plan_approval_names_its_path(self):
+        for label, group, path, opts in self.CASES:
+            with self.subTest(case=label):
+                eff, problems = _validate_with(group, **opts)
+                self.assertIsNone(eff, label)
+                found = {p["path"] for p in problems}
+                self.assertIn(path, found, (label, found))
+
+    def test_the_reserved_id_error_says_it_is_reserved(self):
+        _, problems = _validate_with({"gates": {"plan-approval":
+                                                _GOOD_GATE}})
+        [problem] = [p for p in problems
+                     if p["path"] == "flow.gates.plan-approval"]
+        self.assertIn("reserved", problem["message"])
+
+    def test_the_nearest_valid_values_validate(self):
+        for label, group in (
+                ("auto", {"stages": _plan_stage(approval="auto")}),
+                ("operator", {"stages": _plan_stage(approval="operator")}),
+                ("unset", {"stages": _PLAN_IMPL}),
+                ("a gate id close to the reserved one",
+                 {"gates": {"plan-approvals": _GOOD_GATE}})):
+            with self.subTest(case=label):
+                eff, problems = _validate_with(group)
+                self.assertIsNone(problems, label)
+
+    def test_effective_flow_defaults_to_auto(self):
+        for group in ({}, {"stages": _PLAN_IMPL}):
+            with self.subTest(group=group):
+                eff = schema.validate(v2(flow_group=group))
+                self.assertEqual(
+                    eff["flow"]["stages"]["plan"]["approval"], "auto")
+        self.assertEqual(flow.DEFAULT_FLOW["stages"]["plan"]["approval"],
+                         "auto")
+        eff = schema.validate(v2(flow_group={
+            "stages": _plan_stage(approval="operator")}))
+        self.assertEqual(eff["flow"]["stages"]["plan"]["approval"],
+                         "operator")
+
+    def test_operator_adds_the_reserved_gate_only_to_gates_of(self):
+        eff = schema.validate(v2(flow_group={
+            "stages": _plan_stage(approval="operator")}))
+        # The effective flow is what the manifest declared ...
+        self.assertEqual(eff["flow"]["gates"], {})
+        # ... and the reserved gate is built at lookup.
+        gate = flow.gates_of(eff)["plan-approval"]
+        self.assertEqual(gate["before"], "implement")
+        self.assertEqual(gate["require"],
+                         eff["authorization"]["github_actors"])
+        self.assertIsNone(gate["when"])
+        self.assertEqual(gate_policy.required_gates(
+            {"plan-approval": gate}, gate_policy.GateFacts(
+                changed_files=(), listing_complete=True, labels=(),
+                changed_lines=0), {}), ("plan-approval",))
+
+    def test_auto_and_legacy_configs_build_no_reserved_gate(self):
+        eff = schema.validate(v2(flow_group={
+            "stages": _plan_stage(approval="auto"),
+            "gates": {"g": _GOOD_GATE}}))
+        self.assertEqual(set(flow.gates_of(eff)), {"g"})
+        legacy = copy.deepcopy(eff)
+        del legacy["flow"]["stages"]["plan"]["approval"]
+        self.assertEqual(set(flow.gates_of(legacy)), {"g"})
+        self.assertEqual(flow.gates_of({}), {})
+
+
+class PlanApprovalDigest(unittest.TestCase):
+    """#108 AC7 — no ``approval`` declared, no digest change. The pinned
+    values were computed on main before the key existed (commit
+    14cc9aa)."""
+
+    PINNED = {
+        "plan on": (
+            {"stages": _PLAN_IMPL},
+            "387eef34f658a633805cf0073517cfd5c938fc80e9a729bdc3fdb4f29f91bc17"),
+        "plan on with a skill": (
+            {"stages": _PLAN_ON},
+            "834bfa2c830c85f139e54cc17dc4161de3b4fbfb0fd5ef180196a9df06fefcaf"),
+        "empty flow": (
+            {},
+            "410d24e7b19386526014b5af8fa20c2dbc157cb14c75ab5358c53d8cef9562b6"),
+    }
+
+    def test_digest_pinned_when_approval_unset(self):
+        for name, (group, pinned) in self.PINNED.items():
+            with self.subTest(manifest=name):
+                eff = schema.validate(v2(flow_group=group))
+                self.assertEqual(schema.policy_digest(eff), pinned)
+
+    def test_explicit_auto_digests_as_unset(self):
+        for name, (group, pinned) in self.PINNED.items():
+            if "plan" not in group.get("stages", {}):
+                continue
+            stages = copy.deepcopy(group["stages"])
+            stages["plan"]["approval"] = "auto"
+            with self.subTest(manifest=name):
+                eff = schema.validate(v2(flow_group={"stages": stages}))
+                self.assertEqual(schema.policy_digest(eff), pinned)
+
+    def test_a_config_stored_before_the_key_digests_the_same(self):
+        for name, (group, pinned) in self.PINNED.items():
+            eff = schema.validate(v2(flow_group=group))
+            legacy = copy.deepcopy(eff)
+            del legacy["flow"]["stages"]["plan"]["approval"]
+            with self.subTest(manifest=name):
+                self.assertEqual(schema.policy_digest(legacy), pinned)
+                self.assertEqual(schema.effective_digest(legacy),
+                                 schema.effective_digest(eff))
+
+    def test_operator_changes_the_digest(self):
+        for name, (group, pinned) in self.PINNED.items():
+            if "plan" not in group.get("stages", {}):
+                continue
+            stages = copy.deepcopy(group["stages"])
+            stages["plan"]["approval"] = "operator"
+            with self.subTest(manifest=name):
+                eff = schema.validate(v2(flow_group={"stages": stages}))
+                self.assertNotEqual(schema.policy_digest(eff), pinned)
+                self.assertEqual(
+                    schema._digest_surface(eff)["flow"]["stages"]["plan"]
+                    ["approval"], "operator")
 
 
 class YamlminiEmptyMap(unittest.TestCase):
