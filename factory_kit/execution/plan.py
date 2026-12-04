@@ -21,6 +21,9 @@ I/O, no store, no GitHub:
   the same comment in place (#107); the digest rides the second line.
 - :func:`render_plan_brief` — the plan section of an implementation or
   review brief (#107), from the typed fields only.
+- :func:`out_of_plan` — the changed files no plan entry matches
+  (#109). The driver records one :data:`OUT_OF_PLAN_FINDING` per file
+  in the review record.
 - :func:`binding_fingerprint` — the issue-content fingerprint a plan
   is bound to: title, body and the labels the kit did not apply. It
   leaves out the revision (``updatedAt``) and the kit's own labels,
@@ -36,6 +39,9 @@ import json
 import re
 from dataclasses import dataclass
 
+from factory_kit.policy import globs as _globs
+from factory_kit.policy.gates import PLAN_PATTERN_CHARS
+
 __all__ = [
     "KIT_LABELS",
     "PLAN_LABEL",
@@ -46,6 +52,7 @@ __all__ = [
     "PLAN_ROLE",
     "PLAN_SKILL",
     "PLAN_FAILURE_REASONS",
+    "OUT_OF_PLAN_FINDING",
     "MAX_FILES",
     "MAX_TASKS",
     "MAX_TESTS",
@@ -62,6 +69,7 @@ __all__ = [
     "render_plan_comment",
     "render_plan_brief",
     "binding_fingerprint",
+    "out_of_plan",
 ]
 
 #: The label the kit puts on an issue once its plan is posted (part 2).
@@ -103,6 +111,10 @@ PLAN_SKILL = "issue-analysis"
 #: lane has no remote or binding seam to plan with.
 PLAN_FAILURE_REASONS = ("plan-failed", "plan-blocked", "plan-invalid",
                         "plan-unavailable")
+
+#: The review finding for one changed file that no plan entry matches
+#: (#109). It is reported only: on its own it blocks nothing.
+OUT_OF_PLAN_FINDING = "out-of-plan: {path}"
 
 MAX_FILES = 50
 MAX_TASKS = 30
@@ -383,3 +395,51 @@ def binding_fingerprint(title, body, labels, *, kit_labels=KIT_LABELS):
         h.update(label.encode("utf-8"))
         h.update(b"\x00")
     return h.hexdigest()
+
+
+def _entry_covers(entry, path):
+    """Whether one plan entry covers one changed path: the same path, a
+    glob that matches it (:func:`factory_kit.policy.globs.match`), or a
+    directory the path is under (#108 lets an entry name a directory).
+    An entry the glob syntax rejects, such as one with ``[`` or ``{``,
+    only covers its own exact path."""
+    if entry == path:
+        return True
+    if not PLAN_PATTERN_CHARS.intersection(entry) and \
+            path.startswith(entry + "/"):
+        return True
+    if _globs.lint_glob(entry) is not None:
+        return False
+    try:
+        return _globs.match(entry, path)
+    except ValueError:      # a path git would never print: not covered
+        return False
+
+
+def out_of_plan(changed_files, plan_entries):
+    """The sorted, de-duplicated ``changed_files`` that no entry of
+    ``plan_entries`` covers (#109). Pure: no I/O.
+
+    ``changed_files`` is what ``git diff --name-only --no-renames``
+    lists, so a deleted file is listed under its old path and a renamed
+    file under both its old and its new path; each is checked on its
+    own. An empty plan leaves every changed file out of plan, and an
+    empty diff leaves none."""
+    for name, value in (("changed_files", changed_files),
+                        ("plan_entries", plan_entries)):
+        if isinstance(value, str):
+            raise TypeError(f"{name} must be a collection of paths, not "
+                            "a string")
+    entries = tuple(plan_entries)
+    for entry in entries:
+        if not isinstance(entry, str):
+            raise TypeError(f"a plan entry must be a string, got "
+                            f"{type(entry).__name__}")
+    out = set()
+    for path in changed_files:
+        if not isinstance(path, str):
+            raise TypeError(f"a changed file must be a string, got "
+                            f"{type(path).__name__}")
+        if not any(_entry_covers(entry, path) for entry in entries):
+            out.add(path)
+    return tuple(sorted(out))

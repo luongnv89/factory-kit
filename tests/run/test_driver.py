@@ -32,6 +32,7 @@ if str(ROOT) not in sys.path:
 from factory_kit.approval import ApprovalService  # noqa: E402
 from factory_kit.config import registration, schema  # noqa: E402
 from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle, WorkerResult, WorkerPort)
 from factory_kit.intake import service as intake_service  # noqa: E402
@@ -41,7 +42,8 @@ from factory_kit.publication.remote import (  # noqa: E402
     RemoteError, ScriptedRemote)
 from factory_kit.recovery.poller import ScriptedIssueSource  # noqa: E402
 from factory_kit.run import cli as run_cli  # noqa: E402
-from factory_kit.run.driver import Driver, compose  # noqa: E402
+from factory_kit.run.driver import (  # noqa: E402
+    Driver, _plan_binding_reader, compose)
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 READY = {"verdict": "ready", "dispatch": "allowed", "blockers": [],
@@ -1093,6 +1095,236 @@ class TestWhenGate(GatedDriverWorld):
         self.assertIn("Does this change touch billing?", classifier.calls)
         self.assertEqual(self.store.queue_entry(work_key)["state"],
                          "awaiting-approval")
+
+
+# ---------------------------------------------------------------------------
+# Out-of-plan files as review findings (#109, part 4 of #82)
+# ---------------------------------------------------------------------------
+
+#: The plan the scripted planning session reports.
+PLAN = {"files": ["a.py", "docs/**"],
+        "tasks": [{"id": "T1", "summary": "Do A", "criteria": ["A1"]}],
+        "tests": ["a unit test for A"],
+        "risks": []}
+
+#: What the scripted reviewer reports.
+REVIEWER_FINDINGS = ["nit: name the helper"]
+
+
+def plan_manifest():
+    """The reference manifest at schema 2 with the plan stage enabled."""
+    text = MANIFEST.read_text(encoding="utf-8")
+    text = text.replace("factory_kit: 1", "factory_kit: 2", 1)
+    return text + ("\nflow:\n  stages:\n    plan:\n"
+                   "      enabled: true\n      role: implementation\n")
+
+
+class OutOfPlanWorker(DriverWorker):
+    """A plan session that reports ``PLAN``, an implementation that
+    branches off a ``main`` base commit (so the driver can read the
+    diff) and changes ``a.py``, ``docs/x.md`` and ``b.py``, and a
+    reviewer that approves with ``REVIEWER_FINDINGS``. ``on_review``
+    runs as the review session starts."""
+
+    def __init__(self):
+        super().__init__()
+        self.on_review = None
+
+    def start(self, ctx):
+        ws = ctx.workspace
+        if ctx.role == "plan":
+            self.calls += 1
+            self.started.append(ctx)
+            self.results[ctx.attempt_id] = {
+                "kanban_task_id": f"t-{ctx.attempt_id}", "status": "done",
+                "role": "plan", "metadata": {"plan": PLAN},
+                "result": WorkerResult(verdict="completed",
+                                       metadata={"plan": PLAN})}
+            return SessionHandle(session_id=ctx.session_id,
+                                 attempt_id=ctx.attempt_id, role="plan",
+                                 started_epoch=0.0,
+                                 runtime_ref=f"t-{ctx.attempt_id}")
+        if ctx.role == "implementation":
+            _git(ws, "init", "-b", "main")
+            Path(ws, "base.txt").write_text("base\n")
+            _git(ws, "add", "base.txt")
+            _git(ws, "commit", "-m", "base")
+            _git(ws, "checkout", "-b",
+                 f"fk/issue-{ctx.issue}-g{ctx.generation}")
+            Path(ws, "docs").mkdir()
+            for name in ("a.py", "docs/x.md", "b.py"):
+                Path(ws, name).write_text(f"{name}\n")
+            _git(ws, "add", "-A")
+            _git(ws, "commit", "-m", f"implement #{ctx.issue}")
+            self.calls += 1
+            head = _git(ws, "rev-parse", "HEAD")
+            self.started.append(ctx)
+            self.results[ctx.attempt_id] = {
+                "kanban_task_id": f"t-{ctx.attempt_id}", "status": "done",
+                "summary": "implemented", "observed_head": head,
+                "metadata": {"head_sha": head, "acceptance": "passed"},
+                "role": "implementation",
+                "result": WorkerResult(verdict="completed",
+                                       detail="implemented")}
+            return SessionHandle(session_id=ctx.session_id,
+                                 attempt_id=ctx.attempt_id,
+                                 role=ctx.role, started_epoch=0.0,
+                                 runtime_ref=f"t-{ctx.attempt_id}")
+        if self.on_review is not None:
+            self.on_review(ctx)
+        handle = super().start(ctx)
+        self.results[ctx.attempt_id]["metadata"]["findings"] = \
+            list(REVIEWER_FINDINGS)
+        return handle
+
+
+class OutOfPlanWorld(DriverWorld):
+    """The driver world with the plan stage on and ``OutOfPlanWorker``."""
+
+    VERSIONS = VERSIONS + ["manifest/2"]
+
+    def _effective(self):
+        return schema.load_manifest(plan_manifest())
+
+    def setUp(self):
+        super().setUp()
+        self.worker = OutOfPlanWorker()
+        self.services = compose(
+            store=self.store, registrations=self.registrations,
+            effective=self.eff, worker=self.worker,
+            remote=self.remote, preview_port=self.provider,
+            issue_source=self.source,
+            workspace_root=str(self.root / "ws"),
+            readings=READINGS, now=self._now)
+        self.driver = Driver(str(self.repo), store=self.store,
+                             registrations=self.registrations,
+                             effective=self.eff,
+                             services=self.services,
+                             worker=self.worker, remote=self.remote,
+                             now=self._now, log=self.logs.append)
+
+    def _changed_files(self, work_key):
+        ws = self.store.attempt_record_rows(work_key)[-1]["workspace"]
+        return sorted(_git(ws, "diff", "--name-only", "--no-renames",
+                           "main", "HEAD").splitlines())
+
+    def _findings(self, review):
+        findings = review["findings"]
+        return json.loads(findings) if isinstance(findings, str) \
+            else findings
+
+
+class TestOutOfPlanFindings(OutOfPlanWorld):
+    """Parent AC4: the review reports changed files outside the plan."""
+
+    def test_one_out_of_plan_finding_next_to_the_reviewers(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["plan", "implementation", "review"])
+        live = self.store.live_plan(work_key)
+        self.assertEqual(live["files"], ["a.py", "docs/**"])
+        self.assertEqual(self._changed_files(work_key),
+                         ["a.py", "b.py", "docs/x.md"])
+        review = self.store.latest_review(work_key, self._head(work_key))
+        self.assertIsNotNone(review)
+        self.assertEqual(review["verdict"], "approved")
+        self.assertEqual(self._findings(review),
+                         ["out-of-plan: b.py"] + REVIEWER_FINDINGS)
+        # Reported, never a hold: the work goes on to publish.
+        self.assertTrue(self.store.get_work(work_key)["linked_pr"])
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+
+    def test_out_of_plan_findings_stay_within_the_caps(self):
+        work_key = self._accept(42)
+        long_name = "/".join(["d" * 50] * 6) + "/f.py"   # > 300 chars
+        long_findings = [f"reviewer {i}" for i in range(25)]
+        original = OutOfPlanWorker.start
+
+        def start(worker, ctx):
+            handle = original(worker, ctx)
+            if ctx.role == "implementation":
+                ws = ctx.workspace
+                Path(ws, long_name).parent.mkdir(parents=True)
+                Path(ws, long_name).write_text("x\n")
+                _git(ws, "add", "-A")
+                _git(ws, "commit", "-m", "long")
+                head = _git(ws, "rev-parse", "HEAD")
+                info = worker.results[ctx.attempt_id]
+                info["observed_head"] = head
+                info["metadata"]["head_sha"] = head
+            elif ctx.role == "review":
+                worker.results[ctx.attempt_id]["metadata"]["findings"] = \
+                    list(long_findings)
+            return handle
+        with mock.patch.object(OutOfPlanWorker, "start", start):
+            self.driver.tick()
+        review = self.store.latest_review(work_key, self._head(work_key))
+        findings = self._findings(review)
+        self.assertEqual(len(findings), 20)
+        self.assertTrue(all(len(f) <= 300 for f in findings))
+        # The kit's own findings come first, so a long reviewer list
+        # cannot push them out.
+        self.assertEqual(findings[0], "out-of-plan: b.py")
+        self.assertEqual(findings[1],
+                         ("out-of-plan: " + long_name)[:300])
+        self.assertEqual(findings[2:], long_findings[:18])
+
+
+class TestNoLivePlanKeepsTodaysFindings(OutOfPlanWorld):
+    """With no live plan the review record's findings are exactly the
+    reviewer's, for the same out-of-plan head."""
+
+    def test_plan_invalidated_before_the_review_is_recorded(self):
+        work_key = self._accept(42)
+
+        def invalidate(ctx):
+            self.assertIsNotNone(self.store.live_plan(work_key))
+            self.store.invalidate_plan(work_key, "issue-edited")
+        self.worker.on_review = invalidate
+        self.driver.tick()
+        self.assertIsNone(self.store.live_plan(work_key))
+        self.assertIn("b.py", self._changed_files(work_key))
+        review = self.store.latest_review(work_key, self._head(work_key))
+        self.assertEqual(self._findings(review), REVIEWER_FINDINGS)
+
+    def test_unreadable_diff_adds_nothing(self):
+        work_key = self._accept(42)
+        with mock.patch.object(Driver, "_diff_listing",
+                               return_value=None):
+            self.driver.tick()
+        review = self.store.latest_review(work_key, self._head(work_key))
+        self.assertEqual(self._findings(review), REVIEWER_FINDINGS)
+
+
+
+class TestStageDisabledKeepsTodaysFindings(OutOfPlanWorld):
+    """The default flow (no plan stage) over the same worker and head.
+    A recorded plan row left over from a run with the stage on changes
+    nothing."""
+
+    VERSIONS = VERSIONS
+
+    def _effective(self):
+        return schema.load_manifest_file(MANIFEST)
+
+    def test_stage_disabled_ignores_a_leftover_plan_row(self):
+        work_key = self._accept(42)
+        plan = fkplan.parse_plan(PLAN)
+        self.store.record_plan(
+            "plan-left", work_key=work_key, generation=1,
+            binding_fingerprint=_plan_binding_reader(
+                self.source, self.services.intake)(
+                    self.store.get_work(work_key)),
+            plan_digest=fkplan.plan_digest(plan), files=list(plan.files),
+            plan=plan.as_dict())
+        self.driver.tick()
+        self.assertEqual([c.role for c in self.worker.started],
+                         ["implementation", "review"])
+        self.assertIsNotNone(self.store.live_plan(work_key))
+        self.assertIn("b.py", self._changed_files(work_key))
+        review = self.store.latest_review(work_key, self._head(work_key))
+        self.assertEqual(self._findings(review), REVIEWER_FINDINGS)
 
 
 if __name__ == "__main__":

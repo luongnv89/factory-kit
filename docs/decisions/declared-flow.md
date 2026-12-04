@@ -176,6 +176,23 @@ walkthroughs produce the same stage records as the previous driver:
 the same stage, outcome, status and reason sequence across 295 records
 in 53 ticks (identifiers, SHAs and URLs not compared).
 
+**Out-of-plan files (#109).** When the flow runs the plan stage and the
+work has a live plan for its generation, `_stage_review` compares the
+files changed from the base branch's merge base to the reviewed head
+with the plan's entries (`factory_kit.execution.plan.out_of_plan`). An
+entry covers a changed file when it is the same path, a glob from
+`factory_kit.policy.globs` that matches it, or a directory the file is
+under. An entry with `[` or `{` matches only itself. The diff lists
+renames as two files (`--no-renames`), so each side is checked on its
+own, and a deleted file counts under its old path. Each file no entry
+covers adds the finding `out-of-plan: <path>` to the review record.
+These findings come before the reviewer's, so a long reviewer list
+cannot push them out, and both share the 20-finding, 300-character
+caps. They are reported only and hold or park nothing. Whether they
+gate the merge is policy for #85 or for a gate (#89). With the stage
+disabled, no live plan (including one an edit or a steer invalidated),
+or a diff the driver cannot read, the findings are the reviewer's only.
+
 ## Gates (#98)
 
 `flow.gates` is a named map of gates. #98 is part 1 of #89: it

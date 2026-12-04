@@ -320,6 +320,74 @@ class TestBindingFingerprint(unittest.TestCase):
                             fkplan.binding_fingerprint("a", "b", []))
 
 
+class TestOutOfPlan(unittest.TestCase):
+    """#109 — the changed files no plan entry matches (parent AC4)."""
+
+    def test_table(self):
+        cases = [
+            # (name, changed files, plan entries, out of plan)
+            ("exact paths", ["a.py", "b.py"], ["a.py"], ("b.py",)),
+            ("all in plan", ["a.py", "b.py"], ["b.py", "a.py"], ()),
+            ("** glob", ["docs/x.md", "docs/a/b.md", "docsx.md"],
+             ["docs/**"], ("docsx.md",)),
+            ("leading ** glob", ["schema.py", "a/b/schema.py", "a/c.py"],
+             ["**/schema*"], ("a/c.py",)),
+            ("* stays in one segment", ["src/a.py", "src/x/b.py"],
+             ["src/*.py"], ("src/x/b.py",)),
+            ("trailing ** is not the directory itself", ["docs"],
+             ["docs/**"], ("docs",)),
+            ("directory entry (#108)", ["src/a.py", "src/x/b.py",
+                                        "srcx/c.py"], ["src"],
+             ("srcx/c.py",)),
+            ("empty diff", [], ["a.py", "docs/**"], ()),
+            ("empty diff, empty plan", [], [], ()),
+            ("empty plan: everything is out of plan", ["b.py", "a.py"],
+             [], ("a.py", "b.py")),
+            # git diff --no-renames lists a rename as its old and new
+            # path, and a deletion under the path that went away.
+            ("rename, both sides planned", ["old.py", "new.py"],
+             ["old.py", "new.py"], ()),
+            ("rename, new side planned only", ["old.py", "new.py"],
+             ["new.py"], ("old.py",)),
+            ("deleted file not planned", ["gone.py", "a.py"], ["a.py"],
+             ("gone.py",)),
+            ("deleted file planned", ["gone.py"], ["gone.py"], ()),
+            ("entry the glob syntax rejects matches only itself",
+             ["a[1].py", "a1.py"], ["a[1].py"], ("a1.py",)),
+            ("duplicates collapse, output sorted", ["c.py", "b.py",
+                                                    "c.py"], [],
+             ("b.py", "c.py")),
+            ("matching is case-sensitive", ["A.py"], ["a.py"], ("A.py",)),
+        ]
+        for name, changed, entries, want in cases:
+            with self.subTest(name):
+                self.assertEqual(fkplan.out_of_plan(changed, entries), want)
+
+    def test_is_pure(self):
+        changed, entries = ["b.py", "a.py"], ["a.py"]
+        first = fkplan.out_of_plan(changed, entries)
+        self.assertEqual(fkplan.out_of_plan(changed, entries), first)
+        self.assertEqual(changed, ["b.py", "a.py"])
+        self.assertEqual(entries, ["a.py"])
+        # Any iterable works, generators included.
+        self.assertEqual(fkplan.out_of_plan(iter(changed), iter(entries)),
+                         first)
+
+    def test_a_string_is_refused_not_split(self):
+        with self.assertRaises(TypeError):
+            fkplan.out_of_plan("a.py", ["a.py"])
+        with self.assertRaises(TypeError):
+            fkplan.out_of_plan(["a.py"], "a.py")
+        with self.assertRaises(TypeError):
+            fkplan.out_of_plan([1], ["a.py"])
+        with self.assertRaises(TypeError):
+            fkplan.out_of_plan(["a.py"], [None])
+
+    def test_finding_shape(self):
+        self.assertEqual(fkplan.OUT_OF_PLAN_FINDING.format(path="b.py"),
+                         "out-of-plan: b.py")
+
+
 class PlanStoreFixture(unittest.TestCase):
 
     def setUp(self):
