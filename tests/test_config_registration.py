@@ -194,6 +194,32 @@ class PolicyChangeTests(unittest.TestCase):
         self.assertEqual(work["state"], "active",
                          "a display rename must never park work")
 
+    def test_authorized_generation_for_pending_digest_clears_it(self):
+        """#116 — a migrate authorizing the pending policy settles it."""
+        changed = policy_changed(self.eff)
+        self.store.apply_policy_change(self.repo_id, changed)
+        pending = self.store.get(self.repo_id)["pending_policy"]
+        result = self.store.authorize_generation(
+            self.repo_id, changed, authorized_by="luongnv89",
+            reason="reviewed-upgrade")
+        self.assertEqual(result["generation"], 2)
+        self.assertEqual(result["pending_policy_was"], pending)
+        record = self.store.get(self.repo_id)
+        self.assertNotIn("pending_policy", record)
+        reloaded = registration.RegistrationStore(self.path)
+        self.assertNotIn("pending_policy", reloaded.get(self.repo_id))
+
+    def test_authorized_generation_for_other_digest_keeps_pending(self):
+        """#116 — a retry under the old policy never hides the drift."""
+        changed = policy_changed(self.eff)
+        self.store.apply_policy_change(self.repo_id, changed)
+        pending = self.store.get(self.repo_id)["pending_policy"]
+        result = self.store.authorize_generation(
+            self.repo_id, self.eff, authorized_by="luongnv89")
+        self.assertIsNone(result["pending_policy_was"])
+        self.assertEqual(self.store.get(self.repo_id)["pending_policy"],
+                         pending)
+
 
 class AttemptDigestTests(unittest.TestCase):
     """CFG-C02 — every attempt carries the immutable effective digest."""

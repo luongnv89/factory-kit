@@ -525,6 +525,14 @@ class RegistrationStore:
 
         ``authorized_by`` is required and must be a non-empty principal:
         there is no silent retry path.
+
+        A pending policy (recorded by an unauthorized drift — ``setup
+        apply``/``setup readiness`` on a changed manifest) is settled
+        only when the new generation binds that same policy digest: the
+        reviewed migrate authorizing it clears the marker and reports it
+        as ``pending_policy_was``. A generation minted under any other
+        policy (an operator retry on the old configuration) leaves the
+        marker in place — an unauthorized drift is never hidden (#116).
         """
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise RegistrationError(
@@ -534,10 +542,16 @@ class RegistrationStore:
         generation = self._active_generation(record)
         affected = [key for key, work in record["work"].items()
                     if work["state"] == "active"]
+        new_policy = schema.policy_digest(effective)
+        pending = record.get("pending_policy")
+        if pending and pending.get("policy_digest") == new_policy:
+            record.pop("pending_policy")
+        else:
+            pending = None
         record["generations"].append({
             "generation": generation["generation"] + 1,
             "config_digest": schema.effective_digest(effective),
-            "policy_digest": schema.policy_digest(effective),
+            "policy_digest": new_policy,
             "authorized_by": authorized_by,
             "authorized_reason": reason,
             "created_at": now or _utcnow(),
@@ -554,4 +568,5 @@ class RegistrationStore:
             "generation": generation["generation"] + 1,
             "authorized_by": authorized_by,
             "parked_pending_rebind": affected,
+            "pending_policy_was": pending,
         }
