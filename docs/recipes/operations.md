@@ -275,10 +275,11 @@ python3 -m factory_kit.run override --repo /path/to/project --issue N \
   Other gates before `implement` still hold the plan-skipped work at
   dispatch.
 - The actor is the credential's verified GitHub login, checked by the
-  same rule as `approve`, `reject` and `retry`. An `--actor` that
-  differs from it, or no readable login, is `forged-actor`; a login off
-  `authorization.github_actors` too; one the execution policy does not
-  authorize is `not-authorized`.
+  same rule as `approve`, `reject` and `retry`. With no `--actor` and no
+  readable login the request is `no-actor`. An `--actor` that differs
+  from the verified login, or one given when no login can be read, is
+  `forged-actor`; a login off `authorization.github_actors` too; one
+  the execution policy does not authorize is `not-authorized`.
 - The override binds the issue's current work (key, generation and
   `context_fingerprint`). An issue edit or a new generation voids it
   and the skipped stage runs. It is consumed when the first

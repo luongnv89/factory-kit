@@ -67,6 +67,7 @@ from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        FlowBaseError, load_manifest_file)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
+from factory_kit.events.schema import FLOW_OVERRIDE_REASONS
 from factory_kit.execution.worker import HermesKanbanWorker
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
@@ -584,7 +585,7 @@ def main(argv=None):
     p.add_argument("--skip", required=True, type=_skip_list,
                    help="comma-separated stages to skip: triage, plan")
     p.add_argument("--reason", required=True,
-                   choices=("prototype", "operator-authored", "re-run"),
+                   choices=FLOW_OVERRIDE_REASONS,
                    help="why the task leaves the flow (enumerated)")
     p.add_argument("--actor", help="GitHub login (default: the "
                                    "credential's verified login)")
