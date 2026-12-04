@@ -49,6 +49,8 @@ from __future__ import annotations
 
 from factory_kit.config import flow as _flow
 
+from . import override as _override
+
 __all__ = [
     "LANE_STAGES",
     "DRIVER_STAGES",
@@ -163,10 +165,18 @@ def triage_hold(store, effective, work):
     ``needs-human`` with no re-confirmation recorded for that verdict's
     digest. The stored verdict is the only source: a work row carries
     no live title/body digest, so between an issue edit and its
-    re-triage the previous verdict (and its re-confirmation) stands."""
+    re-triage the previous verdict (and its re-confirmation) stands.
+
+    An operator's flow override that skips ``triage`` (#92,
+    :func:`factory_kit.run.override.skips`) lifts the hold for the work
+    it is bound to."""
     if work is None or effective is None or \
             "triage" not in _flow.sequence(effective) or \
             not _fresh(store, work):
+        return None
+    # An operator's flow override that skips triage for this work's
+    # current binding (#92) lifts the hold; nothing else can.
+    if _override.skips(store, effective, work.get("work_key"), "triage"):
         return None
     verdict = store.triage_verdict(work["repo_id"], work["issue"])
     if verdict is None or verdict["verdict"] != "needs-human":

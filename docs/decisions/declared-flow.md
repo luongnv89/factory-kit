@@ -107,6 +107,15 @@ flow:
   until an operator runs `triage-confirm`. With triage disabled, intake
   denies every hit as before.
 
+- **Operator flow override (#92).** The only way off the declared flow
+  for one task is `run override --skip triage[,plan]`
+  (`factory_kit.run.override`). It skips only the optional stages, never
+  a gated one, is authorized like `approve` (the verified login on
+  `authorization.github_actors`), binds the work key, generation and
+  `context_fingerprint`, and is logged as typed events. The lane reads
+  it at the triage hold (`run.flow.triage_hold`) and at every plan
+  boundary; nothing an agent, an issue or a label writes can create one.
+
 ### Transitions route; they never authorize
 
 A transition is `{from, to, when}` under a rule id. It may only jump

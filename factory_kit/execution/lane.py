@@ -89,6 +89,7 @@ from ..config import schema as _schema
 from ..durable.store import work_key_for
 from ..policy import gates as _policy_gates
 from ..run import flow as _run_flow
+from ..run import override as _override
 from . import limits as _limits
 from . import plan as _plan
 from .preflight import dispatch_gate
@@ -288,10 +289,12 @@ class ExecutionLane:
         return any(r["state"] == "awaiting"
                    for r in self.store.live_gate_requests(work_key))
 
-    def _dispatch_gate_stages(self, work):
+    def _dispatch_gate_stages(self, work, plan_skipped=None):
         """The stages whose gates hold ``work``'s dispatch: with the plan
-        stage on, ``implement``'s wait for the plan (#108)."""
-        if self._plan_spec(self.configs.get(work["repo_id"])) is not None:
+        stage on, ``implement``'s wait for the plan (#108). Work an
+        operator override skips the plan for (#92) has no plan boundary,
+        so its ``implement`` gates hold the dispatch."""
+        if self._work_plan_spec(work, plan_skipped) is not None:
             return tuple(s for s in self.DISPATCH_GATE_STAGES
                          if s != "implement")
         return self.DISPATCH_GATE_STAGES
@@ -421,12 +424,17 @@ class ExecutionLane:
                 report["outcome"] = "limited"
                 return report
             work = eligible[0]
+            # One reading of the operator's plan skip (#92) for this
+            # dispatch: the gates below and the session loop must agree,
+            # so an override recorded between them can never move the
+            # implement gates off both the dispatch and the plan boundary.
+            plan_skipped = self._plan_skipped(work)
             if work["state"] == "pending" or \
                     self._lane_attempts(work["work_key"]) == 0:
                 # Gates before the lane's first stages hold the work
                 # before the lane is acquired: no attempt starts (#100).
-                gate = self._gate_hold(work,
-                                       self._dispatch_gate_stages(work))
+                gate = self._gate_hold(
+                    work, self._dispatch_gate_stages(work, plan_skipped))
                 if gate["outcome"] != "clear":
                     gated.add(work["work_key"])
                     bucket = "parked" if gate["outcome"] == "parked" \
@@ -438,7 +446,7 @@ class ExecutionLane:
                          gate.get("stage"),
                          "waiting": gate.get("waiting") or []})
                     continue
-            result = self._dispatch(work)
+            result = self._dispatch(work, plan_skipped=plan_skipped)
             if result.get("final") == "held":
                 gated.add(work["work_key"])
                 report["held"].append({"work_key": work["work_key"],
@@ -458,7 +466,7 @@ class ExecutionLane:
     # Dispatch one work row through the bounded session pair
     # ------------------------------------------------------------------
 
-    def _dispatch(self, work):
+    def _dispatch(self, work, plan_skipped=None):
         work_key = work["work_key"]
         repo_id = work["repo_id"]
         effective = self.configs.get(repo_id)
@@ -524,7 +532,7 @@ class ExecutionLane:
                 work_key, role="implementation") > 0:
             resume_stage = "review"
         elif held_at == ("lane", "implement") and \
-                self._plan_spec(effective) is not None:
+                self._work_plan_spec(work, plan_skipped) is not None:
             # A plan-boundary hold (#108) resumes at the implementation
             # it held, even past a later recorded pause stage.
             resume_stage = "implementation"
@@ -570,7 +578,8 @@ class ExecutionLane:
                           "remaining": budgets.get("remaining")}}
         try:
             outcome = self._run_sessions(work, dispatch_base, limits,
-                                         start_stage=resume_stage)
+                                         start_stage=resume_stage,
+                                         plan_skipped=plan_skipped)
         except Exception as exc:
             # A failed/ambiguous durable write must raise (store
             # contract) — but the work is parked and the failure is
@@ -624,7 +633,8 @@ class ExecutionLane:
                                          "totals are a floor, not "
                                          "the whole spend")
 
-    def _run_sessions(self, work, base, limits, start_stage=None):
+    def _run_sessions(self, work, base, limits, start_stage=None,
+                      plan_skipped=None):
         """[plan →] implementation → review, sequentially, with at most
         ``limits.implementation_attempts`` implementation attempts —
         the default 2 is *initial + one fix* (A2/A4). Every attempt is a
@@ -642,7 +652,7 @@ class ExecutionLane:
             if pause["pause_state"] == "resumed" else "implementation"
         if start_stage is not None:
             stage = start_stage
-        plan_spec = self._plan_spec(self.configs.get(work["repo_id"]))
+        plan_spec = self._work_plan_spec(work, plan_skipped)
         if plan_spec is None:
             if stage == _plan.PLAN_ROLE:
                 stage = "implementation"    # the stage was turned off
@@ -803,6 +813,12 @@ class ExecutionLane:
                 attempt_kw = {"runtime_role": plan_spec.get("role"),
                               "skill": plan_spec.get("skill") or
                               _plan.PLAN_SKILL}
+            if stage == "implementation":
+                # The skipped stages are passed: an operator override
+                # (#92) is used once implementation starts.
+                _override.consume(self.store,
+                                  self.configs.get(work["repo_id"]),
+                                  work_key)
             result = self._run_attempt(work_key, attempt_base, stage,
                                        limits, **attempt_kw)
             if stage == _plan.PLAN_ROLE and \
@@ -1053,6 +1069,35 @@ class ExecutionLane:
             return None
         return (_config_flow.flow_of(effective).get("stages") or {}) \
             .get(_plan.PLAN_ROLE) or {}
+
+    def _plan_skipped(self, work):
+        """Whether an operator's flow override skips the plan stage for
+        ``work``'s current binding now (#92,
+        :func:`factory_kit.run.override.skips`)."""
+        effective = self.configs.get(work["repo_id"])
+        return self._plan_spec(effective) is not None and _override.skips(
+            self.store, effective, work["work_key"], _plan.PLAN_ROLE)
+
+    def _work_plan_spec(self, work, plan_skipped=None):
+        """:meth:`_plan_spec` for one work: ``None`` also when an
+        operator's flow override skips the plan (#92). Every lane site
+        that asks whether a work plans goes through this, so the dispatch
+        gates, the resume stage and the session loop agree.
+
+        ``plan_skipped`` is the reading :meth:`tick` took before it held
+        the dispatch gates. The plan is skipped only when that reading
+        and the current one both say so: an override recorded after the
+        gates were read never moves ``implement``'s gates off both the
+        dispatch and the plan boundary, and one voided since runs the
+        plan (its gates hold at the plan boundary)."""
+        effective = self.configs.get(work["repo_id"])
+        spec = self._plan_spec(effective)
+        if spec is None:
+            return None
+        skipped = self._plan_skipped(work)
+        if plan_skipped is not None:
+            skipped = skipped and plan_skipped
+        return None if skipped else spec
 
     def _plan_ready(self, work, spec):
         """Decide whether this dispatch needs a planning session.

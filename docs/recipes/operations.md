@@ -254,6 +254,50 @@ python3 -m factory_kit.run triage-confirm --repo /path/to/project \
   re-triage (a pass works at most five issues), the previous verdict
   and its re-confirmation still apply.
 
+## Operator flow override — skip triage or plan for one task (#92)
+
+To run one task outside the declared flow, for example an issue you
+wrote yourself (skip `triage`) or a throwaway prototype (skip `plan`),
+grant a per-task override instead of editing `.factory-kit.yml`:
+
+```bash
+python3 -m factory_kit.run override --repo /path/to/project --issue N \
+    --skip triage[,plan] --reason prototype|operator-authored|re-run \
+    [--actor <login>]
+```
+
+- Only `triage` and `plan` can be skipped, and only while the flow
+  runs them. `implement`, `review`, `verify`, `approve`, `merge`, the
+  other kit stages and every declared gate id are refused by name
+  (`mandatory-stage`, `gate-not-skippable`). A stage a gate holds work
+  before is refused `gated-stage`, and so is `plan` when a gate before
+  `implement` reads the plan (`approval: operator` or a diff matcher).
+  Other gates before `implement` still hold the plan-skipped work at
+  dispatch.
+- The actor is the credential's verified GitHub login, checked by the
+  same rule as `approve`, `reject` and `retry`. An `--actor` that
+  differs from it, or no readable login, is `forged-actor`; a login off
+  `authorization.github_actors` too; one the execution policy does not
+  authorize is `not-authorized`.
+- The override binds the issue's current work (key, generation and
+  `context_fingerprint`). An issue edit or a new generation voids it
+  and the skipped stage runs. It is consumed when the first
+  implementation attempt starts and cannot be granted again for that
+  work (`stages-passed`); an unused one is superseded by a new grant.
+  Work that is not `pending` or `active` at the active generation is
+  refused `no-work`.
+- Every grant and denial is a typed event (`flow_override_recorded`,
+  `flow_override_denied`) with closed values only; `run status` shows
+  the override on the item. Exit `0` recorded, `1` denied, `2` usage
+  (a missing flag, an empty `--skip`, a `--reason` outside the set),
+  `4` unable.
+- Only this command creates an override. Worker results, issue text,
+  comments, labels and Telegram messages never do.
+- While the operator and the factory share one GitHub login (#70), the
+  verified login proves operator presence only as far as the local `gh`
+  authentication does: anyone who can run the CLI under that credential
+  can grant an override.
+
 ## Troubleshooting quick table
 
 | Symptom | Check | Honest outcome |

@@ -47,6 +47,11 @@ repository paths and a decision's ``detail`` is the operator's
 rejection text, so both are detail columns; identities, digests, the
 binding, states and enumerated reasons always export.
 
+Operator flow overrides (``flow_overrides``, #92) ride the same payload,
+scoped by work key. They hold the bound identities, the skipped stage
+names, an enumerated reason and the operator's ``github:<login>``
+reference only, so no column of theirs is detail-class.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """

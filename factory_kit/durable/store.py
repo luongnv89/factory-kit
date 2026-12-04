@@ -149,6 +149,12 @@ Tables:
   ``triage_verdicts``: by ``authority_key``, its events
   (``triage_reconfirmed``, ``triage_reconfirm_denied``) by the triage
   delivery id.
+- ``flow_overrides`` — an operator's per-task flow override (#92): the
+  optional stages (``triage``, ``plan``) one work skips, the enumerated
+  reason and the verified ``github:<login>`` reference, bound to the work
+  key, generation and the issue's ``context_fingerprint``. Only the
+  ``run override`` CLI writes one (:mod:`factory_kit.run.override`).
+  Scoped by work key like every work-bound table.
 - ``gate_requests`` / ``gate_decisions`` — declared flow gate approvals
   (#99, part 2 of #89), a track separate from ``approval_requests``: a
   request binds work key, generation, gate id and ``policy_digest``
@@ -868,6 +874,30 @@ CREATE TABLE IF NOT EXISTS triage_reconfirmations(
     PRIMARY KEY(repo_id, issue, issue_digest));
 CREATE INDEX IF NOT EXISTS triage_reconfirmations_by_authority
     ON triage_reconfirmations(authority_key);
+
+-- #92 — an operator's per-task flow override: the optional stages one
+-- work skips, bound to its work key, generation and the issue's
+-- context_fingerprint. States: active (granted), consumed (the skipped
+-- stages were passed; still covers its own binding) and superseded (a
+-- later grant for the same work replaced it before it was used). At
+-- most one active or consumed row per work, index-enforced. Closed
+-- values only: no issue text, no operator free text.
+CREATE TABLE IF NOT EXISTS flow_overrides(
+    override_id TEXT PRIMARY KEY,
+    work_key TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    issue INTEGER NOT NULL,
+    generation INTEGER NOT NULL,
+    context_fingerprint TEXT NOT NULL,
+    stages TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    actor_ref TEXT NOT NULL,
+    state TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    consumed_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS flow_overrides_one_live
+    ON flow_overrides(work_key) WHERE state IN ('active','consumed');
 
 -- #99 — declared flow gate approvals (part 2 of #89). A track of its
 -- own, never rows in approval_requests/approval_decisions: every live
@@ -4278,6 +4308,107 @@ class IntakeStore:
         return None if row is None else dict(zip(self._RECONFIRM_COLS,
                                                   row))
 
+    # -- operator flow overrides (#92) ---------------------------------------
+
+    _OVERRIDE_COLS = ("override_id", "work_key", "repo_id", "issue",
+                      "generation", "context_fingerprint", "stages",
+                      "reason", "actor_ref", "state", "seq", "created_at",
+                      "consumed_at")
+
+    @classmethod
+    def _override_row(cls, row):
+        if row is None:
+            return None
+        out = dict(zip(cls._OVERRIDE_COLS, row))
+        out["stages"] = _json.loads(out["stages"])
+        return out
+
+    def record_flow_override(self, *, work_key, repo_id, issue, generation,
+                             context_fingerprint, stages, reason,
+                             actor_ref):
+        """Record an operator's flow override for one work (#92) and
+        return ``{"override": row, "supersedes": id | None}``.
+
+        A still-``active`` override of the same work is superseded in the
+        same transaction; a ``consumed`` one refuses
+        (:class:`IntakeStoreError`) — the caller checks that first. The
+        caller has authorized the actor and validated the stages; this
+        refuses only malformed values."""
+        stages = list(stages or ())
+        if not stages or any(not isinstance(s, str) or not s
+                             for s in stages):
+            raise IntakeStoreError("flow override needs stage names")
+        for name, value in (("work_key", work_key), ("repo_id", repo_id),
+                            ("context_fingerprint", context_fingerprint),
+                            ("reason", reason), ("actor_ref", actor_ref)):
+            if not isinstance(value, str) or not value:
+                raise IntakeStoreError(
+                    f"flow override needs a non-empty {name}")
+        if type(issue) is not int or issue < 1 or \
+                type(generation) is not int or generation < 1:
+            raise IntakeStoreError("flow override needs a positive issue "
+                                   "and generation")
+        with self.transact() as tx:
+            live = tx._q(
+                "SELECT override_id, state FROM flow_overrides"
+                " WHERE work_key=? AND state IN ('active','consumed')",
+                (work_key,)).fetchone()
+            supersedes = None
+            if live is not None:
+                if live[1] == "consumed":
+                    raise IntakeStoreError(
+                        f"flow override {live[0]} for {work_key} is "
+                        "already consumed")
+                supersedes = live[0]
+                tx._q("UPDATE flow_overrides SET state='superseded'"
+                      " WHERE override_id=?", (supersedes,))
+            seq = tx.next_seq()
+            override_id = f"fo-{seq:06d}"
+            tx._q(
+                "INSERT INTO flow_overrides(override_id,work_key,repo_id,"
+                "issue,generation,context_fingerprint,stages,reason,"
+                "actor_ref,state,seq,created_at,consumed_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?,'active',?,?,NULL)",
+                (override_id, work_key, repo_id, issue, generation,
+                 context_fingerprint, _json.dumps(stages), reason,
+                 actor_ref, seq, _utcnow()))
+        return {"override": self.flow_override(override_id),
+                "supersedes": supersedes}
+
+    def flow_override(self, override_id):
+        """One override row (stages decoded), or ``None``."""
+        return self._override_row(self._q(
+            f"SELECT {','.join(self._OVERRIDE_COLS)} FROM flow_overrides"
+            " WHERE override_id=?", (override_id,)).fetchone())
+
+    def live_flow_override(self, work_key):
+        """The work's ``active`` or ``consumed`` override row, or
+        ``None``. Its binding is *not* checked here: callers go through
+        :func:`factory_kit.run.override.applicable_override`."""
+        return self._override_row(self._q(
+            f"SELECT {','.join(self._OVERRIDE_COLS)} FROM flow_overrides"
+            " WHERE work_key=? AND state IN ('active','consumed')",
+            (work_key,)).fetchone())
+
+    def consume_flow_override(self, override_id):
+        """Mark an ``active`` override ``consumed``. Returns ``True``
+        only for the call that made the change."""
+        with self.transact() as tx:
+            cur = tx._q(
+                "UPDATE flow_overrides SET state='consumed', consumed_at=?"
+                " WHERE override_id=? AND state='active'",
+                (_utcnow(), override_id))
+            return cur.rowcount == 1
+
+    def flow_override_rows(self, work_key=None):
+        """Every override row in grant order, or one work's."""
+        rows = [self._override_row(r) for r in self._q(
+            f"SELECT {','.join(self._OVERRIDE_COLS)} FROM flow_overrides"
+            " ORDER BY seq")]
+        if work_key is None:
+            return rows
+        return [r for r in rows if r["work_key"] == work_key]
+
     def triage_verdict_rows(self, authority_key=None):
         """Every stored verdict row, or one repo identity's."""
         rows = [self._triage_row(r) for r in self._q(
@@ -4393,6 +4524,7 @@ class IntakeStore:
         ("plan_records", "work_key"),
         ("gate_requests", "work_key"),
         ("gate_decisions", "work_key"),
+        ("flow_overrides", "work_key"),
     )
 
     def export_history(self, authority_key):

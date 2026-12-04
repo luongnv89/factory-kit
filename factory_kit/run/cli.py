@@ -20,12 +20,22 @@ factory_kit.run``).
                                               [--actor LOGIN]
         (re-confirms an opted-in issue whose stored triage verdict is
         ``needs-human``, so the lane dispatches it — #104)
+    python3 -m factory_kit.run override --repo /path --issue N
+                                        --skip triage[,plan]
+                                        --reason prototype|operator-authored|re-run
+                                        [--actor LOGIN]
+        (an operator-only, per-task flow override that skips optional
+        stages for one issue's current work — #92; see
+        :mod:`factory_kit.run.override`)
 
 Exit codes (the setup vocabulary):
 
-    0  ok — tick ran / approved / rejected / re-confirmed
+    0  ok — tick ran / approved / rejected / re-confirmed / override
+       recorded
     1  refused or denied — build refusal, driver already running, a
-       denied decision
+       denied decision, a refused override (a stage that cannot be
+       skipped is refused by name, with a ``flow_override_denied``
+       event)
     2  usage error
     3  invalid input — unparsable manifest/state
     4  unable — the command could not run to an answer
@@ -56,7 +66,7 @@ from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        FlowBaseError, load_manifest_file)
 from factory_kit.diagnostics import views
-from factory_kit.durable.store import IntakeStore
+from factory_kit.durable.store import IntakeStore, IntakeStoreError
 from factory_kit.execution.worker import HermesKanbanWorker
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
@@ -433,6 +443,49 @@ def cmd_triage_confirm(args):
                                       "already-reconfirmed") else 1
 
 
+def cmd_override(args):
+    """Operator-only, per-task flow override (#92). The login is the
+    credential's verified one; an ``--actor`` that differs from it is
+    ``forged-actor``, and it must pass the operator rule
+    (``operator_permit``). Only ``triage`` and ``plan`` can be
+    skipped; every other stage or gate id is refused by name. Every
+    grant and denial is a typed event. Recovery stays the running
+    driver's duty (see _decide).
+
+    Exit codes: 0 recorded, 1 denied, 2 usage (argparse: a missing
+    flag, an empty ``--skip``, a ``--reason`` outside the enumerated
+    set), 4 unable (the store refused the write)."""
+    from . import override as _override
+    driver = build(args, recover=False)
+    try:
+        verified = (driver.remote.actor_identity() or {}).get("login")
+    except RemoteError:
+        verified = None
+    repo_id = (driver.effective.get("identity") or {}).get("repo_id")
+    try:
+        out = _override.request_override(
+            driver.store, driver.registrations, driver.effective, repo_id,
+            args.issue, skip=args.skip, reason=args.reason,
+            login=args.actor or verified, verified_login=verified)
+    except IntakeStoreError as exc:
+        print(json.dumps({"outcome": "unable",
+                          "reason": type(exc).__name__,
+                          "detail": str(exc)[:200]},
+                         indent=2, sort_keys=True))
+        return 4
+    print(json.dumps(out, indent=2, sort_keys=True, default=str))
+    return 0 if out.get("outcome") == "recorded" else 1
+
+
+def _skip_list(text):
+    """``--skip triage,plan`` → a list of stage names (argparse type)."""
+    from . import override as _override
+    try:
+        return _override.parse_skip(text)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc))
+
+
 def _issue_number(text):
     """An issue number: a positive integer (argparse type)."""
     try:
@@ -519,6 +572,23 @@ def main(argv=None):
     p.add_argument("--actor", help="GitHub login (default: the "
                                    "credential's verified login)")
     p.set_defaults(func=cmd_triage_confirm)
+
+    p = sub.add_parser("override",
+                       help="operator-only, per-task flow override: skip "
+                            "optional stages (triage, plan) for one "
+                            "issue's current work")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--board", help="kanban board slug")
+    p.add_argument("--issue", required=True, type=_issue_number,
+                   help="the issue number")
+    p.add_argument("--skip", required=True, type=_skip_list,
+                   help="comma-separated stages to skip: triage, plan")
+    p.add_argument("--reason", required=True,
+                   choices=("prototype", "operator-authored", "re-run"),
+                   help="why the task leaves the flow (enumerated)")
+    p.add_argument("--actor", help="GitHub login (default: the "
+                                   "credential's verified login)")
+    p.set_defaults(func=cmd_override)
 
     args = parser.parse_args(argv)
     try:
