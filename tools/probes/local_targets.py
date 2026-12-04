@@ -492,6 +492,9 @@ def m_reconcile(world, *, dropped_issue=2100):
         "state": "open",
         "updated_at": "2026-10-05T01:00:00Z",
         "author": {"login": "luongnv89"},
+        # The reconciliation sender is who applied the opt-in label.
+        "timeline": [{"label": "factory-kit", "actor": "luongnv89",
+                      "created_at": "2026-10-05T00:59:00Z"}],
     }
     world.source.faults["poll"] = "down"
     t0 = _now()

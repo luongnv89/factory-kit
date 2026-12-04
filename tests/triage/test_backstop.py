@@ -78,7 +78,9 @@ class BackstopWorld(TriageLaneWorld):
     def open_issue(self, number, body, updated="2026-12-01T10:00:00Z"):
         self.source.issues[number] = {
             "title": TITLE, "body": body, "labels": [OPT_IN_LABEL],
-            "state": "open", "updated_at": updated, "author": OPERATOR}
+            "state": "open", "updated_at": updated, "author": OPERATOR,
+            "timeline": [{"label": OPT_IN_LABEL, "actor": OPERATOR,
+                          "created_at": updated}]}
 
     def poll(self):
         self.clock[0] += 1

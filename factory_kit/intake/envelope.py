@@ -20,7 +20,12 @@ Envelope fields:
 - ``action`` — ``opened`` / ``edited`` / ``labeled`` / ``unlabeled`` /
   ``reopened`` / ``closed`` / ``reconcile``.
 - ``sender`` — the GitHub login that triggered the event (the label
-  actor for ``labeled``/``unlabeled``, the author for ``opened``).
+  actor for ``labeled``/``unlabeled``, the author for ``opened``). On the
+  reconciliation channel it is the actor of the opt-in label's latest
+  ``labeled`` event, never the issue author (#68).
+- ``sender_unavailable`` — ``True`` when the poller could not read that
+  label actor (unreadable timeline, or no usable ``labeled`` event); the
+  sender is then empty and intake denies ``label-actor-unavailable``.
 - ``labels`` — current label names on the issue, at observation time.
 - ``issue_revision`` — the observed revision marker (``updated_at``),
   used to detect edits.
@@ -203,6 +208,7 @@ def normalize(fields) -> dict:
         "issue": issue,
         "action": action,
         "sender": env.get("sender") or "",
+        "sender_unavailable": env.get("sender_unavailable") is True,
         "labels": sorted(set(labels)),
         "issue_revision": revision,
         "signature": env.get("signature"),

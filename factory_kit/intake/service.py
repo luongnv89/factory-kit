@@ -28,8 +28,12 @@ event — reason code + identities + config digest, never bodies):
    *now* decides. On an existing pending/active work row either is a
    revocation instead of a denial: the work parks (``work_parked``) and
    the delivery reconciles onto it.
-7. ``opt-in-revoked`` / ``unauthorized-actor`` — deny-by-default via
-   :func:`schema.is_execution_authorized`.
+7. ``opt-in-revoked`` / ``label-actor-unavailable`` /
+   ``unauthorized-actor`` — deny-by-default via
+   :func:`schema.is_execution_authorized`. ``label-actor-unavailable`` is
+   a reconciliation observation whose opt-in label actor the poller
+   could not read (#68): there is no sender to authorize, and the issue
+   author never stands in for one.
 8. ``missing-acceptance-criteria`` / ``permission-prose`` — content
    gates: prose can never grant authority (A3). While the ``triage``
    flow stage is enabled the permission-prose filter is a backstop
@@ -401,13 +405,15 @@ class IntakeService:
 
     def _evaluate_policy(self, env, tx):
         """Authorization + content denies (after the opt-in label check):
-        revoked opt-in, unauthorized actor, missing acceptance criteria,
-        permission-granting prose (unless triage routed it, see
-        :meth:`_backstop_routed`)."""
+        revoked opt-in, unreadable label actor, unauthorized actor,
+        missing acceptance criteria, permission-granting prose (unless
+        triage routed it, see :meth:`_backstop_routed`)."""
         effective = self.configs[env["repo_id"]]
         authz = effective.get("authorization") or {}
         if authz.get("execution_opt_in") is not True:
             return ("opt-in-revoked", None)
+        if env["sender_unavailable"]:
+            return ("label-actor-unavailable", None)
         if not _schema.is_execution_authorized(
                 effective, github_actor=env["sender"]):
             return ("unauthorized-actor", None)

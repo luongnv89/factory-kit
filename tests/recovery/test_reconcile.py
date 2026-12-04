@@ -70,12 +70,19 @@ def effective(**overrides):
 
 
 def issue(number, *, labels=("factory-kit",), state="open",
-          updated="2026-10-05T01:00:00Z", author=ACTOR, body=BODY):
-    """One scripted GitHub issue row."""
+          updated="2026-10-05T01:00:00Z", author=ACTOR, body=BODY,
+          labeler=ACTOR, timeline=None):
+    """One scripted GitHub issue row. ``labeler`` applied the opt-in
+    label (the reconciliation sender, #68); ``timeline`` overrides the
+    scripted labeled-event list outright."""
+    if timeline is None:
+        timeline = ([{"label": "factory-kit", "actor": labeler,
+                      "created_at": updated}]
+                    if "factory-kit" in labels and labeler else [])
     return {"title": "t", "body": body,
             "labels": [{"name": l} for l in labels],
             "state": state, "updated_at": updated,
-            "author": {"login": author}}
+            "author": {"login": author}, "timeline": timeline}
 
 
 class ReconcileFixture(unittest.TestCase):
