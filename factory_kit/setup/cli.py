@@ -277,7 +277,8 @@ def cmd_readiness(args):
             return readiness_mod.collect_readings(
                 repo=args.repo_name,
                 hermes_bin=args.hermes_bin,
-                hermes_home=args.hermes_home)
+                hermes_home=args.hermes_home,
+                effective=effective, repo_root=args.repo)
     report = readiness_mod.run_setup_checked(
         project_id=effective["identity"]["repo_id"],
         effective=effective,
