@@ -33,8 +33,9 @@ The rules, each enforced here:
   and the issue's ``context_fingerprint`` at grant time
   (:func:`applicable_override` re-checks all three at every read, and
   re-checks the stage against the current config). An issue edit (a new
-  fingerprint) or a new generation (a new work key) voids it, and the
-  skipped stage runs again. When the first implementation attempt
+  fingerprint on pending work, ``reevaluation_required`` on active work)
+  or a new generation (a new work key) voids it, and the skipped stage
+  runs again. When the first implementation attempt
   starts the override is ``consumed`` (:func:`consume`): it keeps
   covering its own binding, so a re-dispatch of the same work never
   runs a plan mid-flight, but it can never be granted again for that
@@ -152,6 +153,10 @@ def applicable_override(store, effective, work_key):
     current = work.get("context_fingerprint")
     if not current or current != row["context_fingerprint"]:
         return None
+    # An edit of active work leaves its fingerprint and flags the row
+    # instead (IntakeService._converge): the binding is stale.
+    if work.get("reevaluation_required"):
+        return None
     stages = [s for s in row["stages"]
               if skip_refusal(effective, s) is None]
     if not stages:
@@ -225,7 +230,9 @@ def request_override(store, registrations, effective, repo_id, issue, *,
     2. per requested stage, :func:`skip_refusal`;
     3. ``no-work`` — no pending or active work for the issue at the
        registration's active generation; ``unbound-work`` — that work
-       has no ``context_fingerprint`` to bind; ``stages-passed`` — an
+       has no ``context_fingerprint`` to bind, or the issue was edited
+       while it was active (``reevaluation_required``: its recorded
+       fingerprint is stale); ``stages-passed`` — an
        implementation attempt already ran, or the work's override was
        already consumed.
 
@@ -282,7 +289,8 @@ def request_override(store, registrations, effective, repo_id, issue, *,
             latest["state"] not in _LIVE:
         return deny("no-work", actor_ref)
     work_key = latest["work_key"]
-    if not latest.get("context_fingerprint"):
+    if not latest.get("context_fingerprint") or \
+            latest.get("reevaluation_required"):
         return deny("unbound-work", actor_ref)
     live = store.live_flow_override(work_key)
     if (live is not None and live["state"] == "consumed") or \

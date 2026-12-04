@@ -526,6 +526,25 @@ class PlanSkipLane(PlanLaneFixture):
         self.assertEqual(self.store.event_rows("flow_override_consumed"),
                          [])
 
+    def test_an_edit_while_the_work_is_active_voids_it(self):
+        """An edit of active work flags it for re-evaluation instead of
+        moving its fingerprint: the override is void all the same, and
+        a later grant is refused."""
+        work_key = self._accept(42)
+        self.store.activate_work(work_key)
+        self._grant()
+        self.assertTrue(override.skips(self.store, self.eff, work_key,
+                                       "plan"))
+        self.assertEqual(self._edit(42, EDITED, "d-edit")["outcome"],
+                         "reconciled")
+        self.assertEqual(
+            self.store.get_work(work_key)["reevaluation_required"], 1)
+        self.assertFalse(override.skips(self.store, self.eff, work_key,
+                                        "plan"))
+        out = grant(self.store, self.registrations, self.eff)
+        self.assertEqual((out["outcome"], out["reason"]),
+                         ("denied", "unbound-work"))
+
     def test_a_new_generation_voids_it_and_the_plan_runs(self):
         old = self._accept(42)
         self._grant()
@@ -602,6 +621,39 @@ class PlanSkipKeepsGates(PlanApprovalFixture):
                          ("design-needed", "awaiting"))
         self.assertEqual(self.store.queue_entry(work_key)["reason"],
                          "gate:lane:implement")
+
+
+class PlanSkipRace(PlanApprovalFixture):
+    """An override recorded after the dispatch gates were read (another
+    process, between the tick's gate hold and the session loop) never
+    moves ``implement``'s gates off both boundaries: this dispatch
+    keeps its plan, and the gates hold at the plan boundary."""
+
+    APPROVAL = None
+    GATES = PlanSkipKeepsGates.GATES
+
+    def test_a_grant_mid_dispatch_does_not_skip_the_implement_gate(self):
+        work_key = self._accept(42)
+        lane = self._plan_lane()
+        real = lane._gate_hold
+
+        def gate_hold(work, stages, *args, **kw):
+            out = real(work, stages, *args, **kw)
+            if tuple(stages) == ("triage", "plan") and \
+                    not self.store.flow_override_rows():
+                granted = grant(self.store, self.registrations, self.eff)
+                self.assertEqual(granted["outcome"], "recorded", granted)
+            return out
+
+        lane._gate_hold = gate_hold
+        report = lane.tick()
+        self.assertEqual(self._roles(), ["plan"])
+        self.assertEqual([g["work_key"] for g in report["gated"]],
+                         [work_key])
+        [request] = self.store.gate_request_rows(work_key)
+        self.assertEqual(request["gate_id"], "design-needed")
+        self.assertEqual(
+            self.store.attempt_record_rows(work_key)[-1]["role"], "plan")
 
 
 class PlanApprovalRefusesTheSkip(PlanApprovalFixture):

@@ -196,7 +196,8 @@ FLOW_OVERRIDE_REASONS = ("prototype", "operator-authored", "re-run")
 #: (``gated-stage``); no live work for the issue at the active
 #: generation (``no-work``), work already past the skipped stages
 #: (``stages-passed``), or an issue whose work carries no
-#: ``context_fingerprint`` to bind to (``unbound-work``).
+#: ``context_fingerprint`` to bind to, or whose issue was edited while
+#: it was active (``unbound-work``).
 FLOW_OVERRIDE_DENIALS = ("no-actor", "forged-actor", "not-authorized",
                          "mandatory-stage", "gate-not-skippable",
                          "unknown-stage", "stage-not-enabled",
