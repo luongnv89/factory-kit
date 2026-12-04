@@ -498,5 +498,53 @@ class TriageHoldRouting(RouterWorld):
                          ("routed", "review"))
 
 
+class TriageStageInTheDriver(DriverWorld):
+    """#104 — the composed driver with the triage stage enabled: the
+    reconcile pass stores the verdict, the tick holds the work, the
+    stage view reads it, and a re-confirmation lets the next tick
+    dispatch it. The enabled stage starts no worker session."""
+
+    def _effective(self):
+        raw = yamlmini.load_file(MANIFEST)
+        raw["factory_kit"] = 2
+        # The scripted engine with no script answers every question
+        # unknown, which routes to needs-human.
+        raw["flow"] = {"stages": {"triage": {
+            "enabled": True, "role": "review", "engine": "scripted"}}}
+        return schema.validate(raw)
+
+    def test_held_through_a_tick_then_dispatched_once_reconfirmed(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(
+            self.store.triage_verdict(self.repo_id, 42)["verdict"],
+            "needs-human")
+        self.assertEqual(report["lane"]["held"],
+                         [{"work_key": work_key,
+                           "reason": "triage-needs-human"}])
+        self.assertEqual(report["lane"]["dispatched"], [])
+        queued = self.store.queue_entry(work_key)
+        self.assertEqual((queued["state"], queued["reason"]),
+                         ("queued", "triage-needs-human"))
+        self.assertEqual(self.store.get_work(work_key)["state"], "pending")
+        self.assertEqual(self.worker.calls, 0)
+        view = self.driver.stage_view()
+        self.assertIn(work_key, json.dumps(view, default=str))
+
+        out = self.services.triage.reconfirm(
+            self.repo_id, 42, login="luongnv89",
+            verified_login="luongnv89")
+        self.assertEqual(out["outcome"], "reconfirmed")
+        report = self.driver.tick()
+        self.assertEqual(report["errors"], [])
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertEqual(
+            [r["role"] for r in self.store.attempt_record_rows(work_key)],
+            ["implementation", "review"])
+        self.assertIn("review", [s["stage"] for s in
+                                 report["stages"][work_key]])
+
+
 if __name__ == "__main__":
     unittest.main()
