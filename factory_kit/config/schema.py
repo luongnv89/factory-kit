@@ -252,8 +252,9 @@ _SUB_KEYS = {
     "runtime.tools": {"allow", "deny"},
     "runtime.capabilities": {"allow", "deny"},
     "verification.required_checks": {"provider", "contexts", "conclusions"},
-    "verification.test_guard": {"test_globs", "skip_patterns",
-                                "assertion_patterns"},
+    "verification.test_guard": {"test_globs", "support_globs",
+                                "skip_patterns", "assertion_patterns",
+                                "definition_patterns"},
     "evidence.export": {"aggregate_only", "redact"},
     "evidence.tombstones": {"retain_until_registration_removal"},
     "endpoint.preview": {"provider", "environment", "visibility",
@@ -560,7 +561,7 @@ def _v_test_guard(problems, node):
         for i, item in enumerate(items or ()):
             if not isinstance(item, str) or not item:
                 _err(problems, f"{path}[{i}]", "must be a non-empty string")
-            elif key == "test_globs":
+            elif key in ("test_globs", "support_globs"):
                 problem = _globs.lint_glob(item)
                 if problem:
                     _err(problems, f"{path}[{i}]", problem)

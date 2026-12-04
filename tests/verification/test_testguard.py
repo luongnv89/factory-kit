@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """The test guard fails a pull request that weakens its tests (#79).
 
-- AC1 — deleting a test file, renaming it out of the test globs, adding
-  a skip or focus marker and lowering a test file's assertion count each
-  fail, and the JSON names the file and the rule.
-- AC2 — adding tests, a refactor that keeps the assertion count, a
-  rename inside the globs and a base that gained tests after the fork
-  all pass.
+- AC1 — deleting a test file, renaming it out of the test globs,
+  deleting or renaming away a test support file (``__init__.py``,
+  ``conftest.py``), adding a skip or focus marker, and lowering a test
+  file's assertion or test definition count (commenting lines out
+  included) each fail, and the JSON names the file and the rule.
+- AC2 — adding tests, a refactor that keeps the assertion and test
+  counts, a rename inside the globs, moving a whole test package and a
+  base that gained tests after the fork all pass.
 - AC3 — globs and patterns come from the base revision's
   ``verification.test_guard``, never the head's.
 - AC4 — the ``test-change-approved`` override counts only for an
@@ -365,6 +367,202 @@ class TestAssertionCount(GuardCase):
         self.repo.git("checkout", "-q", "pr")
         verdict = self.assertPasses()
         self.assertNotEqual(verdict["merge_base"], verdict["base"])
+
+
+class TestSupportFiles(GuardCase):
+    """test-deleted for test package support files, both directions."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo.git("checkout", "-q", "main")
+        self.repo.write("tests/__init__.py", "")
+        self.repo.write("tests/conftest.py", "import pytest\n")
+        self.repo.write("app/__init__.py", "")
+        self.repo.write("suite/__init__.py", "")
+        self.repo.write("suite/test_one.py", PY_TEST)
+        self.repo.base = self.repo.commit("packages")
+        self.repo.git("checkout", "-q", "-B", "pr")
+
+    def test_deleting_init_of_a_test_package_fails(self):
+        self.repo.git("rm", "-q", "tests/__init__.py")
+        self.repo.commit("unittest discover now skips tests/")
+        verdict = self.assertFails([("tests/__init__.py",
+                                     "test-deleted")])
+        self.assertEqual(verdict["findings"][0]["detail"],
+                         "test support file deleted")
+
+    def test_deleting_conftest_fails(self):
+        self.repo.git("rm", "-q", "tests/conftest.py")
+        self.repo.commit("drop the fixtures")
+        self.assertFails([("tests/conftest.py", "test-deleted")])
+
+    def test_renaming_init_away_fails(self):
+        self.repo.git("checkout", "-q", "main")
+        self.repo.write("tests/__init__.py", "# package\n")
+        self.repo.base = self.repo.commit("non-empty init")
+        self.repo.git("checkout", "-q", "-B", "pr")
+        self.repo.move("tests/__init__.py", "tests/package_marker.py")
+        self.repo.commit("rename the init away")
+        verdict = self.assertFails([("tests/__init__.py",
+                                     "test-deleted")])
+        self.assertEqual(verdict["findings"][0]["detail"],
+                         "test support file renamed to "
+                         "tests/package_marker.py")
+
+    def test_deleting_init_outside_test_directories_passes(self):
+        self.repo.git("rm", "-q", "app/__init__.py")
+        self.repo.commit("app is a namespace package now")
+        self.assertPasses()
+
+    def test_adding_a_support_file_passes(self):
+        self.repo.write("web/__init__.py", "")
+        self.repo.commit("one more package")
+        self.assertPasses()
+
+    def test_moving_a_whole_test_package_passes(self):
+        self.repo.move("suite", "checks")
+        self.repo.commit("rename the package")
+        self.assertPasses()
+
+    def test_custom_support_globs_from_the_base(self):
+        self.repo.git("checkout", "-q", "main")
+        self.repo.edit(".factory-kit.yml", "    conclusions: [success]\n",
+                       "    conclusions: [success]\n  test_guard:\n"
+                       "    support_globs: [\"**/helpers.py\"]\n")
+        self.repo.write("tests/helpers.py", "VALUE = 1\n")
+        self.repo.base = self.repo.commit("custom support globs")
+        self.repo.git("checkout", "-q", "-B", "pr")
+        self.repo.git("rm", "-q", "tests/helpers.py", "tests/__init__.py")
+        self.repo.commit("drop both")
+        self.assertFails([("tests/helpers.py", "test-deleted")])
+
+
+class TestDefinitionCount(GuardCase):
+    """tests-lowered, and whole-line comments left out of the counts,
+    both directions."""
+
+    def test_renaming_a_test_out_of_discovery_fails(self):
+        self.repo.edit("tests/test_calc.py", "    def test_sub",
+                       "    def _test_sub")
+        self.repo.commit("hide test_sub from the runner")
+        verdict = self.assertFails([("tests/test_calc.py",
+                                     "tests-lowered")])
+        self.assertEqual(verdict["findings"][0]["detail"], "2->1")
+
+    def test_commenting_out_a_test_fails(self):
+        self.repo.edit("tests/test_calc.py",
+                       "    def test_sub(self):\n"
+                       "        assert 3 - 1 == 2\n",
+                       "    # def test_sub(self):\n"
+                       "    #     assert 3 - 1 == 2\n")
+        self.repo.commit("comment it out")
+        verdict = self.assertFails([
+            ("tests/test_calc.py", "assertions-lowered"),
+            ("tests/test_calc.py", "tests-lowered")])
+        self.assertEqual([f["detail"] for f in verdict["findings"]],
+                         ["3->2", "2->1"])
+
+    def test_commenting_out_a_js_test_fails(self):
+        self.repo.edit("web/sum.test.js",
+                       "  it('adds', () => {\n"
+                       "    expect(1 + 1).toBe(2);\n"
+                       "  });\n",
+                       "  // it('adds', () => {\n"
+                       "  //   expect(1 + 1).toBe(2);\n"
+                       "  // });\n")
+        self.repo.commit("comment the js test out")
+        self.assertFails([("web/sum.test.js", "assertions-lowered"),
+                          ("web/sum.test.js", "tests-lowered")])
+
+    def test_dropping_a_js_test_fails(self):
+        self.repo.edit("web/sum.test.js", "  it('adds', () => {\n"
+                       "    expect(1 + 1).toBe(2);\n  });\n",
+                       "  const check = () => {\n"
+                       "    expect(1 + 1).toBe(2);\n  };\n")
+        self.repo.commit("unwrap the test")
+        self.assertFails([("web/sum.test.js", "tests-lowered")])
+
+    def test_renaming_a_test_inside_discovery_passes(self):
+        self.repo.edit("tests/test_calc.py", "    def test_sub",
+                       "    def test_subtract")
+        self.repo.commit("clearer name")
+        self.assertPasses()
+
+    def test_adding_a_test_passes(self):
+        self.repo.edit("tests/test_calc.py", "        assert 3 - 1 == 2\n",
+                       "        assert 3 - 1 == 2\n\n"
+                       "    async def test_mul(self):\n"
+                       "        assert 2 * 2 == 4\n")
+        self.repo.commit("one more test")
+        self.assertPasses()
+
+    def test_js_it_to_test_and_each_passes(self):
+        self.repo.edit("web/sum.test.js", "  it('adds', () => {\n",
+                       "  test" + ".each([[1, 1]])('adds %i', (a) => {\n")
+        self.repo.commit("table test")
+        self.assertPasses()
+
+    def test_removing_a_commented_out_assertion_passes(self):
+        """A whole-line comment never counted, so deleting it lowers
+        nothing."""
+        self.repo.git("checkout", "-q", "main")
+        self.repo.edit("tests/test_calc.py", "        assert 3 - 1 == 2\n",
+                       "        assert 3 - 1 == 2\n"
+                       "        # assert 4 - 1 == 3\n"
+                       "        # def test_old(self):\n")
+        self.repo.base = self.repo.commit("dead comments on main")
+        self.repo.git("checkout", "-q", "-B", "pr")
+        self.repo.edit("tests/test_calc.py",
+                       "        # assert 4 - 1 == 3\n"
+                       "        # def test_old(self):\n", "")
+        self.repo.commit("drop the dead comments")
+        self.assertPasses()
+
+    def test_custom_definition_patterns_from_the_base(self):
+        self.repo.git("checkout", "-q", "main")
+        self.repo.edit(".factory-kit.yml", "    conclusions: [success]\n",
+                       "    conclusions: [success]\n  test_guard:\n"
+                       "    definition_patterns: ['\\bscenario\\(']\n")
+        self.repo.write("tests/test_flow.py",
+                        "scenario('a')\nscenario('b')\n")
+        self.repo.base = self.repo.commit("custom definitions")
+        self.repo.git("checkout", "-q", "-B", "pr")
+        self.repo.edit("tests/test_flow.py", "scenario('b')\n", "")
+        self.repo.edit("tests/test_calc.py", "    def test_sub",
+                       "    def _test_sub")
+        self.repo.commit("one scenario fewer")
+        self.assertFails([("tests/test_flow.py", "tests-lowered")])
+
+
+class TestDefaultDefinitionPatterns(unittest.TestCase):
+    """The default test definition patterns count Python and JS/TS
+    tests and no lookalike. Focus and skip forms are concatenated."""
+
+    DEFINITIONS = (
+        "def test_x(self):", "async def test_x(self):",
+        "def testFoo(self):", "it('x', () => {", "test('x', () => {",
+        "it" + ".each([[1]])('x %i', (a) => {",
+        "test" + ".each" + "`a | b`('x', () => {",
+        "it" + ".on" + "ly('x', () => {", "test" + ".sk" + "ip('x')",
+        "x" + "it('x', () => {", "f" + "it('x', () => {",
+    )
+    LOOKALIKES = ("def _test_x(self):", "def helper(self):",
+                  "commit('x')", "self.test('x')", "edit(path)",
+                  "obj.it('x')", "split('x')", "latest(x)")
+
+    def _count(self, line):
+        return sum(len(re.findall(p, line))
+                   for p in testguard.DEFAULT_DEFINITION_PATTERNS)
+
+    def test_every_definition_counts_once(self):
+        for line in self.DEFINITIONS:
+            with self.subTest(line=line):
+                self.assertEqual(self._count("    " + line), 1)
+
+    def test_lookalikes_do_not_count(self):
+        for line in self.LOOKALIKES:
+            with self.subTest(line=line):
+                self.assertEqual(self._count("    " + line), 0)
 
 
 class TestConfigFromTheBase(GuardCase):

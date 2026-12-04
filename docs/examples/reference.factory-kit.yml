@@ -82,8 +82,10 @@ verification:
 #   literal. Declaring test_guard changes policy_digest.
 #   test_guard:
 #     test_globs: ["**/test_*.py", "**/*_test.py", "**/*.test.ts", "**/*.spec.ts"]
+#     support_globs: ["**/__init__.py", "**/conftest.py"]
 #     skip_patterns: ['@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b', '\bskipTest\(', '\bpytest\.mark\.(?:skip|skipif|xfail)\b', '\bpytest\.xfail\(', '\.skip\(', '\.only\(', '(?<![\w.$])(?:xit|xdescribe|xtest|fit|fdescribe)\(']
 #     assertion_patterns: ['\bassert\b', '\bself\.assert\w*\(', '\bexpect\(']
+#     definition_patterns: ['\bdef\s+test\w*\s*\(', '(?<![\w.$])[xf]?(?:it|test)(?:\.(?:each|only|skip|todo|concurrent|failing))?[(`]']
 
 # CFG06 — limits. Q9-proposed defaults, validated as configuration:
 # 1 active task, 2 implementation attempts, 60 active-worker minutes,

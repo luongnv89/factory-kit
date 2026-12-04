@@ -6,6 +6,9 @@
 - ``.github/workflows/test-guard.yml`` runs a job of that name on every
   pull request event the override relies on, with the run name and
   ``--workflow`` value the guard reads back.
+- The guard's code comes from a checkout of the base revision
+  (``python3 -P`` with ``PYTHONPATH`` on it), with the head's code only
+  as the logged bootstrap fallback.
 - ``docs/recipes/test-guard.md`` carries that workflow verbatim.
 
 Branch protection is an operator step outside the repository.
@@ -63,6 +66,30 @@ class TestGuardRecipe(unittest.TestCase):
             '#${{ github.event.pull_request.number }}"', self.workflow)
         self.assertIn("--workflow test-guard.yml", self.workflow)
         self.assertIn("fetch-depth: 0", self.workflow)
+
+    def test_workflow_runs_the_guard_code_from_the_base(self):
+        """A pull request cannot edit the guard that judges it: the
+        base revision is checked out beside the PR, -P keeps the PR
+        working tree off sys.path, and only the bootstrap PR falls back
+        to the head's code, saying so."""
+        self.assertIn(
+            "ref: ${{ github.event.pull_request.base.sha }}\n"
+            "          path: guard-base\n"
+            "          persist-credentials: false\n", self.workflow)
+        self.assertIn(
+            "if [ -d guard-base/factory_kit/verification/testguard ]; then"
+            "\n            echo", self.workflow)
+        self.assertIn('export PYTHONPATH="$GITHUB_WORKSPACE/guard-base"\n'
+                      "          else\n", self.workflow)
+        self.assertIn("falling back to the head checkout's guard code",
+                      self.workflow)
+        self.assertIn("python3 -P -m factory_kit.verification.testguard",
+                      self.workflow)
+        self.assertNotIn("python3 -m factory_kit", self.workflow)
+        script = self.workflow.split("        run: |\n", 1)[1]
+        self.assertNotIn("${{", script)   # event values only via env:
+        self.assertIn("contents: read", self.workflow)
+        self.assertNotRegex(self.workflow, r":\s*write\b")
 
     def test_recipe_carries_the_workflow_verbatim(self):
         recipe = RECIPE.read_text(encoding="utf-8")

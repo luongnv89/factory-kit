@@ -1,8 +1,8 @@
 name: Test guard
 
-# The test guard (#79): fails a pull request that deletes a test file,
-# adds a skip or focus marker, or lowers a test file's assertion count.
-# See docs/recipes/test-guard.md.
+# The test guard (#79): fails a pull request that deletes a test file or
+# a test support file, adds a skip or focus marker, or lowers a test
+# file's assertion or test count. See docs/recipes/test-guard.md.
 #
 # labeled/unlabeled re-run it so the test-change-approved override is
 # read on the current head. The run name records the triggering action:
@@ -37,6 +37,14 @@ jobs:
         with:
           # The guard diffs the merge base against the head.
           fetch-depth: 0
+      # The guard's code comes from the base revision, so a pull request
+      # cannot edit the guard that judges it. The PR checkout above stays
+      # the working tree the guard reads with git.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: guard-base
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
@@ -49,9 +57,20 @@ jobs:
           REPO: ${{ github.repository }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
-        run: >-
-          python3 -m factory_kit.verification.testguard
-          --base "$BASE_SHA" --head "$HEAD_SHA"
-          --pr "$PR_NUMBER" --repo "$REPO"
-          --head-repo "$HEAD_REPO" --head-ref "$HEAD_REF"
-          --workflow test-guard.yml
+        # -P keeps the working directory (the PR head) off sys.path, so
+        # PYTHONPATH alone decides which factory_kit runs. Fallback: the
+        # bootstrap pull request that introduces the guard has no guard
+        # in its base revision, so it runs the head checkout's code.
+        run: |
+          if [ -d guard-base/factory_kit/verification/testguard ]; then
+            echo "test-guard: guard code from the base revision $BASE_SHA"
+            export PYTHONPATH="$GITHUB_WORKSPACE/guard-base"
+          else
+            echo "test-guard: the base revision $BASE_SHA has no factory_kit/verification/testguard (bootstrap pull request): falling back to the head checkout's guard code"
+            export PYTHONPATH="$GITHUB_WORKSPACE"
+          fi
+          python3 -P -m factory_kit.verification.testguard \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "$PR_NUMBER" --repo "$REPO" \
+            --head-repo "$HEAD_REPO" --head-ref "$HEAD_REF" \
+            --workflow test-guard.yml

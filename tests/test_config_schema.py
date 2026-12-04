@@ -580,8 +580,10 @@ class TestGuardConfigTests(unittest.TestCase):
 
     def test_declared_keys_are_carried_into_the_effective_config(self):
         guard = {"test_globs": ["checks/**/*.py"],
+                 "support_globs": ["checks/**/fixtures.py"],
                  "skip_patterns": [r"\bpending\("],
-                 "assertion_patterns": [r"\bverify\("]}
+                 "assertion_patterns": [r"\bverify\("],
+                 "definition_patterns": [r"\bscenario\("]}
         effective = schema.validate(self._declare(guard))
         self.assertEqual(effective["verification"]["test_guard"], guard)
 
@@ -612,6 +614,30 @@ class TestGuardConfigTests(unittest.TestCase):
             raw["verification"]["test_guard"] = {
                 "test_globs": ["tests/[ab].py"]}
         self.assertIn("verification.test_guard.test_globs[0]",
+                      paths(problems_of(mutate)))
+
+    def test_support_globs_are_linted_as_globs(self):
+        """support_globs takes the glob syntax, not regexes: a glob is
+        accepted and a character class rejected."""
+        effective = schema.validate(self._declare(
+            {"support_globs": ["**/__init__.py"]}))
+        self.assertEqual(effective["verification"]["test_guard"],
+                         {"support_globs": ["**/__init__.py"]})
+
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "support_globs": ["tests/[ab].py"]}
+        problems = problems_of(mutate)
+        self.assertIn("verification.test_guard.support_globs[0]",
+                      paths(problems))
+        self.assertFalse(any("regular expression" in p["message"]
+                             for p in problems))
+
+    def test_bad_definition_regex_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "definition_patterns": ["(" + "unclosed"]}
+        self.assertIn("verification.test_guard.definition_patterns[0]",
                       paths(problems_of(mutate)))
 
     def test_empty_list_rejected(self):
@@ -662,7 +688,7 @@ class TestGuardConfigTests(unittest.TestCase):
         names the guard's built-in patterns."""
         lines = MANIFEST.read_text(encoding="utf-8").splitlines()
         start = lines.index("#   test_guard:")
-        block = [line[len("#   "):] for line in lines[start:start + 4]]
+        block = [line[len("#   "):] for line in lines[start:start + 6]]
         guard = yamlmini.load("\n".join(block) + "\n")["test_guard"]
         effective = schema.validate(self._declare(guard))
         declared = effective["verification"]["test_guard"]
@@ -670,6 +696,10 @@ class TestGuardConfigTests(unittest.TestCase):
                          testguard.DEFAULT_SKIP_PATTERNS)
         self.assertEqual(tuple(declared["assertion_patterns"]),
                          testguard.DEFAULT_ASSERTION_PATTERNS)
+        self.assertEqual(tuple(declared["definition_patterns"]),
+                         testguard.DEFAULT_DEFINITION_PATTERNS)
+        self.assertEqual(tuple(declared["support_globs"]),
+                         testguard.DEFAULT_SUPPORT_GLOBS)
         self.assertLessEqual(set(declared["test_globs"]),
                              set(testguard.DEFAULT_TEST_GLOBS))
 

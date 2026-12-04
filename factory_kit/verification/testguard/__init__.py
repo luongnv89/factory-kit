@@ -3,28 +3,43 @@
 
 A green required check proves little when the pull request deleted the
 failing test. The guard reads what the pull request did to the tests,
-from git alone, and fails on any of three rules:
+from git alone, and fails on any of four rules:
 
 - ``test-deleted`` — a file under the test globs is deleted, or
-  renamed to a path outside them;
+  renamed to a path outside them; or a test support file
+  (``__init__.py``, ``conftest.py`` by default) is deleted or renamed
+  away from a directory that holds test files at both the merge base
+  and the head (without its ``__init__.py``, ``unittest discover``
+  silently skips a test package);
 - ``skip-marker-added`` — a test file has more matches of a skip or
   focus pattern (``@unittest.skip``, ``pytest.mark.xfail``,
   ``.only(``, ``xit(``, …) than before;
 - ``assertions-lowered`` — a changed test file has fewer matches of
   the assertion patterns (``assert``, ``self.assert*(``,
-  ``expect(``) than before.
+  ``expect(``) than before;
+- ``tests-lowered`` — a changed test file has fewer matches of the
+  test definition patterns (``def test…(`` and ``async def test…(``;
+  ``it(``, ``test(`` and their ``.each``/``.only``/``.skip`` and
+  ``x``/``f`` forms) than before, so renaming ``def test_x`` to
+  ``def _test_x`` fails.
 
 The diff runs from ``git merge-base <base> <head>`` to the head, so
 tests the base branch gained after the pull request forked are not
 read as deleted. Assertions are counted per file: moving assertions
 from one file to another lowers the first file's count and fails.
-Counting is by regex, so an assertion in a comment still counts.
+Counting is by regex. Assertions and test definitions are counted
+with whole-line comments left out (``#`` in ``.py``, ``//`` in
+JS/TS), so commenting out a test body lowers the counts; a trailing
+comment, a block comment or a docstring still counts.
 
 Config and authorization come from the base revision's
 ``.factory-kit.yml``, never from the head, so a pull request cannot
-loosen its own guard or allowlist its own approver.
-``verification.test_guard`` may set ``test_globs``,
-``skip_patterns`` and ``assertion_patterns``; a key left out
+loosen its own config or allowlist its own approver. (The guard's
+code comes from the base checkout in the workflow, except on the
+bootstrap pull request that introduces it; see
+docs/recipes/test-guard.md.) ``verification.test_guard`` may set
+``test_globs``, ``support_globs``, ``skip_patterns``,
+``assertion_patterns`` and ``definition_patterns``; a key left out
 takes the defaults below.
 
 Override. When the guard fails and ``--pr`` is given, the
@@ -75,14 +90,17 @@ from factory_kit.recovery.poller import select_label_actor
 
 __all__ = [
     "DEFAULT_ASSERTION_PATTERNS",
+    "DEFAULT_DEFINITION_PATTERNS",
     "DEFAULT_SKIP_PATTERNS",
+    "DEFAULT_SUPPORT_GLOBS",
     "DEFAULT_TEST_GLOBS",
     "OVERRIDE_LABEL",
     "RULES",
     "main",
 ]
 
-RULES = ("test-deleted", "skip-marker-added", "assertions-lowered")
+RULES = ("test-deleted", "skip-marker-added", "assertions-lowered",
+         "tests-lowered")
 
 #: The label an authorized actor sets to accept a test change.
 OVERRIDE_LABEL = "test-change-approved"
@@ -102,6 +120,11 @@ DEFAULT_TEST_GLOBS = (
     "**/__tests__/**/*.ts", "**/__tests__/**/*.tsx",
 )
 
+#: Files a test package needs to be collected: without its
+#: ``__init__.py`` ``unittest discover`` skips the package, and
+#: ``conftest.py`` carries pytest fixtures and hooks.
+DEFAULT_SUPPORT_GLOBS = ("**/__init__.py", "**/conftest.py")
+
 DEFAULT_SKIP_PATTERNS = (
     r"@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b",
     r"\bskipTest\(",
@@ -119,6 +142,24 @@ DEFAULT_ASSERTION_PATTERNS = (
     r"\bself\.assert\w*\(",
     r"\bexpect\(",
 )
+
+DEFAULT_DEFINITION_PATTERNS = (
+    # Python: def test…( and async def test…( (unittest and pytest).
+    r"\bdef\s+test\w*\s*\(",
+    # JS/TS: it( and test(, their .each/.only/.skip/… forms (a call or
+    # a tagged template), and the x/f-prefixed forms. A bare call, so
+    # commit( and self.test( do not match.
+    r"(?<![\w.$])[xf]?(?:it|test)"
+    r"(?:\.(?:each|only|skip|todo|concurrent|failing))?[(`]",
+)
+
+#: The whole-line comment prefix per test file extension; counts of
+#: assertions and test definitions leave those lines out.
+_COMMENT_PREFIXES = {
+    ".py": "#",
+    ".js": "//", ".jsx": "//", ".mjs": "//", ".cjs": "//",
+    ".ts": "//", ".tsx": "//", ".mts": "//", ".cts": "//",
+}
 
 _HEAD_CHANGE_ACTIONS = ("opened", "synchronize", "reopened", "edited")
 _NWO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -183,6 +224,13 @@ def _changes(merge_base, head):
     return changes
 
 
+def _tree(rev):
+    """Every file path at ``rev``."""
+    out = _git("ls-tree", "-r", "--name-only", "-z", rev).decode(
+        "utf-8", "surrogateescape")
+    return [p for p in out.split("\0") if p]
+
+
 # -- config -------------------------------------------------------------------
 
 def _base_effective(base):
@@ -219,12 +267,17 @@ def _guard_config(effective):
     return {
         "test_globs": tuple(declared.get("test_globs")
                             or DEFAULT_TEST_GLOBS),
+        "support_globs": tuple(declared.get("support_globs")
+                               or DEFAULT_SUPPORT_GLOBS),
         "skip_patterns": tuple(re.compile(p) for p in
                                declared.get("skip_patterns")
                                or DEFAULT_SKIP_PATTERNS),
         "assertion_patterns": tuple(re.compile(p) for p in
                                     declared.get("assertion_patterns")
                                     or DEFAULT_ASSERTION_PATTERNS),
+        "definition_patterns": tuple(re.compile(p) for p in
+                                     declared.get("definition_patterns")
+                                     or DEFAULT_DEFINITION_PATTERNS),
     }
 
 
@@ -240,8 +293,20 @@ def _added_skips(config, before, after):
             if _count(p, after) > _count(p, before)]
 
 
-def _assertions(config, text):
-    return sum(_count(p, text) for p in config["assertion_patterns"])
+def _code(path, text):
+    """``text`` without its whole-line comments, by ``path``'s
+    extension; unchanged for an extension the guard does not know."""
+    dot = path.rfind(".")
+    prefix = _COMMENT_PREFIXES.get(path[dot:] if dot > path.rfind("/")
+                                   else "")
+    if prefix is None:
+        return text
+    return "\n".join(line for line in text.split("\n")
+                     if not line.lstrip().startswith(prefix))
+
+
+def _total(patterns, text):
+    return sum(_count(p, text) for p in patterns)
 
 
 def find(config, merge_base, head):
@@ -250,17 +315,40 @@ def find(config, merge_base, head):
     def is_test(path):
         return globs.match_any(config["test_globs"], path)
 
+    trees = {}
+
+    def holds_tests(rev, directory):
+        if rev not in trees:
+            trees[rev] = [p for p in _tree(rev) if is_test(p)]
+        prefix = f"{directory}/" if directory else ""
+        return any(p.startswith(prefix) for p in trees[rev])
+
+    def support_gone(path):
+        """A support file left a directory whose tests stay behind."""
+        if not globs.match_any(config["support_globs"], path):
+            return False
+        directory = path.rpartition("/")[0]
+        return holds_tests(merge_base, directory) and \
+            holds_tests(head, directory)
+
     findings = []
     for status, old, new in _changes(merge_base, head):
         if status == "D":
             if is_test(old):
                 findings.append({"file": old, "rule": "test-deleted",
                                  "detail": "deleted"})
+            elif support_gone(old):
+                findings.append({"file": old, "rule": "test-deleted",
+                                 "detail": "test support file deleted"})
             continue
         if status == "R" and is_test(old) and not is_test(new):
             findings.append({"file": old, "rule": "test-deleted",
                              "detail": f"renamed to {new}"})
             continue
+        if status == "R" and not is_test(old) and support_gone(old):
+            findings.append({"file": old, "rule": "test-deleted",
+                             "detail": "test support file renamed to "
+                                       f"{new}"})
         if not is_test(new):
             continue
         after = _blob(head, new)
@@ -273,11 +361,14 @@ def find(config, merge_base, head):
             findings.append({"file": new, "rule": "skip-marker-added",
                              "detail": "; ".join(skips)})
         if before:
-            was, now = _assertions(config, before), _assertions(config,
-                                                                 after)
-            if now < was:
-                findings.append({"file": new, "rule": "assertions-lowered",
-                                 "detail": f"{was}->{now}"})
+            before, after = _code(old, before), _code(new, after)
+            for rule, key in (("assertions-lowered", "assertion_patterns"),
+                              ("tests-lowered", "definition_patterns")):
+                was = _total(config[key], before)
+                now = _total(config[key], after)
+                if now < was:
+                    findings.append({"file": new, "rule": rule,
+                                     "detail": f"{was}->{now}"})
     return sorted(findings, key=lambda f: (f["file"], f["rule"]))
 
 
@@ -407,9 +498,10 @@ def evaluate_override(runner, *, args, head, base_effective):
 def _parser():
     parser = argparse.ArgumentParser(
         prog="python3 -m factory_kit.verification.testguard",
-        description="Fail a pull request that deletes tests, adds skip "
-                    "or focus markers, or lowers a test file's "
-                    "assertion count (#79).")
+        description="Fail a pull request that deletes tests or their "
+                    "support files, adds skip or focus markers, or "
+                    "lowers a test file's assertion or test count "
+                    "(#79).")
     parser.add_argument("--base", required=True,
                         help="base revision (the pull request's base SHA)")
     parser.add_argument("--head", required=True,
