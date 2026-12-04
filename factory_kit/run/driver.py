@@ -330,7 +330,10 @@ class Driver:
         The classifier answer only chooses the path; the target stage's
         deterministic preconditions are checked against the durable
         rows, and a refusal parks live work before any attempt starts
-        (missing or non-live work is refused without being re-parked)."""
+        (missing or non-live work is refused without being re-parked).
+        The triage precondition reads the issue's stored verdict (#104);
+        ``triage_verdict`` can only add a ``needs-human`` block, and a
+        triage hold returns ``held`` with the work left ``pending``."""
         router = _run_flow.TransitionRouter(
             self.store, self.registrations, self.effective,
             classifier=self.classifier, park=self._park, log=self._log)
