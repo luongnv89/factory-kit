@@ -87,8 +87,9 @@ def triage_raw(*, enabled=True, engine="scripted", questions=None,
 
 @contextlib.contextmanager
 def triage_registered():
-    """Enabling the stage needs a registered implementation; #104
-    registers the real one. Until then a test stub stands in."""
+    """A stub implementation for the block. #104 registers the real
+    one, so enabling the stage no longer needs it; the static entry is
+    restored after the block."""
     with flow.registered_stage("triage", "test-stub"):
         yield
 
