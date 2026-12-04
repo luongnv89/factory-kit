@@ -51,7 +51,7 @@ bodies, signatures or secrets.
 | `quarantined` | Fenced attempt whose descendant termination is uncertain | Explicit operator `resolved` before replacement eligibility |
 | `upgrading` / `parked` (migration) | Reviewed upgrade in flight / migration parked on a named conflict — dispatch denied throughout | `repair` restores the validated checkpoint; `rollback` restores the previous digests; see `upgrade-repair.md` |
 | `deferred: task-binding-unpublished` | Hermes kanban association still down | Next recovery pass retries the same reserved task ID |
-| Readiness blockers | `missing-executable`, `unsupported-version`, `model-auth-failed`, `model-unavailable`, `skill-version-mismatch`, `conflicting-task-owner`, `base-unprotected`, `verification-contract-unmet`, `cancellation-inadequate`, `missing-transport`, `unsupported-interface`, `unsupported-runtime`, `unsupported-host` | Fix the named prerequisite; readiness re-runs |
+| Readiness blockers | `missing-executable`, `unsupported-version`, `model-auth-failed`, `model-unavailable`, `skill-version-mismatch`, `conflicting-task-owner`, `base-unprotected`, `verification-contract-unmet`, `cancellation-inadequate`, `missing-transport`, `unsupported-interface`, `unsupported-runtime`, `unsupported-host`, `missing-worker-profile`, `worker-skill-unloadable`, `pages-not-configured`, `vercel-project-unlinked` | Fix the named prerequisite; readiness re-runs |
 
 ## Limits and retention (manifest defaults, all enforced by tests)
 

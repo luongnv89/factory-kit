@@ -30,6 +30,17 @@ or from a recorded fixture — the same shape the spike probe produced —
 which is how adverse prerequisites (missing executable, unreachable model,
 failed auth, competing owner, unsupported versions) are tested
 deterministically.
+
+Readiness also checks what the live driver refuses on at start (#71):
+every declared ``runtime.roles.<role>.profile`` exists as a Hermes
+profile home (``missing-worker-profile``), each such profile can load
+every approved skill (``worker-skill-unloadable`` — a dangling skill
+symlink is not a loadable skill), and the declared preview provider is
+configured (``pages-not-configured`` / ``vercel-project-unlinked``).
+A missing reading for any of these is a blocker: readiness certifies only
+what it checked. The Telegram adapter is required only when
+:func:`telegram_required` says the manifest uses Telegram; gateway
+supervision is always required.
 """
 
 from __future__ import annotations
@@ -56,6 +67,7 @@ __all__ = [
     "BLOCKER_REMEDIATION",
     "collect_readings",
     "evaluate",
+    "telegram_required",
     "record_flow_base_blocked",
     "run_setup_checked",
 ]
@@ -104,9 +116,26 @@ BLOCKER_REMEDIATION = {
     "verification-contract-unmet": "repository protection must enforce "
                                    "the manifest's required check "
                                    "contexts",
-    "missing-transport": "configure the Telegram adapter "
-                         "(plugins/platforms/telegram) and gateway "
-                         "supervision",
+    "missing-transport": "supervise the Hermes gateway and, when Telegram "
+                         "is an approval channel or notification "
+                         "destination, configure the Telegram adapter "
+                         "(plugins/platforms/telegram)",
+    "missing-worker-profile": "create the Hermes profile each "
+                              "runtime.roles.<role>.profile names "
+                              "(`hermes profile create <name>`) or fix "
+                              "the manifest",
+    "worker-skill-unloadable": "re-link or install the approved skill "
+                               "into the profile's skills directory — "
+                               "replace dangling symlinks left by "
+                               "`hermes profile create --clone-from` "
+                               "with absolute links or copies",
+    "pages-not-configured": "configure GitHub Pages to serve the "
+                            "gh-pages branch at / (repository Settings "
+                            "→ Pages) so the preview has a site URL",
+    "vercel-project-unlinked": "link the repository to its Vercel "
+                               "project (`vercel link`) so "
+                               ".vercel/project.json carries projectId "
+                               "and orgId",
     "flow-base-missing": "re-run factory-setup readiness with access to "
                          "the flow.extends source repository so the "
                          "pinned base flow is fetched into the state "
@@ -160,6 +189,47 @@ def _role_models(effective):
         out[role] = {"model": model, "provider": provider or None,
                      "name": name or model}
     return out
+
+
+def telegram_required(effective):
+    """Does this manifest use Telegram — as a merge approval channel
+    (``endpoint.merge.approval_channels``, absent ⇒ the schema default
+    ``["telegram"]``, as the approval service reads it) or as the
+    notification destination (a non-empty ``authorization.telegram_chats``)?
+    Only then is the Telegram adapter a readiness prerequisite."""
+    merge = ((effective.get("endpoint") or {}).get("merge") or {})
+    channels = merge.get("approval_channels")
+    if channels is None:
+        channels = list(schema.APPROVAL_CHANNELS[:1])
+    if "telegram" in channels:
+        return True
+    chats = ((effective.get("authorization") or {})
+             .get("telegram_chats") or [])
+    return bool(chats)
+
+
+def _declared_profiles(effective):
+    """profile -> [roles] for every role that declares a worker profile
+    — the same set the live driver resolves at start."""
+    out = {}
+    for role, spec in ((effective.get("runtime") or {})
+                       .get("roles") or {}).items():
+        profile = (spec or {}).get("profile")
+        if profile:
+            out.setdefault(str(profile), []).append(role)
+    return out
+
+
+def _profile_home(hermes_home, profile):
+    # Hermes's default profile home is ~/.hermes itself — only named
+    # profiles live under profiles/ (the driver's rule).
+    home = Path(hermes_home)
+    return home if profile == "default" else home / "profiles" / profile
+
+
+def _preview_provider(effective):
+    return (((effective.get("endpoint") or {}).get("preview") or {})
+            .get("provider"))
 
 
 def _skill_ok(pin, installed):
@@ -432,20 +502,132 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                 "verification-contract", "pass",
                 f"{len(required)} manifest context(s) covered"))
 
-    # -- transport -------------------------------------------------------------------------
-    if not transport.get("telegram_adapter"):
-        blockers.append(_b("missing-transport",
-                           "telegram platform adapter not installed"))
-        outcomes.append(_outcome("transport", "blocked",
-                                 "no telegram adapter"))
-    elif not (hermes.get("gateway") or {}).get("supervised"):
-        blockers.append(_b("missing-transport",
-                           "gateway is not supervised/running"))
-        outcomes.append(_outcome("transport", "blocked",
-                                 "gateway unsupervised"))
+    # -- worker profiles + the approved skills they load (#71) ---------------------------------
+    # The driver refuses at start on a missing profile home; readiness
+    # names it first. No profiles reading is unverified, not a pass.
+    declared = _declared_profiles(effective)
+    profile_readings = readings.get("profiles")
+    present_profiles = []
+    profile_gaps = []
+    for profile, roles in declared.items():
+        who = ", ".join(roles)
+        reading = (profile_readings or {}).get(profile)
+        if not isinstance(reading, dict):
+            profile_gaps.append(
+                f"role {who}: profile {profile} not verified "
+                f"(no profiles reading)")
+        elif not reading.get("exists"):
+            profile_gaps.append(
+                f"role {who}: {reading.get('home') or profile} "
+                "does not exist")
+        else:
+            present_profiles.append((profile, reading))
+    for gap in profile_gaps:
+        blockers.append(_b("missing-worker-profile", gap))
+    if not declared:
+        outcomes.append(_outcome("worker-profiles", "pass",
+                                 "no worker profiles declared"))
+    elif profile_gaps:
+        outcomes.append(_outcome("worker-profiles", "blocked",
+                                 "; ".join(profile_gaps)))
     else:
+        outcomes.append(_outcome(
+            "worker-profiles", "pass",
+            f"{len(declared)} declared profile(s) present"))
+
+    unloadable = []
+    for profile, reading in present_profiles:
+        skill_readings = reading.get("skills") or {}
+        for skill in approved:
+            entry = skill_readings.get(skill)
+            if not isinstance(entry, dict):
+                unloadable.append(
+                    f"profile {profile}: skill {skill} — not checked")
+            elif not entry.get("loadable"):
+                unloadable.append(
+                    f"profile {profile}: skill {skill} — "
+                    f"{entry.get('detail') or 'not loadable'}")
+    for gap in unloadable:
+        blockers.append(_b("worker-skill-unloadable", gap))
+    if unloadable:
+        outcomes.append(_outcome("worker-skills", "blocked",
+                                 "; ".join(unloadable)))
+    else:
+        outcomes.append(_outcome(
+            "worker-skills", "pass",
+            f"{len(approved)} approved skill(s) loadable in "
+            f"{len(present_profiles)} profile(s)"))
+
+    # -- preview provider (#71) ---------------------------------------------------------------
+    provider = _preview_provider(effective)
+    preview = readings.get("preview") or {}
+    if provider == schema.PREVIEW_PROVIDER_NONE:
+        outcomes.append(_outcome("preview-provider", "pass",
+                                 "no preview declared"))
+    elif provider == "github-pages":
+        pages = preview.get("pages") if preview.get("provider") == \
+            provider else None
+        if not isinstance(pages, dict):
+            problem = "no preview reading"
+        elif pages.get("error"):
+            problem = f"pages API: {pages['error']}"
+        elif pages.get("branch") != "gh-pages" or pages.get("path") != "/":
+            problem = (f"pages serves {pages.get('branch')!r}:"
+                       f"{pages.get('path')!r} — expected the gh-pages "
+                       "branch at /")
+        elif not pages.get("html_url"):
+            problem = "pages API returned no html_url"
+        else:
+            problem = None
+        if problem:
+            blockers.append(_b("pages-not-configured", problem))
+            outcomes.append(_outcome("preview-provider", "blocked",
+                                     problem))
+        else:
+            outcomes.append(_outcome(
+                "preview-provider", "pass",
+                f"github-pages serves gh-pages at / ({pages['html_url']})"))
+    else:
+        vercel = preview.get("vercel") if preview.get("provider") == \
+            provider else None
+        if not isinstance(vercel, dict):
+            problem = "no preview reading"
+        elif not (vercel.get("project_id") and vercel.get("org_id")):
+            problem = (f"{vercel.get('link') or '.vercel/project.json'} "
+                       "lacks projectId/orgId")
+        else:
+            problem = None
+        if problem:
+            blockers.append(_b("vercel-project-unlinked", problem))
+            outcomes.append(_outcome("preview-provider", "blocked",
+                                     problem))
+        else:
+            outcomes.append(_outcome("preview-provider", "pass",
+                                     f"{provider} project linked"))
+
+    # -- transport -------------------------------------------------------------------------
+    # The gateway owns kanban dispatch and worker liveness, so its
+    # supervision is always required; the Telegram adapter only when the
+    # manifest uses Telegram (#71).
+    needs_telegram = telegram_required(effective)
+    transport_gaps = []
+    if needs_telegram and not transport.get("telegram_adapter"):
+        transport_gaps.append("telegram platform adapter not installed")
+    if not (hermes.get("gateway") or {}).get("supervised"):
+        transport_gaps.append("gateway is not supervised/running")
+    for gap in transport_gaps:
+        blockers.append(_b("missing-transport", gap))
+    if transport_gaps:
+        outcomes.append(_outcome("transport", "blocked",
+                                 "; ".join(transport_gaps)))
+    elif needs_telegram:
         outcomes.append(_outcome("transport", "pass",
                                  "telegram adapter + supervised gateway"))
+    else:
+        outcomes.append(_outcome(
+            "transport", "pass",
+            "supervised gateway; telegram not required (not an approval "
+            "channel or notification destination)"))
 
     verdict = "ready" if not blockers else "not-ready"
     report = {
@@ -756,16 +938,129 @@ def _collect_transport(hermes_home):
     }
 
 
+def _skill_reading(skills_dir, skill):
+    """Can a profile whose skills live in ``skills_dir`` load ``skill``?
+
+    Looks at ``<skills>/<skill>`` and one category level deeper
+    (``<skills>/<category>/<skill>``). A dangling symlink is reported
+    as such — ``glob`` never matches through one, so the link itself
+    is inspected."""
+    candidates = [skills_dir / skill]
+    try:
+        if skills_dir.is_dir():
+            candidates += [entry / skill for entry in
+                           sorted(skills_dir.iterdir())
+                           if entry.is_dir() and entry.name != skill]
+    except OSError:
+        pass
+    found = None
+    for path in candidates:
+        if path.is_symlink() and not path.exists():
+            try:
+                target = os.readlink(path)
+            except OSError:
+                target = "?"
+            found = found or {"loadable": False,
+                              "detail": f"dangling symlink -> {target}"}
+            continue
+        if not path.is_dir():
+            continue
+        skill_md = path / "SKILL.md"
+        if skill_md.is_symlink() and not skill_md.exists():
+            try:
+                target = os.readlink(skill_md)
+            except OSError:
+                target = "?"
+            found = found or {"loadable": False,
+                              "detail": f"dangling symlink -> {target}"}
+            continue
+        if not skill_md.is_file():
+            found = found or {"loadable": False,
+                              "detail": "SKILL.md missing"}
+            continue
+        try:
+            with open(skill_md, "rb") as handle:
+                handle.read(1)
+        except OSError as exc:
+            found = found or {"loadable": False,
+                              "detail": f"SKILL.md unreadable: "
+                                        f"{type(exc).__name__}"}
+            continue
+        return {"loadable": True, "detail": "ok"}
+    return found or {"loadable": False, "detail": "not present"}
+
+
+def _collect_profiles(effective, hermes_home):
+    """One reading per declared worker profile: its home, whether it
+    exists, and whether each approved skill is loadable from it."""
+    approved = (effective.get("skills") or {}).get("approved") or {}
+    out = {}
+    for profile in _declared_profiles(effective):
+        home = _profile_home(hermes_home, profile)
+        exists = home.is_dir()
+        skills = {}
+        if exists:
+            for skill in approved:
+                skills[skill] = _skill_reading(home / "skills", skill)
+        out[profile] = {"home": str(home), "exists": exists,
+                        "skills": skills}
+    return out
+
+
+def _collect_preview(effective, repo_root):
+    """The preview provider's configuration as the driver checks it at
+    start — Pages source/URL, or the Vercel link's presence (booleans
+    only; the ids never enter the report)."""
+    provider = _preview_provider(effective)
+    if provider == schema.PREVIEW_PROVIDER_NONE:
+        return {"provider": schema.PREVIEW_PROVIDER_NONE}
+    if provider == "github-pages":
+        identity = effective.get("identity") or {}
+        full_name = f"{identity.get('owner')}/{identity.get('name')}"
+        data = _gh_json(["api", f"repos/{full_name}/pages"])
+        if not isinstance(data, dict):
+            pages = {"error": f"gh api repos/{full_name}/pages failed "
+                              "(Pages not enabled or unreadable)"}
+        else:
+            source = data.get("source") or {}
+            pages = {"branch": source.get("branch"),
+                     "path": source.get("path"),
+                     "html_url": data.get("html_url")}
+        return {"provider": provider, "pages": pages}
+    link = Path(repo_root or ".") / ".vercel" / "project.json"
+    project_id = org_id = False
+    if link.is_file():
+        try:
+            data = json.loads(link.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                project_id = bool(data.get("projectId"))
+                org_id = bool(data.get("orgId"))
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    return {"provider": provider,
+            "vercel": {"link": ".vercel/project.json",
+                       "project_id": project_id, "org_id": org_id}}
+
+
 def collect_readings(*, repo=None, hermes_bin="hermes",
                      hermes_home=None, skills_root=None,
-                     model_url=None):
+                     model_url=None, effective=None, repo_root=None):
     """Collect live readiness readings for the selected recipe.
 
     Stdlib-only subprocess calls; every collector degrades to recorded
     data so the verdict names what is missing instead of crashing.
+    With ``effective``, also collects the manifest-dependent readings —
+    worker profiles and the preview provider (``repo_root``: the local
+    checkout holding ``.vercel/project.json``).
     """
     hermes_home = hermes_home or str(Path.home() / ".hermes")
     repo_info = _collect_repo(repo)
+    extra = {}
+    if effective is not None:
+        extra = {
+            "profiles": _collect_profiles(effective, hermes_home),
+            "preview": _collect_preview(effective, repo_root),
+        }
     return {
         "collector": "factory_kit.setup.readiness",
         "repository": repo_info,
@@ -782,6 +1077,7 @@ def collect_readings(*, repo=None, hermes_bin="hermes",
         "credentials": _collect_credentials(),
         "repo_rules": _collect_repo_rules(repo_info),
         "transport": _collect_transport(hermes_home),
+        **extra,
     }
 
 
@@ -807,7 +1103,8 @@ def run_setup_checked(*, project_id, effective, store=None,
     """
     started = time.monotonic()
     if readings is None:
-        readings = (collector or collect_readings)()
+        readings = collector() if collector else \
+            collect_readings(effective=effective)
     if duration_ms is None:
         duration_ms = int((time.monotonic() - started) * 1000)
 

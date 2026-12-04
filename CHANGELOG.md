@@ -240,6 +240,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effective flow; `_POST_LANE_STATES` is removed. Default-flow digests and
   stage records are unchanged.
 - The restricted-YAML parser accepts the empty inline map `{}`.
+- Readiness checks what the live driver needs (#71). It now names a
+  `missing-worker-profile` blocker for each declared
+  `runtime.roles.<role>.profile` whose Hermes profile home is absent, a
+  `worker-skill-unloadable` blocker for an approved skill a profile cannot
+  load (a dangling skill symlink, as `hermes profile create --clone-from`
+  can leave, is not loadable), and `pages-not-configured` or
+  `vercel-project-unlinked` when the declared preview provider is not
+  set up. A missing reading for any of these blocks. The Telegram adapter
+  is required only when `telegram` is an approval channel (the default)
+  or `authorization.telegram_chats` names a notification destination;
+  gateway supervision is always required. Recorded readings gain
+  `profiles` and `preview` sections.
 
 ### Fixed
 
