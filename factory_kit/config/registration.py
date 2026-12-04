@@ -510,7 +510,8 @@ class RegistrationStore:
     # -- operator retry (Task 2.4 / F03 A5) ------------------------------------
 
     def authorize_generation(self, repo_id, effective, *, authorized_by,
-                             reason="operator-retry", now=None):
+                             reason="operator-retry", now=None,
+                             settle_pending=False):
         """Mint a new audited execution generation under *fresh*
         authorization — the operator-retry path.
 
@@ -525,6 +526,15 @@ class RegistrationStore:
 
         ``authorized_by`` is required and must be a non-empty principal:
         there is no silent retry path.
+
+        A pending policy (recorded by an unauthorized drift — ``setup
+        apply``/``setup readiness`` on a changed manifest) is settled
+        only with ``settle_pending=True`` — passed by the reviewed
+        ``setup migrate`` alone — and only when the new generation binds
+        that same policy digest; the cleared marker is reported as
+        ``pending_policy_was``. An operator retry never settles it, even
+        when it binds the drifted on-disk manifest: only a reviewed
+        upgrade authorizes a policy drift (#116).
         """
         if not isinstance(authorized_by, str) or not authorized_by.strip():
             raise RegistrationError(
@@ -534,10 +544,17 @@ class RegistrationStore:
         generation = self._active_generation(record)
         affected = [key for key, work in record["work"].items()
                     if work["state"] == "active"]
+        new_policy = schema.policy_digest(effective)
+        pending = record.get("pending_policy")
+        if settle_pending and pending and \
+                pending.get("policy_digest") == new_policy:
+            record.pop("pending_policy")
+        else:
+            pending = None
         record["generations"].append({
             "generation": generation["generation"] + 1,
             "config_digest": schema.effective_digest(effective),
-            "policy_digest": schema.policy_digest(effective),
+            "policy_digest": new_policy,
             "authorized_by": authorized_by,
             "authorized_reason": reason,
             "created_at": now or _utcnow(),
@@ -554,4 +571,5 @@ class RegistrationStore:
             "generation": generation["generation"] + 1,
             "authorized_by": authorized_by,
             "parked_pending_rebind": affected,
+            "pending_policy_was": pending,
         }

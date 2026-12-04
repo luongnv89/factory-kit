@@ -1338,7 +1338,7 @@ def apply_upgrade(plan, repo_root, store, *, registration_store=None,
             # configuration (not the policy surface) moved.
             gen = registration_store.authorize_generation(
                 repo_id, new_effective, authorized_by=accepted_by,
-                reason="reviewed-upgrade")
+                reason="reviewed-upgrade", settle_pending=True)
         commit("registration-migrated",
                detail=f"generation outcome="
                       f"{gen and gen['outcome']}")

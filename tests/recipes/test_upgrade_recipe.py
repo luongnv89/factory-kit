@@ -278,5 +278,73 @@ class TestUpgradeRepairRecipe(UpgradeRecipeFixture):
         self.assertIn("no open migrations", proc.stderr)
 
 
+#: A schema-2 candidate that adds a declared gate — a policy change, so
+#: readiness run on it before migrate records a pending policy (#116).
+GATED_CANDIDATE_FLOW = """flow:
+  gates:
+    design-needed:
+      labels: [needs-design]
+      before: implement
+      require: [testowner]
+"""
+
+
+class TestPendingPolicyClearedByMigrate(UpgradeRecipeFixture):
+    """#116 — `setup readiness` on the changed manifest before
+    `migrate` records a pending policy; the migrate that authorizes that
+    same policy clears it, so gate requests mint again."""
+
+    def test_readiness_before_migrate_then_gate_request_mints(self):
+        from factory_kit.approval import GateService
+        from factory_kit.config import schema
+        from factory_kit.config.registration import RegistrationStore
+        from factory_kit.durable import store as durable
+
+        self._install()
+        self.candidate.write_text(
+            fx.manifest_text().replace("factory_kit: 1",
+                                       "factory_kit: 2", 1)
+            + GATED_CANDIDATE_FLOW, encoding="utf-8")
+        # Readiness on the changed manifest before migrate: the
+        # registration sees the drift and records it as pending.
+        proc = self.cli("readiness", "--repo", str(self.repo),
+                        "--manifest", str(self.candidate),
+                        "--readings",
+                        str(READINESS_FIXTURES / "ready.json"),
+                        "--state", str(self.state),
+                        "--registrations", str(self.registrations))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        row = json.loads(self.registrations.read_text())[
+            "registrations"]["R_TEST0001"]
+        self.assertIn("pending_policy", row)
+
+        proc = self._upgrade_plan()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc = self._migrate()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout)["outcome"], "upgraded")
+
+        # A gate request on work bound to the new generation mints —
+        # not denied `policy-changed` by a leftover pending policy.
+        effective = schema.load_manifest(self.candidate.read_text())
+        store = durable.IntakeStore(self.work / "intake.db")
+        self.addCleanup(store.close)
+        authority = "gh:R_TEST0001"
+        key = durable.work_key_for(authority, 7, 2)
+        store.insert_work(
+            key, authority, "R_TEST0001", 7, 2, "t-7", "active",
+            "fp-1", "rev-1", "{}", schema.effective_digest(effective),
+            schema.policy_digest(effective))
+        gates = GateService(
+            store, RegistrationStore(str(self.registrations)),
+            {"R_TEST0001": effective})
+        out = gates.request_gate(key, "design-needed")
+        self.assertEqual(out["outcome"], "requested", out)
+        row = json.loads(self.registrations.read_text())[
+            "registrations"]["R_TEST0001"]
+        self.assertNotIn("pending_policy", row)
+        self.assertEqual(row["active_generation"], 2)
+
+
 if __name__ == "__main__":
     unittest.main()

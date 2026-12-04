@@ -163,27 +163,29 @@ Editing them moves the digest, and no approval carries across.
   `test_reregister_with_policy_drift_is_not_silent`). While that is
   pending, no gate request is minted (`policy-changed`) and live gate
   and merge requests lapse.
-- Authorize the new digest with the reviewed upgrade, in this order
+- Authorize the new digest with the reviewed upgrade
   ([upgrade-repair.md](upgrade-repair.md)): `setup upgrade` with the
   new manifest, then `setup migrate --accepted-by`, then
   `setup readiness`. `migrate` binds the new digest as the next
-  generation, so the readiness run after it sees no drift and records
-  nothing pending. Work bound to the old generation must be re-bound,
-  and its gates are requested again under the new digest. Approve those
-  new requests; the old ids stay lapsed.
-- **Known limitation: do not run `setup apply` or `setup readiness`
-  with the changed manifest before `migrate`.** Either one records the
-  pending policy, and `migrate` does not clear it today: it mints the
-  generation through `RegistrationStore.authorize_generation`, which
-  leaves `pending_policy` in place, and no CLI command removes it.
-  While it stays, no gate request is minted (`policy-changed`) and live
-  gate and merge requests lapse, even after `migrate`. Clearing it
-  needs a follow-up fix in `RegistrationStore`.
+  generation. When `setup apply` or `setup readiness` already ran on
+  the changed manifest and recorded it as pending, the `migrate` that
+  authorizes that same policy digest clears the pending policy, so gate
+  requests mint again (#116; `tests/recipes/test_upgrade_recipe.py`,
+  `TestPendingPolicyClearedByMigrate`). Work bound to the old
+  generation must be re-bound, and its gates are requested again under
+  the new digest. Approve those new requests; the old ids stay lapsed.
+- Only `setup migrate --accepted-by` clears a pending policy, and
+  only for the digest it authorizes. `run retry` never does, even when
+  it binds the changed manifest on disk: a retry is not a reviewed
+  upgrade (`tests/test_config_registration.py`,
+  `test_retry_under_the_drifted_policy_keeps_pending`). So migrate to
+  the manifest readiness saw: a pending policy recorded for one
+  candidate is not cleared by migrating to another, and no CLI command
+  removes it.
 
 factory-kit's own move to schema 2 with gates (#101) is such a change:
 any approval pending when it lands lapses, and the registration's
-recorded digest moves at the next authorized generation. Run
-`setup upgrade` and `setup migrate` before `setup readiness`.
+recorded digest moves at the next authorized generation.
 
 **Plan approval (#108).** With `flow.stages.plan.approval: operator` (the
 plan stage enabled), the lane runs the plan, records it, posts the plan
