@@ -975,7 +975,7 @@ class PlanLaneFixture(LaneFixture):
     """The lane over a plan-enabled manifest, with the production plan
     binding reader over a scripted issue source and a scripted remote."""
 
-    LIMITS = None
+    LIMITS = ()          # (key, value) pairs over the manifest's limits
 
     def setUp(self):
         from factory_kit.publication.remote import ScriptedRemote
@@ -983,7 +983,7 @@ class PlanLaneFixture(LaneFixture):
 
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.eff = plan_effective(limits=self.LIMITS)
+        self.eff = plan_effective(limits=dict(self.LIMITS))
         self.repo_id = self.eff["identity"]["repo_id"]
         self.clock = [time.time()]
         self.registrations = registration.RegistrationStore(
@@ -1194,7 +1194,7 @@ class TestPlanStageCrashWindow(PlanLaneFixture):
 class TestPlanStageBudget(PlanLaneFixture):
     """AC4 — a plan attempt spends no implementation attempt."""
 
-    LIMITS = {"implementation_attempts": 1}
+    LIMITS = (("implementation_attempts", 1),)
 
     def test_plan_attempt_does_not_spend_implementation_budget(self):
         work_key = self._accept(42)

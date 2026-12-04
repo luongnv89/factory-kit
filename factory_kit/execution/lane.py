@@ -1042,7 +1042,7 @@ class ExecutionLane:
         newest stored comment id of this work is passed as the hint. A
         remote failure holds the work for the next pass: the plan stays
         recorded and is not made again."""
-        from ..publication.remote import RemoteError   # lane-local import
+        from ..publication.remote import RemoteError  # lane-local import
         work_key = work["work_key"]
         body = _plan.render_plan_comment(_plan.parse_plan(live["plan"]))
         hint = None
