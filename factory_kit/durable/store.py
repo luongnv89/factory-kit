@@ -1257,6 +1257,23 @@ class IntakeStore:
             (new_fingerprint, work_key, old_fingerprint))
         return cur.rowcount == 1
 
+    def rebind_context_gates(self, work_key, old_fingerprint,
+                             new_fingerprint):
+        """Carry the work's context-bound gate requests (#99/#100) from
+        ``old_fingerprint`` to ``new_fingerprint`` on a kit-only issue
+        change (#83), as :meth:`rebind_flow_override` does for the
+        override: a live request, a consumed grant and a rejection keep
+        holding for the unchanged content. Expired and invalidated rows
+        are history and keep the binding they lapsed on. Returns the
+        number of rows moved."""
+        cur = self._q(
+            "UPDATE gate_requests SET context_fingerprint=?"
+            " WHERE work_key=? AND binding='context'"
+            " AND context_fingerprint=?"
+            " AND state IN ('awaiting','approved','consumed','rejected')",
+            (new_fingerprint, work_key, old_fingerprint))
+        return cur.rowcount
+
     def set_reevaluation(self, work_key):
         """Active-issue edit: flag the work for re-evaluation. A new
         generation — never this row — is what parallel work would take,

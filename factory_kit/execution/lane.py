@@ -1753,7 +1753,8 @@ class ExecutionLane:
                                 "supersedes": cur_gen},
                                sort_keys=True),
                     _schema.effective_digest(effective),
-                    _schema.policy_digest(effective))
+                    _schema.policy_digest(effective),
+                    content_fingerprint=prior.get("content_fingerprint"))
                 tx.bind_task(new_key, task_id)
                 tx.enqueue_work(new_key, seq, state="queued",
                                 reason="retry-authorized")

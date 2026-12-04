@@ -319,22 +319,32 @@ class IntakeService:
         An observation whose content digest (title, body, non-kit labels;
         no revision) equals the stored one changed only by the kit's own
         writes — the claim label, a comment (#83). It is not an edit:
-        active work is not flagged, and pending work's live flow override
-        moves with its refreshed fingerprint. A row with no stored digest
-        treats every change as an edit."""
+        active work is not flagged, and everything bound to pending
+        work's fingerprint moves with it in this transaction — the live
+        flow override and the context-bound gate requests. A pending
+        work whose fingerprint is an applied steer's revised criteria
+        keeps it: only the revision is refreshed. A row with no stored
+        digest treats every change as an edit."""
         work_key = work["work_key"]
         channel = env["channel"]
         if env["action"] in EDIT_ACTIONS:
             content = self.plan_binding(env)
             kit_only = work.get("content_fingerprint") == content
             if work["state"] == "pending":
-                if env["context_fingerprint"] != \
+                if kit_only and self._steered(tx, work):
+                    tx.update_work_context(
+                        work_key, work["context_fingerprint"],
+                        env["issue_revision"])
+                elif env["context_fingerprint"] != \
                         work["context_fingerprint"]:
                     tx.update_work_context(
                         work_key, env["context_fingerprint"],
                         env["issue_revision"], content_fingerprint=content)
                     if kit_only:
                         tx.rebind_flow_override(
+                            work_key, work["context_fingerprint"],
+                            env["context_fingerprint"])
+                        tx.rebind_context_gates(
                             work_key, work["context_fingerprint"],
                             env["context_fingerprint"])
                     tx.record_event(
@@ -358,6 +368,16 @@ class IntakeService:
         return {"outcome": "reconciled", "work_key": work_key,
                 "task_id": work["task_id"], "seq": seq,
                 "channel": channel}
+
+    @staticmethod
+    def _steered(tx, work) -> bool:
+        """Whether the work's fingerprint is its applied steer's revised
+        criteria (F09 ``apply_tx``), not the issue's: the lane binds the
+        steer's budgets and the control surface its ``criteria-unchanged``
+        check to it, so a kit-only change must not replace it."""
+        steer = tx.latest_steer(work["work_key"], state="applied")
+        return steer is not None and bool(work["context_fingerprint"]) \
+            and steer["criteria_fingerprint"] == work["context_fingerprint"]
 
     def plan_binding(self, env) -> str:
         """The plan binding fingerprint of an envelope's issue content:
