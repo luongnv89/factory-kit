@@ -226,6 +226,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closed values only. `run status` shows the override per item. Only
   the CLI creates one: worker result metadata, issue text, comments and
   labels never do.
+- Live cadence from `hermes cron` (#72): `tools/hermes/factory-kit-tick.sh`
+  runs `python3 -m factory_kit.run tick` as a `--no-agent` cron job. It
+  takes its settings from `factory-kit-tick.env` beside it, sets `PATH`,
+  runs from the factory-kit checkout, keeps stdout empty, logs each run to
+  a file and passes the tick's exit code through, so a tick that meets
+  another driver's run lock exits `1` `driver-already-running`. The
+  operations recipe documents setup, the cron script timeout a long lane
+  session needs, inspection, pause and removal. `watch` stays a
+  foreground tool.
 
 ### Changed
 
