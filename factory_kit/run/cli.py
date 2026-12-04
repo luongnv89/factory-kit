@@ -16,10 +16,14 @@ factory_kit.run``).
                                       [--actor LOGIN] [--reason TEXT]
     python3 -m factory_kit.run retry --repo /path --issue N
                                      [--actor LOGIN]
+    python3 -m factory_kit.run triage-confirm --repo /path --issue N
+                                              [--actor LOGIN]
+        (re-confirms an opted-in issue whose stored triage verdict is
+        ``needs-human``, so the lane dispatches it — #104)
 
 Exit codes (the setup vocabulary):
 
-    0  ok — tick ran / approved / rejected
+    0  ok — tick ran / approved / rejected / re-confirmed
     1  refused or denied — build refusal, driver already running, a
        denied decision
     2  usage error
@@ -402,6 +406,38 @@ def cmd_retry(args):
                                       "already-queued") else 1
 
 
+def cmd_triage_confirm(args):
+    """Operator re-confirmation of a ``needs-human`` triage verdict
+    (#104). The login is the credential's verified one; an ``--actor``
+    that differs from it is denied ``forged-actor``, and the login must
+    be an authorized actor. Every denial is a typed event. Recovery
+    stays the running driver's duty (see _decide)."""
+    driver = build(args, recover=False)
+    try:
+        verified = (driver.remote.actor_identity() or {}).get("login")
+    except RemoteError:
+        verified = None
+    repo_id = (driver.effective.get("identity") or {}).get("repo_id")
+    out = driver.services.triage.reconfirm(
+        repo_id, args.issue, login=args.actor or verified,
+        verified_login=verified)
+    print(json.dumps(out, indent=2, sort_keys=True, default=str))
+    return 0 if out.get("outcome") in ("reconfirmed",
+                                      "already-reconfirmed") else 1
+
+
+def _issue_number(text):
+    """An issue number: a positive integer (argparse type)."""
+    try:
+        number = int(text)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not an issue number — give a positive integer")
+    return number
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="factory-run",
@@ -465,6 +501,17 @@ def main(argv=None):
     p.add_argument("--actor", help="GitHub login (default: the "
                                    "credential's verified login)")
     p.set_defaults(func=cmd_retry)
+
+    p = sub.add_parser("triage-confirm",
+                       help="re-confirm an opted-in issue whose triage "
+                            "verdict is needs-human, so it dispatches")
+    p.add_argument("--repo", required=True)
+    p.add_argument("--board", help="kanban board slug")
+    p.add_argument("--issue", required=True, type=_issue_number,
+                   help="the issue number")
+    p.add_argument("--actor", help="GitHub login (default: the "
+                                   "credential's verified login)")
+    p.set_defaults(func=cmd_triage_confirm)
 
     args = parser.parse_args(argv)
     try:
