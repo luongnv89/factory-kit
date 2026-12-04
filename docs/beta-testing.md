@@ -75,6 +75,14 @@ driver while another holds the repository's run lock. See
 [recipes/operations.md](recipes/operations.md) for tested operational and
 recovery guidance.
 
+`watch` is for this kind of foreground check. The supported live driver is
+`python3 -m factory_kit.run tick` run by a `hermes cron` job through
+`tools/hermes/factory-kit-tick.sh`; see
+[Live cadence](recipes/operations.md#live-cadence--hermes-cron-runs-tick-72)
+for setup, the script timeout, inspection and removal. Pause that job
+before a manual `watch` pass, or one of them exits
+`driver-already-running`.
+
 To see where work stands without driving it, run:
 
 ```bash

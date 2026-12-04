@@ -299,6 +299,144 @@ python3 -m factory_kit.run override --repo /path/to/project --issue N \
   authentication does: anyone who can run the CLI under that credential
   can grant an override.
 
+## Live cadence — `hermes cron` runs `tick` (#72)
+
+The live driver runs as a `hermes cron` job, not as a long-lived
+`watch` process: Hermes owns the cadence (no second scheduler), and the
+job keeps running when the shell that created it is gone. Each run is
+one `python3 -m factory_kit.run tick`, which takes the run lock on
+`<state-dir>/run.lock`, runs the recovery pass and one driver pass, and
+exits. `watch` stays a foreground tool for smoke checks and debugging;
+do not leave it running beside the job.
+
+The job runs `tools/hermes/factory-kit-tick.sh`. It writes nothing to
+stdout, so the `--no-agent` job delivers nothing on success. The tick's
+output, plus a `start` and an `exit <code>` line per run, goes to the
+log file. The tick's exit code passes through. A non-zero exit also
+writes one line naming the code and the log to stderr, which Hermes
+records with the failed run. A missing required setting exits `2`, and
+an unusable checkout or log exits `4`, before any tick runs. Tested by
+`tests/run/test_cron_wrapper.py`.
+
+### Setup
+
+Hermes only runs scripts under `~/.hermes/scripts/`, so copy the
+wrapper there rather than symlinking it, and put its settings in
+`factory-kit-tick.env` next to it. The wrapper sources that file when it
+exists:
+
+```bash
+mkdir -p ~/.hermes/scripts
+cp tools/hermes/factory-kit-tick.sh ~/.hermes/scripts/
+cat > ~/.hermes/scripts/factory-kit-tick.env <<'EOF'
+FACTORY_KIT_CHECKOUT=/path/to/factory-kit
+FACTORY_KIT_REPO=/path/to/project
+FACTORY_KIT_PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin
+EOF
+```
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `FACTORY_KIT_CHECKOUT` | factory-kit source checkout the tick runs from | required |
+| `FACTORY_KIT_REPO` | project repository passed as `--repo` | required |
+| `FACTORY_KIT_PATH` | `PATH` for the tick; it must find `python3`, `git`, `gh`, `hermes` and the preview CLI | the gateway's `PATH`, which can be minimal under launchd |
+| `FACTORY_KIT_PYTHON` | interpreter | `python3` on that `PATH` |
+| `FACTORY_KIT_STATE_DIR` | `--state-dir` | unset: `--profile` decides |
+| `FACTORY_KIT_PROFILE` | `--profile` | unset: the CLI's `default` |
+| `FACTORY_KIT_TICK_LOG` | log file | `$HOME/.hermes/logs/factory-kit-tick.log` |
+
+Then create the job:
+
+```bash
+hermes cron create 'every 1m' --name factory-kit-tick \
+    --script factory-kit-tick.sh --no-agent --deliver local
+```
+
+One minute matches the reconciliation cadence (`NOMINAL_INTERVAL_S = 60`
+in `factory_kit/recovery/backoff.py`); a tick that lands before the
+durable watermark is due reports the reconciliation `not-due`
+(`RecoveryService.tick`).
+`--deliver local` sends failure notices nowhere either. Add
+`--failure-deliver <target>` to be told about failed runs, and expect a
+`driver-already-running` refusal to arrive as one. Without it, failed
+runs show only in `hermes cron list`, `hermes cron runs` and the log.
+Hermes runs `.sh` scripts with bash, so the wrapper needs no
+`--interpreter`, and it changes into `FACTORY_KIT_CHECKOUT` itself, so
+`--workdir` is not needed either.
+
+### Script timeout — size it above the longest tick
+
+Hermes kills a cron script's whole process tree when it outlives the
+script timeout, which is global, not per job: `HERMES_CRON_SCRIPT_TIMEOUT`
+in the gateway's environment, else `cron.script_timeout_seconds` in the
+Hermes config (read at each run), else 3600 s. A tick killed during a
+lane session stops writing heartbeats; the next tick's recovery pass
+fences the attempt after `HEARTBEAT_TIMEOUT_S = 60` s and, with no live
+handle to terminate it, quarantines the work (`termination-uncertain`),
+which needs an operator.
+
+A tick dispatches at most one work item, but that dispatch runs its
+role sessions back to back (plan when the stage is enabled, then
+implementation and review, repeated up to
+`limits.implementation_attempts`), and each session may wait up to
+`limits.active_worker_minutes` × 60 + 600 s (4200 s with the defaults)
+before it times out. Set the timeout above that per-session bound times
+the sessions one dispatch can run, plus margin for the post-lane stages:
+
+```bash
+hermes config get cron.script_timeout_seconds
+hermes config set cron.script_timeout_seconds <seconds>
+```
+
+### Overlapping runs
+
+A long lane session does not stack ticks. Hermes skips a fire while the
+same job's previous run is still in flight. Any other driver — a manual
+`tick` or `watch`, or a second job on the same state directory — meets
+the run lock: the later `tick` exits `1` with
+`✗ driver-already-running: another driver holds <state-dir>/run.lock`
+before it builds anything, and the wrapper passes that `1` through.
+Tested by `tests/run/test_driver.py` (`TestRunLock`) and
+`tests/run/test_cron_wrapper.py`.
+
+### Inspection
+
+```bash
+hermes cron list                     # the job, its id, schedule and last state
+hermes cron runs --limit 20 <job_id> # recent runs and their outcomes
+hermes cron status                   # the cron scheduler's state
+hermes cron doctor                   # Hermes's cron checks
+tail -f ~/.hermes/logs/factory-kit-tick.log
+python3 -m factory_kit.run status --repo /path/to/project
+```
+
+`run status` is read-only and never takes the run lock, so it is safe
+while a tick runs.
+
+### Pause, resume and removal
+
+```bash
+hermes cron pause <job_id>
+hermes cron resume <job_id>
+```
+
+Pausing stops new fires and leaves a running tick alone. Pause the job
+before running `watch` or a manual `tick` by hand.
+
+To remove the job, pause it first and wait for the running tick to end:
+the log's last line is `exit <code>`, and `hermes cron runs <job_id>`
+shows no run in flight. Then remove the job and the copied files:
+
+```bash
+hermes cron remove <job_id>
+rm ~/.hermes/scripts/factory-kit-tick.sh ~/.hermes/scripts/factory-kit-tick.env
+```
+
+`hermes cron remove` on a job with a run in flight stops that run, and
+so does `hermes cron cancel <job_id>`. Both kill the tick's process
+tree, and a lane session in it ends in quarantine, as a script timeout
+does.
+
 ## Troubleshooting quick table
 
 | Symptom | Check | Honest outcome |
@@ -314,3 +452,6 @@ python3 -m factory_kit.run override --repo /path/to/project --issue N \
 | Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
 | Work shows `awaiting plan approval` | the plan comment on the issue and the `plan-approval` request id in `status` | approve or reject the request; an issue edit asks again for the new plan |
 | Work parked `gate-lapsed:<gate>:policy-changed` | the manifest's policy digest moved | `setup upgrade`, `setup migrate`, then `setup readiness`; approve the new gate request |
+| Cron tick run fails with exit 1 | the tick log's last lines | `driver-already-running`: another driver holds the run lock — stop the manual `watch`/`tick`; any other refusal names its reason |
+| Work quarantined `termination-uncertain` after a long session | the tick log ends without an `exit` line; `hermes cron runs` shows a timeout or cancel | the cron script timeout killed the tick — raise `cron.script_timeout_seconds` above the longest tick; the quarantined work needs the explicit operator `resolved` in the vocabulary table above |
+| Cron job runs but nothing in the log | `hermes cron runs <job_id>` stderr | exit `2`: a missing setting in `factory-kit-tick.env`; exit `4`: unusable checkout or log path |
