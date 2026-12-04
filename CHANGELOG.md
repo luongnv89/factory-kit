@@ -160,6 +160,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<!-- factory-kit:plan v1 -->`, with the digest on the second line.
   Adds the `plan_comment_upserted` event kind. With the stage disabled
   (the default), the lane is unchanged.
+- Plan approval (#108, part 3 of #82): `flow.stages.plan.approval` takes
+  `auto` (the default, no request) or `operator`. Under `operator` the work
+  waits in `awaiting-gate` after the plan is recorded, on a one-use request
+  of the reserved gate `plan-approval`, which any
+  `authorization.github_actors` login decides with `run approve`/`reject
+  --request gate-…`. The request binds the plan id, digest and binding
+  fingerprint; an issue edit, a steer or a newer plan retires it in the
+  same commit (new gate invalidation reasons `steered` and
+  `plan-superseded`), and the next plan is asked for again. A rejection or
+  an expiry parks the work. A restart resumes the hold with the same
+  request, or implements once after an approval, without planning again.
+  With the plan stage on, the gates before `implement` are checked after
+  the plan, before every implementation attempt, against the plan's file
+  list (a directory entry or a pattern entry fails closed, and
+  `max_changed_files` always applies). A declared
+  `flow.gates.plan-approval` fails validation. `gate_requests` gains
+  nullable plan columns, migrated in place. `run status` marks the work
+  `awaiting plan approval`. A manifest that does not set the key keeps its
+  digests.
 
 ### Changed
 
