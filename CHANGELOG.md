@@ -179,6 +179,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nullable plan columns, migrated in place. `run status` marks the work
   `awaiting plan approval`. A manifest that does not set the key keeps its
   digests.
+- Out-of-plan review findings (#109, part 4 of #82): when the driver
+  records the review for a head and the work has a live plan, each file
+  changed from the base that no plan entry matches (an exact path, a
+  `factory_kit.policy.globs` glob, or a directory) becomes an
+  `out-of-plan: <path>` finding in the review record. These findings come
+  before the reviewer's, within the same 20-finding and 300-character caps.
+  They are reported only and block nothing. The pure comparison is
+  `factory_kit.execution.plan.out_of_plan`. With the plan stage disabled,
+  no live plan, or an unreadable diff, the findings are the reviewer's.
 
 ### Changed
 

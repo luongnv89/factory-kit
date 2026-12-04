@@ -48,6 +48,7 @@ from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
+from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
 from factory_kit.notifications.outbox import NotificationService
@@ -674,8 +675,12 @@ class Driver:
                            "outcome": "parked",
                            "reason": "review-verdict-missing"})
             return False
-        findings = [str(f)[:300]
-                    for f in (metadata.get("findings") or [])][:20]
+        # Out-of-plan files (#109) go first so the reviewer's own list
+        # cannot push them past the cap; both share the 20 x 300 caps.
+        findings = [str(f)[:300] for f in (
+            self._out_of_plan_findings(ctx["work"], ctx["workspace"],
+                                       head)
+            + list(metadata.get("findings") or []))][:20]
         artifacts = []
         if info.get("kanban_task_id"):
             artifacts.append({"kind": "kanban-task",
@@ -698,6 +703,29 @@ class Driver:
         self._log(f"review recorded for {work_key} "
                   f"(verdict {verdict})")
         return True
+
+    def _out_of_plan_findings(self, work, workspace, head):
+        """One ``out-of-plan: <path>`` finding per file changed at
+        ``head`` that no entry of the live plan matches (#109). None
+        when the flow has no plan stage, the work has no live plan for
+        its generation, or the diff cannot be read: the review record
+        is then exactly the reviewer's. Reported only, never a hold."""
+        if self.effective is None or \
+                _plan.PLAN_ROLE not in _config_flow.sequence(self.effective):
+            return []
+        live = self.store.live_plan(work["work_key"],
+                                    generation=work.get("generation"))
+        if live is None or live.get("plan") is None:
+            return []
+        listing = self._diff_listing(workspace, head)
+        if listing is None:
+            return []
+        try:
+            paths = _plan.out_of_plan(listing[0], live.get("files") or ())
+        except (TypeError, ValueError):
+            return []
+        return [_plan.OUT_OF_PLAN_FINDING.format(path=path)
+                for path in paths]
 
     def _stage_publish(self, ctx, stages):
         """(c) — publish branch + PR through the serialized broker."""
