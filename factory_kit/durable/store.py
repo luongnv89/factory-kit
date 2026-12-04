@@ -2097,6 +2097,35 @@ class IntakeStore:
             " ORDER BY created_at").fetchall()
         return [self._intent_row(r) for r in rows]
 
+    def issue_intent_rows(self, operations, *, repo_id=None):
+        """Intents of ``operations`` with their work row's ``repo_id``,
+        ``issue`` and ``state`` (as ``work_state``), oldest first
+        (#83). A claim belongs to an issue, not to one work key: a retry
+        mints a new key for the same issue."""
+        ops = list(operations)
+        cols = ("intent_id", "work_key", "seq", "task_id", "generation",
+                "authority_key", "repo_id", "operation",
+                "expected_revision", "target", "actor_ref",
+                "claim_expires_epoch", "state", "reason", "remote_ref",
+                "detail", "created_at", "updated_at")
+        sql = ("SELECT " + ",".join(f"p.{c}" for c in cols) +
+               ", w.repo_id, w.issue, w.state"
+               " FROM publication_intents p"
+               " JOIN work w ON w.work_key = p.work_key"
+               f" WHERE p.operation IN ({','.join('?' * len(ops))})")
+        params = ops
+        if repo_id is not None:
+            sql += " AND w.repo_id = ?"
+            params = ops + [repo_id]
+        out = []
+        for row in self._q(sql + " ORDER BY p.created_at, p.rowid",
+                           params).fetchall():
+            intent = self._intent_row(row[:18])
+            intent.update({"work_repo_id": row[18], "issue": row[19],
+                           "work_state": row[20]})
+            out.append(intent)
+        return out
+
     @staticmethod
     def _intent_row(row):
         if row is None:
