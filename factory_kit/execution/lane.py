@@ -1076,6 +1076,11 @@ class ExecutionLane:
         ``None``. A re-review after a fix must have read the fix head."""
         work_key, generation = work["work_key"], work["generation"]
         verdict = result["verdict"]
+        if verdict not in ("approved", "completed", "changes-requested",
+                           "rejected"):
+            # A failed or blocked review reported nothing to settle: it
+            # parks review-<verdict>, never a head or findings mismatch.
+            return None
         open_rows = self.store.open_findings(work_key, generation)
         try:
             report = _findings.parse_review(result.get("metadata"), verdict)

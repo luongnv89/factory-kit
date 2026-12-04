@@ -21,6 +21,7 @@ the parsers: tests/execution/test_findings.py.)
 Run:  python3 -m unittest tests.execution.test_lane_findings -v
 """
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -295,6 +296,21 @@ class TestReReviewAndGate(FindingsLane):
                 self.assertEqual(self._roles(work_key),
                                  ["implementation", "review"])
 
+    def test_a_failed_or_blocked_re_review_parks_with_its_verdict(self):
+        for verdict in ("failed", "blocked"):
+            for metadata in (None, {"reviewed_sha": SHA_A,
+                                    "structured_findings": "garbage"}):
+                with self.subTest(verdict=verdict, metadata=metadata):
+                    self.setUp()
+                    work_key = self._run(fixing, [
+                        changes_requested(sha=SHA_A),
+                        WorkerResult(verdict=verdict, metadata=metadata)])
+                    self.assertEqual(
+                        self.store.get_work(work_key)["parked_reason"],
+                        f"review-{verdict}")
+                    self.assertEqual(self._status(work_key),
+                                     {"F1": "disposed"})
+
     def test_resolving_an_unknown_id_parks(self):
         work_key = self._run(fixing, [changes_requested(sha=SHA_A),
                                       resolving_review("F7")])
@@ -412,6 +428,36 @@ class TestFindingsStore(FindingsLane):
         tables = self.store.export_history(authority)["tables"]
         self.assertEqual([r["finding_id"]
                           for r in tables["review_findings"]], ["F1"])
+
+    def test_default_export_drops_the_free_text_columns(self):
+        from factory_kit.privacy import export as privacy_export
+        work_key = self._accept(84)
+        self._round(work_key, "r1", [FINDING])
+        self.store.dispose_findings(
+            work_key, generation=1, attempt_id="a1", head_sha=FIX_SHA,
+            dispositions={"F1": {"disposition": "declined", "commit": None,
+                                 "test": None,
+                                 "reason": "out of scope for this issue"}})
+        authority = self.store.get_work(work_key)["authority_key"]
+        out = privacy_export.history_export(self.store, authority)
+        [row] = out["tables"]["review_findings"]
+        for col in ("path", "evidence", "disposition_test",
+                    "disposition_reason"):
+            self.assertNotIn(col, row)
+        for col in ("finding_id", "severity", "category", "line",
+                    "head_sha", "status", "disposition"):
+            self.assertIn(col, row)
+        text = json.dumps(out)
+        self.assertNotIn(FINDING["evidence"], text)
+        self.assertNotIn("out of scope for this issue", text)
+        self.assertEqual(out["secret_scan"], "clean")
+        expanded = privacy_export.history_export(self.store, authority,
+                                                 expanded=True)
+        [row] = expanded["tables"]["review_findings"]
+        self.assertEqual(row["path"], FINDING["path"])
+        self.assertEqual(row["evidence"], FINDING["evidence"])
+        self.assertEqual(row["disposition_reason"],
+                         "out of scope for this issue")
 
 
 if __name__ == "__main__":
