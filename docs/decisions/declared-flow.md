@@ -105,7 +105,10 @@ flow:
   stored for the issue's current title and body, and denies it
   `permission-prose` until then. The #104 hold then keeps the work back
   until an operator runs `triage-confirm`. With triage disabled, intake
-  denies every hit as before.
+  denies every hit as before, and the reconcile poll raises an
+  `intake-permission-prose` operator alert naming the issue and the rule
+  (#69). The descriptive-word rules `bypass` and `disable-gates` ignore
+  fenced code blocks and blockquotes; the grant rules do not.
 
 - **Operator flow override (#92).** The only way off the declared flow
   for one task is `run override --skip triage[,plan]`

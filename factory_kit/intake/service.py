@@ -378,8 +378,17 @@ class IntakeService:
             "work_rejected", delivery_id=env["delivery_id"],
             reason=reason, config_digest=self._config_digest(env["repo_id"]),
             detail=detail or f"channel={env['channel']}")
-        return {"outcome": "denied", "reason": reason, "seq": seq,
-                "channel": env["channel"]}
+        ack = {"outcome": "denied", "reason": reason, "seq": seq,
+               "channel": env["channel"]}
+        if reason == "permission-prose":
+            # #69: what the recovery poll needs to tell the operator —
+            # the rule name (already the event detail), where it hit and
+            # a content-only digest that keys the alert. Never body text.
+            ack.update(rule=detail, repo_id=env["repo_id"],
+                       issue=env["issue"],
+                       digest=_content_digest(env.get("issue_title"),
+                                              env.get("issue_body")))
+        return ack
 
     def _evaluate_gate(self, env):
         """Transport + registration denies (before any work lookup):

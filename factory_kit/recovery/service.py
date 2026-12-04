@@ -55,7 +55,9 @@ import json
 import time
 import uuid
 
+from factory_kit.config import flow as _flow
 from factory_kit.execution.limits import HEARTBEAT_TIMEOUT_S, TERMINAL_WORK_STATES
+from factory_kit.intake.envelope import PERMISSION_PROSE_RULES
 from factory_kit.intake.reconcile import reconcile_observations
 from factory_kit.intake.service import IntakeUnavailable
 from factory_kit.publication.remote import RemoteError
@@ -167,7 +169,7 @@ class RecoveryService:
     # ------------------------------------------------------------------ #
 
     def _notify(self, kind, identity, severity, detail=None,
-                work_key=None):
+                work_key=None, repo_id=None):
         """Persist the alert row (deduplicated) then best-effort emit to
         the operator channel. The durable row is the *local* visibility —
         a Telegram outage can lose the push but never the record, and a
@@ -184,7 +186,8 @@ class RecoveryService:
             try:
                 work = self.store.get_work(work_key) \
                     if work_key else None
-                destination = self._notification_destination(work)
+                destination = self._notification_destination(
+                    work, repo_id=repo_id)
                 if destination is not None:
                     notifier.notify(
                         kind, identity, severity,
@@ -214,12 +217,15 @@ class RecoveryService:
             self._notify_failures += 1
         return result
 
-    def _notification_destination(self, work):
+    def _notification_destination(self, work, repo_id=None):
         """The authorized destination reference for the work's repo —
         the first allowlisted ``telegram_chats`` entry (CFG02 restricted
-        form). ``None`` when no destination is configured: nothing is
-        enqueued rather than inventing a destination."""
-        effective = self.configs.get(work["repo_id"]) if work else None
+        form). Without a work row, ``repo_id`` names the repo (an
+        intake denial has no work yet, #69). ``None`` when no
+        destination is configured: nothing is enqueued rather than
+        inventing a destination."""
+        repo = work["repo_id"] if work else repo_id
+        effective = self.configs.get(repo) if repo else None
         chats = ((effective or {}).get("authorization") or {}).get(
             "telegram_chats") or []
         return f"telegram:{chats[0]}" if chats else None
@@ -646,6 +652,7 @@ class RecoveryService:
                 for ack in self._deliver_observations(
                         issues, source, now):
                     self._classify_ack(ack, report)
+                    self._alert_permission_prose(ack)
             except RemoteError as exc:
                 note_failure("poll", exc)
             except IntakeUnavailable as exc:
@@ -706,6 +713,7 @@ class RecoveryService:
                 report["denied"].append(
                     {"issue": work["issue"],
                      "reason": ack.get("reason")})
+                self._alert_permission_prose(ack)
 
         # c — pending publication intents: identity-keyed rediscovery
         #     of remote effects (A2). A remote error aborts the
@@ -833,6 +841,45 @@ class RecoveryService:
             delivery_id=delivery_id)
         return self.intake.deliver(fields)
 
+    def _alert_permission_prose(self, ack):
+        """Tell the operator an issue was denied ``permission-prose``
+        (#69), so the author can rephrase instead of seeing the opt-in
+        do nothing.
+
+        The alert carries the issue number and the rule name, never the
+        matched text: the rule must be one of
+        :data:`~factory_kit.intake.envelope.PERMISSION_PROSE_RULES`, and
+        the detail is a fixed template. Its identity binds the
+        content-only digest of title and body, so an unchanged issue
+        re-denied on every poll alerts once, comments and label changes
+        included, while an edit that hits a rule again alerts again.
+
+        With the ``triage`` stage enabled no alert is raised: the triage
+        pass takes the hit over and its comment names the rule (#105)."""
+        if ack.get("outcome") != "denied" or \
+                ack.get("reason") != "permission-prose":
+            return None
+        rule = ack.get("rule")
+        repo_id = ack.get("repo_id")
+        issue = ack.get("issue")
+        digest = ack.get("digest")
+        if rule not in PERMISSION_PROSE_RULES or \
+                not isinstance(repo_id, str) or type(issue) is not int \
+                or not isinstance(digest, str):
+            return None
+        effective = self.configs.get(repo_id)
+        if effective is None:
+            return None
+        if "triage" in _flow.sequence(effective):
+            return None
+        return self._notify(
+            "intake-permission-prose",
+            f"{repo_id}#{issue}:{rule}:{digest[:16]}", "medium",
+            f"Issue #{issue} was not accepted: permission-prose rule "
+            f"`{rule}` matched. Rephrase the issue body, or put "
+            f"descriptive copy in a fenced or quoted block.",
+            repo_id=repo_id)
+
     @staticmethod
     def _classify_ack(ack, report):
         outcome = ack.get("outcome")
@@ -847,8 +894,10 @@ class RecoveryService:
                 {"work_key": ack.get("work_key"),
                  "reason": ack.get("reason")})
         else:
-            report["denied"].append({"reason": ack.get("reason"),
-                                     "outcome": outcome})
+            entry = {"reason": ack.get("reason"), "outcome": outcome}
+            if ack.get("rule") in PERMISSION_PROSE_RULES:
+                entry["rule"] = ack["rule"]
+            report["denied"].append(entry)
 
     def _check_linked_pr(self, work, source, report):
         """Re-read the work's linked remote identity — human movement
