@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factory_kit.publication.remote import (  # noqa: E402
-    GhCliRemote, RemoteError)
+    GhCliRemote, LabelRefused, RemoteAmbiguity, RemoteError)
 
 REPO = "luongnv89/factory-kit-website"
 REPO_ID = "R_kgDOx"
@@ -134,6 +134,122 @@ class TestGhCliRemote(unittest.TestCase):
             self.assertEqual(exc.retry_after, 42.0)
         else:
             self.fail("expected RemoteError")
+
+
+MARKER = "<!-- factory-kit:triage v1 -->"
+BODY = MARKER + "\n### factory-kit triage\n"
+
+
+class GhApiRunner:
+    """Routes ``gh api`` calls by method and path (#103)."""
+
+    def __init__(self, comments=(), login="factory-bot", created=None,
+                 fail=None):
+        self.calls = []
+        self.comments = list(comments)
+        self.login = login
+        self.created = created if created is not None else {"id": 777}
+        self.fail = fail or {}
+
+    def __call__(self, argv, cwd=None, timeout=None):
+        argv = [str(a) for a in argv]
+        self.calls.append(argv)
+        method = argv[argv.index("-X") + 1] if "-X" in argv else "GET"
+        path = argv[4] if argv[2] == "-X" else argv[2]
+        if (method, path.rsplit("/", 1)[-1]) in self.fail:
+            stderr = self.fail[(method, path.rsplit("/", 1)[-1])]
+            return Proc("", stderr, 1)
+        if path == "user":
+            return Proc(json.dumps({"login": self.login}))
+        if method == "GET" and path.endswith("/comments"):
+            return Proc("".join(json.dumps(c) + "\n"
+                                for c in self.comments))
+        if method == "POST" and path.endswith("/comments"):
+            return Proc(json.dumps(self.created))
+        return Proc("{}")
+
+
+class TestIssueWrites(unittest.TestCase):
+    """#103 — the comment upsert and the triage label write."""
+
+    def _remote(self, runner):
+        return GhCliRemote(REPO_ID, REPO, runner=runner)
+
+    def test_creates_when_no_own_marked_comment(self):
+        runner = GhApiRunner(comments=[
+            {"id": 1, "author": "mallory", "body": BODY},
+            {"id": 2, "author": "factory-bot", "body": "hi\n" + MARKER}])
+        out = self._remote(runner).upsert_issue_comment(7, MARKER, BODY)
+        self.assertEqual(out, {"id": "777", "outcome": "created"})
+        listing = runner.calls[1]
+        self.assertEqual(listing[:3], ["gh", "api",
+                                       f"repos/{REPO}/issues/7/comments"])
+        self.assertIn("--paginate", listing)
+        post = runner.calls[-1]
+        self.assertEqual(post[:5], ["gh", "api", "-X", "POST",
+                                    f"repos/{REPO}/issues/7/comments"])
+        self.assertEqual(post[post.index("-f") + 1], f"body={BODY}")
+        self.assertNotIn("-F", post)
+
+    def test_edits_own_comment_in_place(self):
+        runner = GhApiRunner(comments=[
+            {"id": 41, "author": "factory-bot", "body": MARKER + "\nold"}])
+        out = self._remote(runner).upsert_issue_comment(
+            7, MARKER, BODY, comment_id="41")
+        self.assertEqual(out, {"id": "41", "outcome": "updated"})
+        patch = runner.calls[-1]
+        self.assertEqual(patch[:5], ["gh", "api", "-X", "PATCH",
+                                     f"repos/{REPO}/issues/comments/41"])
+        self.assertEqual(patch[patch.index("-f") + 1], f"body={BODY}")
+
+    def test_unchanged_body_sends_no_write(self):
+        runner = GhApiRunner(comments=[
+            {"id": 41, "author": "factory-bot", "body": BODY}])
+        out = self._remote(runner).upsert_issue_comment(7, MARKER, BODY)
+        self.assertEqual(out["outcome"], "unchanged")
+        self.assertFalse(any("-X" in c for c in runner.calls))
+
+    def test_create_without_id_is_ambiguous(self):
+        runner = GhApiRunner(created={})
+        with self.assertRaises(RemoteAmbiguity):
+            self._remote(runner).upsert_issue_comment(7, MARKER, BODY)
+
+    def test_marker_and_body_are_checked(self):
+        remote = self._remote(GhApiRunner())
+        with self.assertRaises(ValueError):
+            remote.upsert_issue_comment(7, "not a marker", BODY)
+        with self.assertRaises(ValueError):
+            remote.upsert_issue_comment(7, MARKER, "no marker line")
+
+    def test_label_write_argv(self):
+        runner = GhApiRunner()
+        allowed = ["triage:agent-ready", "triage:needs info"]
+        self._remote(runner).write_triage_labels(
+            7, add=["triage:agent-ready"], remove=["triage:needs info"],
+            allowed=allowed)
+        add, remove = runner.calls
+        self.assertEqual(add, ["gh", "api", "-X", "POST",
+                               f"repos/{REPO}/issues/7/labels", "-f",
+                               "labels[]=triage:agent-ready"])
+        self.assertEqual(remove, ["gh", "api", "-X", "DELETE",
+                                  f"repos/{REPO}/issues/7/labels/"
+                                  "triage%3Aneeds%20info"])
+
+    def test_removing_an_absent_label_is_not_an_error(self):
+        runner = GhApiRunner(fail={("DELETE", "triage%3Aneeds-info"):
+                                   "HTTP 404: Label does not exist"})
+        self._remote(runner).write_triage_labels(
+            7, remove=["triage:needs-info"],
+            allowed=["triage:needs-info"])
+
+    def test_label_write_refuses_opt_in_before_any_call(self):
+        runner = GhApiRunner()
+        for kw in ({"add": ["factory-kit"]}, {"remove": ["Factory-Kit"]},
+                   {"add": ["triage:other"]}):
+            with self.assertRaises(LabelRefused):
+                self._remote(runner).write_triage_labels(
+                    7, allowed=["factory-kit", "triage:agent-ready"], **kw)
+        self.assertEqual(runner.calls, [])
 
 
 if __name__ == "__main__":

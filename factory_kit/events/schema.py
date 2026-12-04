@@ -40,6 +40,8 @@ __all__ = [
     "GATE_DECISION_REASONS",
     "GATE_DECISION_OUTCOMES",
     "GATE_BINDINGS",
+    "TRIAGE_ENGINE_CAUSES",
+    "TRIAGE_COMMENT_OUTCOMES",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -121,6 +123,14 @@ GATE_DECISION_REASONS = (
     "state-expired",
     "state-invalidated",
 ) + GATE_INVALIDATION_REASONS
+
+#: Why a triage verdict's answers are all ``unknown`` (#103) — mirrors
+#: :data:`factory_kit.triage.engine.CAUSES`.
+TRIAGE_ENGINE_CAUSES = ("engine-error", "engine-timeout",
+                        "engine-unparseable")
+
+#: What the triage comment upsert did (#103).
+TRIAGE_COMMENT_OUTCOMES = ("created", "updated", "unchanged")
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -395,11 +405,24 @@ EVENT_SCHEMAS = {
     # null), the integer duplicate candidate, the configured engine
     # name and the title/body digest. The question text, the issue
     # text and any model free text are never recorded.
+    # #103 adds ``cause``: why every answer is ``unknown`` (the engine
+    # failed, timed out or replied with something that is not a closed
+    # value); null when the engine answered.
     "triage_verdict_recorded": {
         "required": ("issue", "verdict", "injection", "engine_ref",
                      "issue_digest"),
         "nullable": ("in_scope", "clear", "acceptance_criteria",
-                     "duplicate", "duplicate_candidate", "size"),
+                     "duplicate", "duplicate_candidate", "size", "cause"),
+        "enums": {"cause": TRIAGE_ENGINE_CAUSES},
+    },
+    # Issue #103 — the kit's one triage comment on an issue was created,
+    # edited in place or found unchanged, and its label written. Closed
+    # values only: the comment id, the verdict, the configured label name
+    # and the title/body digest the comment was written for.
+    "triage_comment_upserted": {
+        "required": ("issue", "comment_id", "outcome", "verdict", "label",
+                     "issue_digest"),
+        "enums": {"outcome": TRIAGE_COMMENT_OUTCOMES},
     },
 }
 

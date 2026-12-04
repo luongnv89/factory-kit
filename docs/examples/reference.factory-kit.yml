@@ -158,6 +158,10 @@ endpoint:
 #     An enabled triage stage needs the optional runtime.roles.triage
 #     role and issue-triage in skills.approved. Declaring none of these
 #     keys keeps the manifest's policy digest unchanged.
+#     Enabled (#103), the reconcile poll triages new and edited open
+#     issues, keeps one triage comment per issue up to date in place and
+#     applies the verdict's label. An engine error, timeout or
+#     unparseable reply answers unknown and routes to needs-human.
 #   - flow.gates (#89) names who must approve before a stage when a
 #     change matches. Each gate is a named map with these keys:
 #       paths — non-empty list of globs over the changed files. "**" as

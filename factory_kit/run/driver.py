@@ -58,6 +58,8 @@ from factory_kit.publication import (
 from factory_kit.publication.remote import RemoteError
 from factory_kit.recovery import RecoveryService
 from factory_kit.run import flow as _run_flow
+from factory_kit.triage import engine as _triage_engine
+from factory_kit.triage.service import TriageService, triage_stage
 from factory_kit.verification import VerificationService
 from factory_kit.verification.contract import contract_from_effective
 
@@ -117,16 +119,28 @@ def _err_tail(exc):
 def compose(*, store, registrations, effective, worker, remote,
             preview_port, issue_source, workspace_root, readings=None,
             signing_secret=None, opt_in_label="factory-kit",
-            transport=None, alert_sink=None, now=None):
+            transport=None, alert_sink=None, now=None,
+            triage_engine=None):
     """The ``World._build_services`` composition over the supplied
     ports — the single place services wire so tests and the CLI build
     identical objects. ``factory_actors`` is empty: operator and kit
-    share the one GitHub login in this deployment."""
+    share the one GitHub login in this deployment.
+
+    The triage pass (#103) rides the recovery service's open-issue poll
+    with the engine ``flow.stages.triage.engine`` selects
+    (``triage_engine`` overrides it for tests). It does nothing while
+    the stage is disabled; enabled, its configured labels join the
+    intake's kit labels so the kit's own triage label never retires a
+    plan."""
     now = now or time.time
     cfgs = {effective["identity"]["repo_id"]: effective}
+    stage = triage_stage(effective)
+    kit_labels = tuple(stage["labels"].values()) \
+        if stage.get("enabled") is True else ()
     intake = intake_service.IntakeService(
         store, registrations, cfgs, signing_secret=signing_secret,
-        opt_in_label=opt_in_label, factory_actors=())
+        opt_in_label=opt_in_label, factory_actors=(),
+        kit_labels=kit_labels)
     approval = ApprovalService(store, registrations, cfgs, now=now,
                                alert_sink=alert_sink)
     # Declared flow gates (#99): their own approval track, never a
@@ -146,15 +160,19 @@ def compose(*, store, registrations, effective, worker, remote,
         store, transport or _null_transport, configs=cfgs, now=now)
     broker = PublicationBroker(store, remote, registrations, effective,
                                clock=now, alert_sink=alert_sink)
+    triage = TriageService(
+        store, registrations, cfgs, remote=remote,
+        engine=triage_engine if triage_engine is not None else
+        _triage_engine.engine_for(effective, worker=worker, clock=now))
     recovery = RecoveryService(
         store, registrations, cfgs, intake=intake, lane=lane,
         broker=broker, verification=verifier, preview=preview,
         merge=merge, issue_source=issue_source, remote=remote, now=now,
-        alert_sink=alert_sink, notifier=notifier)
+        alert_sink=alert_sink, notifier=notifier, triage=triage)
     return SimpleNamespace(
         intake=intake, approval=approval, gates=gates, verifier=verifier,
         preview=preview, lane=lane, merge=merge, notifier=notifier,
-        broker=broker, recovery=recovery)
+        broker=broker, recovery=recovery, triage=triage)
 
 
 class Driver:

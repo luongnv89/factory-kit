@@ -19,6 +19,13 @@ Two implementations ship:
 - :class:`ScriptedRemote` — the deterministic fixture port: in-memory
   branches/pulls plus injectable faults (crash-after-create, ambiguous
   reads, identity drift) so the crash/ambiguity criteria test honestly.
+
+Issue #103 adds the kit's first issue writes, both for triage and both
+narrow by construction: :meth:`RemotePort.upsert_issue_comment` edits the
+kit's own marked comment in place or creates it once (#82's plan
+comment reuses it), and :meth:`RemotePort.write_triage_labels` adds or
+removes configured triage labels only and refuses the opt-in label —
+triage recommends, it can never opt an issue in (#68).
 """
 
 from __future__ import annotations
@@ -26,13 +33,19 @@ from __future__ import annotations
 import json as _json
 import re
 import subprocess
+import urllib.parse
+
+from factory_kit.triage.questions import OPT_IN_LABEL
 
 __all__ = [
     "RemoteError",
     "RemoteAmbiguity",
+    "LabelRefused",
     "RemotePort",
     "GhCliRemote",
     "ScriptedRemote",
+    "check_comment_marker",
+    "check_triage_labels",
 ]
 
 
@@ -56,6 +69,76 @@ class RemoteAmbiguity(RemoteError):
     landed (crash-after-create, timed-out response). An ambiguous
     outcome must be reconciled by identity, never retried blindly (A5).
     """
+
+
+class LabelRefused(ValueError):
+    """A label write the port will not send: the opt-in label, or a
+    label outside the configured triage set. A caller defect, never a
+    remote answer — so not a :class:`RemoteError`."""
+
+
+#: A comment marker: one hidden HTML comment of plain characters.
+_MARKER_RE = re.compile(r"^<!-- [A-Za-z0-9:._ -]{1,80} -->$")
+
+
+def check_comment_marker(marker, body):
+    """Refuse a marker that is not a plain hidden HTML comment, or a body
+    whose first line is not that marker."""
+    if not isinstance(marker, str) or not _MARKER_RE.match(marker):
+        raise ValueError("comment marker must be a plain hidden "
+                         "HTML comment")
+    if not isinstance(body, str) or body.split("\n", 1)[0] != marker:
+        raise ValueError("comment body must start with its marker line")
+
+
+def check_triage_labels(add, remove, allowed, *, opt_in=OPT_IN_LABEL):
+    """Validate a triage label write; returns ``(add, remove)`` as
+    lists. Every label must be a configured triage label (``allowed``,
+    compared case-insensitively as GitHub does), and none may be the
+    opt-in label — whatever ``allowed`` says. Raises
+    :class:`LabelRefused`."""
+    allowed_keys = {str(a).strip().casefold() for a in allowed or ()
+                    if isinstance(a, str) and a.strip()}
+    blocked = str(opt_in or "").strip().casefold()
+    out = []
+    for group in (add, remove):
+        labels = [group] if isinstance(group, str) else list(group or ())
+        for label in labels:
+            if not isinstance(label, str) or not label.strip():
+                raise LabelRefused("label must be a non-empty name")
+            key = label.strip().casefold()
+            if key == blocked:
+                raise LabelRefused(
+                    "the opt-in label is never a triage label write")
+            if key not in allowed_keys:
+                raise LabelRefused(
+                    "only configured triage labels may be written")
+        out.append(labels)
+    return out[0], out[1]
+
+
+def _first_line(body):
+    """A comment's first line, tolerant of the CRLF a web-UI edit leaves
+    behind, so an edited kit comment is still found by its marker."""
+    return str(body or "").split("\n", 1)[0].rstrip("\r").strip()
+
+
+def _own_marked(rows, marker, login, comment_id=None):
+    """The kit's own comment carrying ``marker`` as its first line:
+    authored by ``login`` (anyone can paste a marker), preferring the
+    stored ``comment_id``, else the oldest. ``None`` when there is
+    none."""
+    own = [r for r in rows
+           if login and r.get("author") == login
+           and _first_line(r.get("body")) == marker]
+    if not own:
+        return None
+    if comment_id is not None:
+        for row in own:
+            if str(row.get("id")) == str(comment_id):
+                return row
+    return min(own, key=lambda r: int(r["id"]) if str(r["id"]).isdigit()
+               else 0)
 
 
 class RemotePort:
@@ -134,6 +217,27 @@ class RemotePort:
         (F12 A7)."""
         raise NotImplementedError
 
+    def upsert_issue_comment(self, issue, marker, body, *,
+                             comment_id=None) -> dict:
+        """Keep one kit comment on ``issue`` (#103): find the kit's own
+        comment whose first line is ``marker`` — authored by
+        :meth:`actor_identity`'s login, so a pasted marker never counts —
+        and edit it in place when its body differs, or create it once.
+        ``comment_id`` is the stored id, preferred when it is still
+        there; the marker lookup is the authority, so a create whose
+        response was lost is found, not repeated. Returns ``{"id",
+        "outcome"}`` with outcome ``created``/``updated``/``unchanged``."""
+        raise NotImplementedError
+
+    def write_triage_labels(self, issue, *, add=(), remove=(),
+                            allowed=()) -> dict:
+        """Add and remove triage labels on ``issue`` (#103). Every label
+        must be in ``allowed`` — the configured triage labels — and the
+        opt-in label is refused whatever ``allowed`` holds
+        (:func:`check_triage_labels`, :class:`LabelRefused`). Removing a
+        label the issue does not carry is not an error."""
+        raise NotImplementedError
+
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
         """The one supported merge effect (Task 3.3 / F12): a
         conditional merge that applies only when the remote head still
@@ -190,6 +294,14 @@ class GhCliRemote(RemotePort):
         self._runner = runner
 
     def _run(self, argv) -> dict:
+        stdout = self._exec(argv)
+        try:
+            return _json.loads(stdout or "{}")
+        except ValueError:
+            return {"raw": stdout.strip()}
+
+    def _exec(self, argv) -> str:
+        """One subprocess call; its stdout. Errors map as in :meth:`_run`."""
         try:
             if self._runner is not None:
                 proc = self._runner(argv, cwd=self.cwd,
@@ -208,10 +320,7 @@ class GhCliRemote(RemotePort):
                 f"{' '.join(argv[:2])} exited {proc.returncode}: "
                 f"{proc.stderr.strip()[:200]}",
                 retry_after=_retry_after_hint(proc.stderr))
-        try:
-            return _json.loads(proc.stdout or "{}")
-        except ValueError:
-            return {"raw": proc.stdout.strip()}
+        return proc.stdout or ""
 
     def repository_identity(self) -> dict:
         out = self._run([self.gh_bin, "repo", "view",
@@ -361,6 +470,73 @@ class GhCliRemote(RemotePort):
         out = self._run([self.gh_bin, "api", "user"])
         return {"login": out.get("login")}
 
+    def _issue_comments(self, issue):
+        """Every comment on ``issue`` as ``{"id", "author", "body"}`` —
+        paginated, one compact JSON object per output line."""
+        stdout = self._exec([
+            self.gh_bin, "api",
+            f"repos/{self._identity['full_name']}/issues/{int(issue)}"
+            "/comments", "--paginate",
+            "--jq", ".[] | {id: .id, author: .user.login, body: .body}"
+                    " | @json"])
+        rows = []
+        for line in stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = _json.loads(line)
+            except ValueError as exc:
+                raise RemoteError("issue comments unparsable") from exc
+            if isinstance(row, dict) and row.get("id") is not None:
+                rows.append(row)
+        return rows
+
+    def upsert_issue_comment(self, issue, marker, body, *,
+                             comment_id=None) -> dict:
+        check_comment_marker(marker, body)
+        login = self.actor_identity().get("login")
+        if not login:
+            raise RemoteError("actor login unreadable — cannot tell the "
+                              "kit's own comment apart")
+        found = _own_marked(self._issue_comments(issue), marker, login,
+                            comment_id)
+        full = self._identity["full_name"]
+        if found is not None:
+            if found.get("body") == body:
+                return {"id": str(found["id"]), "outcome": "unchanged"}
+            self._run([self.gh_bin, "api", "-X", "PATCH",
+                       f"repos/{full}/issues/comments/{found['id']}",
+                       "-f", f"body={body}"])
+            return {"id": str(found["id"]), "outcome": "updated"}
+        out = self._run([self.gh_bin, "api", "-X", "POST",
+                         f"repos/{full}/issues/{int(issue)}/comments",
+                         "-f", f"body={body}"])
+        if out.get("id") is None:
+            # The create may have landed: the next pass finds it by
+            # its marker instead of posting again.
+            raise RemoteAmbiguity("comment create returned no id")
+        return {"id": str(out["id"]), "outcome": "created"}
+
+    def write_triage_labels(self, issue, *, add=(), remove=(),
+                            allowed=()) -> dict:
+        add, remove = check_triage_labels(add, remove, allowed)
+        full = self._identity["full_name"]
+        for label in add:
+            self._run([self.gh_bin, "api", "-X", "POST",
+                       f"repos/{full}/issues/{int(issue)}/labels",
+                       "-f", f"labels[]={label}"])
+        for label in remove:
+            name = urllib.parse.quote(label, safe="")
+            try:
+                self._run([self.gh_bin, "api", "-X", "DELETE",
+                           f"repos/{full}/issues/{int(issue)}/labels/"
+                           f"{name}"])
+            except RemoteError as exc:
+                if "404" not in str(exc):
+                    raise
+        return {"added": list(add), "removed": list(remove)}
+
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
         # The supported expected-head merge operation: the REST merge
         # endpoint's ``sha`` precondition makes the merge conditional on
@@ -430,9 +606,16 @@ class ScriptedRemote(RemotePort):
                              "allow_merge_commit": False,
                              "allow_rebase_merge": False}
         self.actor_login = "factory-bot"
+        # #103 issue writes: ``issue_comments`` maps an issue number to
+        # its comments (``{"id", "author", "body"}``) — append one with
+        # another author to script a pasted marker; ``issue_labels``
+        # maps an issue number to its label names.
+        self.issue_comments = {}           # int issue -> [comment dicts]
+        self.issue_labels = {}             # int issue -> [label names]
         self.faults = dict(faults or {})
         self.calls = []                    # ordered (op, kwargs) log
         self._next_pr = 100
+        self._next_comment = 5000
 
     def _call(self, op, apply, **kw):
         self.calls.append({"op": op, **{k: v for k, v in kw.items()
@@ -550,6 +733,52 @@ class ScriptedRemote(RemotePort):
         def apply(**kw):
             return {"login": self.actor_login}
         return self._call("actor-read", apply)
+
+    def upsert_issue_comment(self, issue, marker, body, *,
+                             comment_id=None) -> dict:
+        check_comment_marker(marker, body)
+        issue = int(issue)
+
+        def list_apply(**kw):
+            return [dict(c) for c in self.issue_comments.get(issue, [])]
+        rows = self._call("comment-list", list_apply, issue=issue)
+        found = _own_marked(rows, marker, self.actor_login, comment_id)
+        if found is not None:
+            if found.get("body") == body:
+                return {"id": str(found["id"]), "outcome": "unchanged"}
+
+            def edit_apply(**kw):
+                for row in self.issue_comments.get(issue, []):
+                    if str(row["id"]) == str(found["id"]):
+                        row["body"] = body
+                return {"id": str(found["id"]), "outcome": "updated"}
+            return self._call("comment-edit", edit_apply, issue=issue,
+                              comment_id=str(found["id"]))
+
+        def create_apply(**kw):
+            self._next_comment += 1
+            row = {"id": str(self._next_comment),
+                   "author": self.actor_login, "body": body}
+            self.issue_comments.setdefault(issue, []).append(row)
+            return {"id": row["id"], "outcome": "created"}
+        return self._call("comment-create", create_apply, issue=issue)
+
+    def write_triage_labels(self, issue, *, add=(), remove=(),
+                            allowed=()) -> dict:
+        add, remove = check_triage_labels(add, remove, allowed)
+        issue = int(issue)
+
+        def apply(**kw):
+            current = self.issue_labels.setdefault(issue, [])
+            for label in add:
+                if label.casefold() not in {c.casefold()
+                                            for c in current}:
+                    current.append(label)
+            keys = {label.casefold() for label in remove}
+            current[:] = [c for c in current if c.casefold() not in keys]
+            return {"added": list(add), "removed": list(remove)}
+        return self._call("label-write", apply, issue=issue,
+                          add=tuple(add), remove=tuple(remove))
 
     def merge_pr(self, number, *, method, expected_head, identity) -> dict:
         def apply(**kw):

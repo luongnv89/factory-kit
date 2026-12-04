@@ -41,7 +41,12 @@ Ownership boundaries honoured here:
   retried into a possibly-committed remote effect.
 - **Remote read-only** — reconciliation *observes*; the only remote
   mutation path in the kit remains the publication broker's serialized
-  intents, and recovery never sends one.
+  intents, and recovery never sends one. The one exception is the
+  advisory triage pass (#103): when ``flow.stages.triage`` is enabled,
+  the open-issue poll hands the polled issues to
+  :class:`factory_kit.triage.service.TriageService`, whose only writes
+  are the kit's own triage comment and configured triage labels. With
+  triage disabled (the default) the pass stays read-only.
 """
 
 from __future__ import annotations
@@ -111,6 +116,12 @@ class RecoveryService:
       retries, restart-safe pending rows, §7.1 notification events)
       instead of the fire-and-forget sink; the durable alert row is
       still committed first either way (Task 3.4 / A1).
+    - ``triage`` — optional
+      :class:`factory_kit.triage.service.TriageService` (#103). It runs
+      on the open-issue poll of step a and does nothing unless
+      ``flow.stages.triage`` is enabled; its failures are reported under
+      ``errors`` but never count against the observation, the backoff
+      or the stale-remote clock.
     - ``now`` — injectable epoch clock shared with the lane/store so
       every boundary tests deterministically.
     """
@@ -124,8 +135,9 @@ class RecoveryService:
                  deadline_s=RECOVERY_DEADLINE_S,
                  liveness_window_s=HEARTBEAT_TIMEOUT_S,
                  backoff=None, now=None, alert_sink=None,
-                 notifier=None):
+                 notifier=None, triage=None):
         self.store = store
+        self.triage = triage
         self.registrations = registrations
         self.configs = dict(configs)
         self.intake = intake
@@ -619,6 +631,7 @@ class RecoveryService:
 
         # a — the open-issue set: dropped-webhook discovery (A4).
         if self.issue_source is not None and self.intake is not None:
+            issues = None
             try:
                 issues = self.issue_source.poll_issues()
                 observed = True
@@ -635,6 +648,20 @@ class RecoveryService:
                 report["errors"].append(
                     {"stage": "deliver",
                      "error": type(exc).__name__})
+            # a.5 — advisory triage of the same polled issues (#103).
+            # Only when enabled; a failure here is reported, never an
+            # unobserved pass.
+            if issues is not None and self.triage is not None:
+                try:
+                    triaged = self.triage.run_pass(
+                        self.issue_source.repo_id, issues)
+                except Exception as exc:
+                    report["errors"].append(
+                        {"stage": "triage",
+                         "error": type(exc).__name__})
+                else:
+                    if triaged is not None:
+                        report["triage"] = triaged
 
         # b — targeted re-observation of known non-terminal work: a
         #     lost label or a closed issue routes through the same
