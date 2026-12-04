@@ -708,7 +708,10 @@ class TestPlanApprovalRestart(RecoveryFixture):
         self.issues = ScriptedIssueSource(
             self.repo_id, self.full_name, issues={
                 42: {"title": "t", "body": BODY,
-                     "labels": ["factory-kit"]}})
+                     "labels": ["factory-kit"],
+                     "timeline": [{"label": "factory-kit",
+                                   "actor": ACTOR,
+                                   "created_at": "2026-10-05"}]}})
         self._build()
 
     def _build(self, **service_kw):

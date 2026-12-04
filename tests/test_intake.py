@@ -325,6 +325,19 @@ class TestDenials(IntakeFixture):
         ack, _ = self._deny(event("dlv-badactor", sender="intruder"))
         self.assertEqual(ack["reason"], "unauthorized-actor")
 
+    def test_label_actor_unavailable_denies_by_name(self):
+        # #68: the poller could not read who applied the opt-in label.
+        # The marker denies by name even beside an allowlisted sender.
+        for sender in ("", "luongnv89"):
+            with self.subTest(sender=sender):
+                env = event(f"dlv-noactor-{sender}", sender=sender,
+                            channel="reconciliation", action="reconcile")
+                env["sender_unavailable"] = True
+                ack, row = self._deny(env)
+                self.assertEqual(ack["reason"], "label-actor-unavailable")
+                self.assertEqual(row["reason"], "label-actor-unavailable")
+        self.assertEqual(self.store.counts()["work"], 0)
+
     def test_optin_revoked_config(self):
         self.eff = effective(execution_opt_in=False)
         self.service = self._service()
