@@ -749,8 +749,20 @@ class Driver:
         context completed with a disallowed conclusion, or the
         ``check_grace_s`` window since the pr-publish intent elapsed;
         otherwise wait without writing an evidence row (a premature
-        ``failed`` row would park the work on a lie)."""
+        ``failed`` row would park the work on a lie).
+
+        A live request (awaiting or approved) that already binds this
+        head on verified evidence skips the re-read (#74): another
+        observation would add a row and GitHub reads and could only
+        confirm or void evidence the merge guard re-reads at merge
+        time anyway. Head/base drift still reaches it through the
+        recovery reconcile, which marks the evidence stale and voids
+        the request."""
         work_key, head = ctx["work_key"], ctx["head"]
+        if self._bound_by_live_request(work_key, head):
+            stages.append({"stage": "verify", "status": "verified",
+                           "reason": "bound-by-live-request"})
+            return True
         if not self._checks_ready(work_key, head, stages):
             return False
         ev = self.services.verifier.verify(
@@ -909,6 +921,20 @@ class Driver:
             self._log(f"{work_key}: merge outcome parked — "
                       f"{out.get('reason')}")
         return False
+
+    def _bound_by_live_request(self, work_key, head):
+        """Whether a live awaiting/approved approval request binds
+        ``head`` and the latest evidence is still verified there."""
+        live = (self.services.approval.status(work_key) or {}) \
+            .get("live_request")
+        if live is None or live.get("state") not in ("awaiting",
+                                                     "approved"):
+            return False
+        if not head or live.get("head_sha") != head:
+            return False
+        ev = self.store.latest_evidence(work_key)
+        return ev is not None and ev.get("status") == "verified" and \
+            ev.get("head_sha") == head
 
     def _checks_ready(self, work_key, head, stages):
         """Whether verify() may run now. Required contexts are the
