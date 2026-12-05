@@ -377,8 +377,9 @@ Gate request ids start `gate-`.
 ### Glob syntax
 
 `factory_kit.policy.globs` is the kit's one path matcher; #85's
-`review.path_rules` is meant to reuse it. Paths are repo-relative POSIX
-paths, as `git diff --name-only` prints them.
+`review.path_rules` reuses it (`factory_kit.policy.review_rules`), so a
+review rule's `paths` take the same syntax as a gate's. Paths are
+repo-relative POSIX paths, as `git diff --name-only` prints them.
 
 - `**` as a whole segment matches zero or more directories:
   `**/schema*` matches `schema.py` and `a/b/schema.py`, `a/**/b`
