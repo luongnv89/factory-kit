@@ -39,6 +39,7 @@ __all__ = [
     "next_action_for",
     "park_key",
     "park_message",
+    "park_missing_destinations",
     "park_sent",
     "park_sequence",
     "push_park",
@@ -84,13 +85,17 @@ def _identity(key, dest):
 
 
 def fan_out(notifier, effective, *, kind, key, severity, body,
-            work_key):
-    """Notify every allowlisted chat once. Returns one outcome dict per
-    destination (``{"destination_ref": …, "outcome": …}``); a per-chat
-    exception is reported as ``{"outcome": "error"}`` and never stops
-    the other chats."""
+            work_key, destinations=None):
+    """Notify every allowlisted chat once — or, with ``destinations``,
+    only those of them. Returns one outcome dict per destination
+    (``{"destination_ref": …, "outcome": …}``); a per-chat exception is
+    reported as ``{"outcome": "error"}`` and never stops the other
+    chats."""
     results = []
-    for dest in allowlisted_destinations(effective):
+    allowed = allowlisted_destinations(effective)
+    if destinations is not None:
+        allowed = [d for d in allowed if d in set(destinations)]
+    for dest in allowed:
         try:
             out = dict(notifier.notify(
                 kind, _identity(key, dest), severity,
@@ -190,14 +195,17 @@ def park_message(*, repository, issue, work_key, reason, detail,
 
 
 def push_park(notifier, store, effective, *, work_key, reason,
-              detail=None, severity="medium", repo=None, park_seq=None):
+              detail=None, severity="medium", repo=None, park_seq=None,
+              destinations=None):
     """Fan the one park message for ``work_key``'s current park out to
     every allowlisted chat (kind ``work-parked``). The key carries the
     durable sequence of the park's ``work_parked`` event (every park
     path records exactly one), so each park sends once per chat — a
     repeat for the same park dedups, a later re-park is a new message.
     The queue row's ``enqueued_seq`` cannot serve: an upsert keeps it.
-    A caller that already read the events passes ``park_seq``."""
+    A caller that already read the events passes ``park_seq``; one
+    that sends a missed park passes the chats still without it as
+    ``destinations``."""
     if park_seq is None:
         park_seq = park_sequence(store, work_key)
     work = store.get_work(work_key) or {}
@@ -209,7 +217,8 @@ def push_park(notifier, store, effective, *, work_key, reason,
         next_action=next_action_for(reason, repo=repo, issue=issue))
     return fan_out(notifier, effective, kind="work-parked",
                    key=park_key(work_key, park_seq),
-                   severity=severity, body=body, work_key=work_key)
+                   severity=severity, body=body, work_key=work_key,
+                   destinations=destinations)
 
 
 def park_sequence(store, work_key, events=None):
@@ -234,17 +243,23 @@ PARK_NOTICE_WINDOW_S = 24 * 3600
 PARK_SEVERITIES = ("medium", "high", "critical", "low", "info")
 
 
+def park_missing_destinations(store, effective, work_key, park_seq):
+    """The allowlisted chats with no outbox row for this park under any
+    severity — the sweep sends a missed park to these only, never a
+    second copy to a chat another path (the recovery service at
+    ``high``) already reached."""
+    key = park_key(work_key, park_seq)
+    return [dest for dest in allowlisted_destinations(effective)
+            if not any(store.find_notification(
+                "work-parked", _identity(key, dest), sev) is not None
+                for sev in PARK_SEVERITIES)]
+
+
 def park_sent(store, effective, work_key, park_seq):
     """Whether every allowlisted chat already has an outbox row for this
-    park, under any severity — the sweep never re-sends a park another
-    path (the recovery service at ``high``) already sent."""
-    key = park_key(work_key, park_seq)
-    for dest in allowlisted_destinations(effective):
-        ident = _identity(key, dest)
-        if not any(store.find_notification("work-parked", ident, sev)
-                   is not None for sev in PARK_SEVERITIES):
-            return False
-    return True
+    park, under any severity."""
+    return not park_missing_destinations(store, effective, work_key,
+                                         park_seq)
 
 
 def park_key(work_key, park_seq):

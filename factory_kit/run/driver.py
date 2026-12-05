@@ -1321,15 +1321,17 @@ class Driver:
                 if wanted is None and not self._park_is_recent(
                         work, event, queued, now):
                     continue
-                if _ntf_format.park_sent(self.store, self.effective,
-                                         work_key, seq):
+                missing = _ntf_format.park_missing_destinations(
+                    self.store, self.effective, work_key, seq)
+                if not missing:
                     continue
                 reason, detail = self._park_facts(work, event or {},
                                                   queued)
                 _ntf_format.push_park(
                     notifier, self.store, self.effective,
                     work_key=work_key, reason=reason, detail=detail,
-                    severity="medium", repo=self.repo, park_seq=seq)
+                    severity="medium", repo=self.repo, park_seq=seq,
+                    destinations=missing)
                 notified.append(work_key)
             except Exception as exc:
                 self._park_notify_failed(work_key, exc, report)

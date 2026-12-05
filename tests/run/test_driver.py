@@ -1856,6 +1856,30 @@ class TestParkMessage(TelegramDriverWorld):
             self.assertIn("issue #43", text)
             self.assertNotIn("issue #42", text)
 
+    def test_a_missed_park_goes_only_to_the_chats_without_it(self):
+        """Recovery's fan-out reached chat A (at ``high``) and then the
+        process died: the sweep sends chat B its one message and never a
+        second copy to chat A."""
+        from factory_kit.notifications import format as ntf
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "remote-irreconcilable", None)
+        seq = ntf.park_sequence(self.store, work_key)
+        chat_a, chat_b = (f"telegram:{c}" for c in TELEGRAM_CHATS)
+        self.services.notifier.notify(
+            "work-parked", f"{ntf.park_key(work_key, seq)}@{chat_a}",
+            "high", destination_ref=chat_a, body="Parked: (recovery)",
+            work_key=work_key)
+        self.assertEqual([d for d, _ in self._messages("Parked:")],
+                         [chat_a])
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [work_key])
+        dests = [d for d, _ in self._messages("Parked:")]
+        self.assertEqual(dests.count(chat_a), 1)
+        self.assertEqual(dests.count(chat_b), 1)
+        self.clock[0] += 30.0
+        self.assertEqual(self.driver.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")), 2)
+
     def test_a_re_park_is_a_new_message(self):
         work_key = self._accept(42)
         self._park_elsewhere(work_key, "plan-failed", None)
