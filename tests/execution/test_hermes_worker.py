@@ -302,6 +302,81 @@ class TestArgvShape(unittest.TestCase):
         head = _git(self.ws, "rev-parse", "HEAD")
         self.assertIn(f"git diff {base}...{head}", body)
 
+    REVIEW_POLICY = {
+        "path_rules": {
+            "db-parameterized": {"paths": ["src/db/**"],
+                                 "rule": "Queries must be parameterized."},
+            "no-token-logs": {"paths": ["src/notify/**"],
+                              "rule": "Never log tokens."},
+        },
+        "security_notes": ["src/api/ is internet-facing.",
+                           "src/billing/ moves money."],
+    }
+
+    def _review_brief(self, worker, fail_name_only=False):
+        """Commit a change under src/db/ (a file whose name has a space
+        and non-ASCII, which git quotes unless -z), dispatch the review
+        and return its body."""
+        captured = {}
+        real = self.runner
+
+        def spy(argv, env=None, timeout=None, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[0] == "hermes" and "create" in argv:
+                captured["body"] = Path(
+                    argv[argv.index("--body-file") + 1]).read_text()
+            if fail_name_only and "--name-only" in argv:
+                return Proc("", "fatal: bad revision", 128)
+            return real(argv, env=env, timeout=timeout, cwd=cwd)
+        worker._runner = spy
+        worker.start(ctx(self.ws))
+        Path(self.ws, "src", "db").mkdir(parents=True)
+        Path(self.ws, "src", "db", "requête utilisateur.py").write_text(
+            "q = 1\n")
+        _git(self.ws, "-c", "user.email=t@t", "-c", "user.name=t",
+             "add", "-A")
+        _git(self.ws, "-c", "user.email=t@t", "-c", "user.name=t",
+             "commit", "-m", "work")
+        worker.start(ctx(self.ws, role="review",
+                         attempt="fk-task-000001-a03"))
+        return captured["body"]
+
+    def test_review_body_carries_matching_review_policy(self):
+        """#85 AC2: the brief carries the matching path rule, not the
+        unmatched one, every security note and the evidence convention,
+        read from a NUL-separated, rename-split name list."""
+        worker = self._worker(review_policy=self.REVIEW_POLICY)
+        body = self._review_brief(worker)
+        self.assertIn("## Review policy", body)
+        self.assertIn("- db-parameterized (paths: src/db/**): Queries "
+                      "must be parameterized.\n", body)
+        self.assertNotIn("no-token-logs", body)
+        self.assertIn("- src/api/ is internet-facing.\n", body)
+        self.assertIn("- src/billing/ moves money.\n", body)
+        self.assertIn('evidence starting "rule <id>: "', body)
+        self.assertLess(body.index("## Review policy"),
+                        body.index("## Rules (factory-kit policy"))
+        name_calls = [a for a, _ in self.runner.calls
+                      if "--name-only" in a]
+        self.assertEqual(len(name_calls), 1)
+        self.assertIn("--no-renames", name_calls[0])
+        self.assertIn("-z", name_calls[0])
+
+    def test_review_policy_lists_every_rule_when_diff_fails(self):
+        """P6: a name list the worker cannot read lists every rule."""
+        worker = self._worker(review_policy=self.REVIEW_POLICY)
+        body = self._review_brief(worker, fail_name_only=True)
+        self.assertIn("db-parameterized", body)
+        self.assertIn("no-token-logs", body)
+        self.assertIn("could not be matched", body)
+
+    def test_review_body_without_policy_is_unchanged(self):
+        worker = self._worker()
+        body = self._review_brief(worker)
+        self.assertNotIn("## Review policy", body)
+        self.assertFalse([a for a, _ in self.runner.calls
+                          if "--name-only" in a])
+
     def test_no_profile_refuses(self):
         worker = HermesKanbanWorker(
             str(self.repo), FULL_NAME, {}, runner=self.runner,
