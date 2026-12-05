@@ -64,7 +64,8 @@ from factory_kit.config import flow_extends
 from factory_kit.config.paths import profile_state_dir
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
-                                       FlowBaseError, load_manifest_file)
+                                       FlowBaseError, load_manifest_file,
+                                       publication_identity)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
 from factory_kit.events.schema import FLOW_OVERRIDE_REASONS
@@ -73,6 +74,7 @@ from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
                                      VercelCliPreview)
+from factory_kit.publication.credentials import env_ref_name
 from factory_kit.publication.remote import GhCliRemote, RemoteError
 from factory_kit.recovery.poller import GhIssuePoller
 from factory_kit.setup import readiness as readiness_mod
@@ -115,6 +117,36 @@ def _manifest(repo, state_dir):
         raise Refusal("manifest-invalid", str(exc))
     except Exception as exc:
         raise Refusal("manifest-unreadable", str(exc))
+
+
+#: Publication secrets moved out of the process environment (#144), kept
+#: for the publication remote alone. Module-level, so a second build() in
+#: the same process still resolves the token after the first moved it.
+_CAPTURED_ENV = {}
+
+
+def _capture_publication_env(publication):
+    """Move the publication token's ``env:`` variable out of
+    ``os.environ`` and return the private mapping the publication
+    remote reads it from. Runs before build() starts any subprocess, so
+    nothing the controller spawns — the Hermes worker CLI, the issue
+    poller, the notification transport, the operator's own gh calls —
+    inherits the publication token."""
+    name = env_ref_name((publication or {}).get("token"))
+    if name is not None and name in os.environ:
+        _CAPTURED_ENV[name] = os.environ.pop(name)
+    return _CAPTURED_ENV
+
+
+def _verified_login(driver):
+    """The operator's verified login, read from the token-less operator
+    remote (#144) — never from the publication identity — or ``None``
+    when it cannot be read."""
+    remote = getattr(driver, "operator_remote", None) or driver.remote
+    try:
+        return (remote.actor_identity() or {}).get("login")
+    except RemoteError:
+        return None
 
 
 def _auth_providers(hermes_bin):
@@ -169,6 +201,8 @@ def build(args, *, log=None, recover=True):
     repo = os.path.abspath(args.repo)
     state_dir = _state_dir(args)
     effective = _manifest(repo, state_dir)
+    publication = publication_identity(effective)
+    publication_env = _capture_publication_env(publication)
     repo_id = effective["identity"]["repo_id"]
     full_name = (f"{effective['identity']['owner']}/"
                  f"{effective['identity']['name']}")
@@ -185,9 +219,21 @@ def build(args, *, log=None, recover=True):
             f"repo {repo_id} is not registered+ready "
             f"(readiness={readiness.get('verdict')!r})")
 
-    remote = GhCliRemote(repo_id, full_name, cwd=repo)
+    # The operator's remote stays on the operator's own gh login: it
+    # checks the repository identity and verifies who runs an operator
+    # command. A declared publication identity (#144) gets a second,
+    # tokened remote that every kit write goes through; without one, the
+    # operator's remote does both, as before.
+    operator_remote = GhCliRemote(repo_id, full_name, cwd=repo)
+    if publication is None:
+        remote = operator_remote
+    else:
+        remote = GhCliRemote(
+            repo_id, full_name, cwd=repo,
+            publication_login=publication["github_login"],
+            token_ref=publication["token"], environ=publication_env)
     try:
-        identity = remote.repository_identity()
+        identity = operator_remote.repository_identity()
     except RemoteError as exc:
         raise Refusal("identity-unreadable", str(exc))
     if str(identity.get("repo_id")) != str(repo_id):
@@ -278,6 +324,7 @@ def build(args, *, log=None, recover=True):
     driver = Driver(repo, store=store, registrations=registrations,
                     effective=effective, services=services,
                     worker=worker, remote=remote, log=log or _log)
+    driver.operator_remote = operator_remote
     if recover:
         driver.services.recovery.recover()
     return driver
@@ -373,10 +420,7 @@ def _decide(args, verdict):
     # recovery is the driver's once-per-process duty under the run
     # lock, never the decision CLI's.
     driver = build(args, recover=False)
-    try:
-        verified = (driver.remote.actor_identity() or {}).get("login")
-    except RemoteError:
-        verified = None
+    verified = _verified_login(driver)
     actor = args.actor or verified
     # A gate request id (#99) resolves only in gate_requests and goes to
     # the gate track; every other id goes to the merge approval exactly
@@ -409,10 +453,7 @@ def cmd_retry(args):
     and each denial is a typed ``retry_denied`` event. Recovery stays
     the running driver's duty (see _decide)."""
     driver = build(args, recover=False)
-    try:
-        verified = (driver.remote.actor_identity() or {}).get("login")
-    except RemoteError:
-        verified = None
+    verified = _verified_login(driver)
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     try:
         out = driver.services.lane.operator_retry(
@@ -436,10 +477,7 @@ def cmd_triage_confirm(args):
     be an authorized actor. Every denial is a typed event. Recovery
     stays the running driver's duty (see _decide)."""
     driver = build(args, recover=False)
-    try:
-        verified = (driver.remote.actor_identity() or {}).get("login")
-    except RemoteError:
-        verified = None
+    verified = _verified_login(driver)
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     out = driver.services.triage.reconfirm(
         repo_id, args.issue, login=args.actor or verified,
@@ -463,10 +501,7 @@ def cmd_override(args):
     set), 4 unable (the store refused the write)."""
     from . import override as _override
     driver = build(args, recover=False)
-    try:
-        verified = (driver.remote.actor_identity() or {}).get("login")
-    except RemoteError:
-        verified = None
+    verified = _verified_login(driver)
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     try:
         out = _override.request_override(

@@ -31,6 +31,12 @@ Issue #91 adds one read that is not bound to the managed repository:
 :meth:`RemotePort.read_file_at` returns a file's bytes at a pinned
 commit of an explicitly named repository — how ``factory-setup`` fetches
 a ``flow.extends`` base flow. It writes nothing.
+
+Issue #144 gives :class:`GhCliRemote` a publication-token seam: built
+with ``publication_login`` and ``token_ref`` (the manifest's
+``publication`` group), every call runs under that credential alone and
+fails closed — no ambient fallback — when it cannot be resolved or
+authenticates as anyone but the declared login.
 """
 
 from __future__ import annotations
@@ -38,11 +44,15 @@ from __future__ import annotations
 import base64
 import binascii
 import json as _json
+import os
 import re
 import subprocess
+import tempfile
 import urllib.parse
 
 from factory_kit.triage.questions import OPT_IN_LABEL
+
+from .credentials import SecretUnavailable, resolve_secret_ref
 
 __all__ = [
     "RemoteError",
@@ -310,6 +320,69 @@ _RETRY_AFTER_RE = re.compile(
     r"retry[- ]after[:\s]+(\d+)", re.IGNORECASE)
 
 
+#: Environment kept for a tokened call (#144) — just enough for gh and git
+#: to run. Nothing else is inherited, inherited GH_*/GITHUB_* tokens
+#: included.
+_TOKENED_ENV_KEEP = ("PATH", "HOME", "TMPDIR")
+
+
+def _tokened_git_config(gh_bin):
+    """``git -c`` options for a tokened push: the publication token
+    through gh's credential helper only (the operator's helpers reset),
+    no hooks, no fsmonitor, and HTTPS as the only transport, so no URL
+    rewrite can fall back to the operator's SSH keys."""
+    return ["-c", "credential.helper=",
+            "-c", f"credential.helper=!{gh_bin} auth git-credential",
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false",
+            "-c", "protocol.allow=never",
+            "-c", "protocol.https.allow=always"]
+
+
+def _isolated_git_dir(path, objects):
+    """Lay out a bare repository at ``path`` that borrows the checkout's
+    object store (``objects/info/alternates``) and has no config, hooks
+    or refs of its own. A tokened push runs from it, so nothing in the
+    checkout's ``.git/config`` — which worker worktrees share and can
+    write — applies to a push carrying the publication token."""
+    os.makedirs(os.path.join(path, "objects", "info"))
+    os.makedirs(os.path.join(path, "objects", "pack"))
+    os.makedirs(os.path.join(path, "refs", "heads"))
+    os.makedirs(os.path.join(path, "refs", "tags"))
+    with open(os.path.join(path, "HEAD"), "w", encoding="utf-8") as fh:
+        fh.write("ref: refs/heads/main\n")
+    with open(os.path.join(path, "config"), "w", encoding="utf-8") as fh:
+        fh.write("[core]\n\trepositoryformatversion = 0\n\tbare = true\n")
+    with open(os.path.join(path, "objects", "info", "alternates"), "w",
+              encoding="utf-8") as fh:
+        fh.write(objects + "\n")
+
+
+def _object_store(root):
+    """The object store of the checkout at ``root`` (a main checkout, a
+    linked worktree, or a bare repository). Raises :class:`RemoteError`
+    when there is none — a tokened push never guesses."""
+    dotgit = os.path.join(root, ".git")
+    gitdir = None
+    if os.path.isdir(dotgit):
+        gitdir = dotgit
+    elif os.path.isfile(dotgit):
+        with open(dotgit, encoding="utf-8") as fh:
+            line = fh.read().strip()
+        if line.startswith("gitdir:"):
+            gitdir = os.path.join(root, line[len("gitdir:"):].strip())
+            common = os.path.join(gitdir, "commondir")
+            if os.path.isfile(common):
+                with open(common, encoding="utf-8") as fh:
+                    gitdir = os.path.join(gitdir, fh.read().strip())
+    elif os.path.isdir(os.path.join(root, "objects")):
+        gitdir = root
+    objects = os.path.join(gitdir, "objects") if gitdir else None
+    if objects is None or not os.path.isdir(objects):
+        raise RemoteError(f"no git object store under {root!r}")
+    return os.path.realpath(objects)
+
+
 def _retry_after_hint(text):
     match = _RETRY_AFTER_RE.search(text or "")
     if match is None:
@@ -331,7 +404,11 @@ class GhCliRemote(RemotePort):
     """
 
     def __init__(self, repo_id, full_name, *, gh_bin="gh",
-                 git_bin="git", cwd=None, runner=None, timeout_s=60):
+                 git_bin="git", cwd=None, runner=None, timeout_s=60,
+                 publication_login=None, token_ref=None, environ=None):
+        if (publication_login is None) != (token_ref is None):
+            raise ValueError("publication_login and token_ref are given "
+                             "together or not at all")
         self._identity = {"repo_id": repo_id, "full_name": full_name}
         self.gh_bin = gh_bin
         self.git_bin = git_bin
@@ -342,28 +419,63 @@ class GhCliRemote(RemotePort):
         self.cwd = cwd
         self.timeout_s = timeout_s
         #: Injectable subprocess seam — tests assert exact argv without
-        #: a network; it receives ``(argv, cwd, timeout)`` and returns a
+        #: a network; it receives ``(argv, cwd, timeout)`` — plus
+        #: ``env`` on a tokened remote only — and returns a
         #: ``CompletedProcess``-compatible object.
         self._runner = runner
+        #: The publication identity (#144): the login the token must
+        #: authenticate as, and the secret reference naming the token.
+        #: Both ``None`` on the operator's ambient remote.
+        self.publication_login = publication_login
+        self._token_ref = token_ref
+        #: Where an ``env:`` reference is read (default
+        #: ``os.environ``) — the run CLI hands over the variables it
+        #: moved out of the process environment.
+        self._environ = environ
 
-    def _run(self, argv) -> dict:
-        stdout = self._exec(argv)
+    def _tokened_env(self):
+        """The environment of a tokened call, or ``None`` on an ambient
+        remote (the call then inherits the process environment, as
+        before). Resolved on every call; an unresolvable token raises
+        :class:`RemoteError` before anything runs."""
+        if self._token_ref is None:
+            return None
+        try:
+            token = resolve_secret_ref(self._token_ref, self._environ)
+        except SecretUnavailable as exc:
+            raise RemoteError(
+                f"publication credential unavailable: {exc}") from None
+        env = {key: os.environ[key] for key in _TOKENED_ENV_KEEP
+               if os.environ.get(key)}
+        env.update({"GH_TOKEN": token,
+                    "GH_PROMPT_DISABLED": "1",
+                    "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_NOSYSTEM": "1",
+                    "GIT_SSH_COMMAND": "false"})
+        return env
+
+    def _run(self, argv, *, cwd=None) -> dict:
+        stdout = self._exec(argv, cwd=cwd)
         try:
             return _json.loads(stdout or "{}")
         except ValueError:
             return {"raw": stdout.strip()}
 
-    def _exec(self, argv) -> str:
+    def _exec(self, argv, *, cwd=None) -> str:
         """One subprocess call; its stdout. Errors map as in :meth:`_run`."""
+        env = self._tokened_env()
+        cwd = self.cwd if cwd is None else cwd
         try:
             if self._runner is not None:
-                proc = self._runner(argv, cwd=self.cwd,
-                                    timeout=self.timeout_s)
+                kw = {} if env is None else {"env": env}
+                proc = self._runner(argv, cwd=cwd,
+                                    timeout=self.timeout_s, **kw)
             else:
                 proc = subprocess.run(argv, capture_output=True,
                                       text=True,
                                       timeout=self.timeout_s,
-                                      cwd=self.cwd)
+                                      cwd=cwd, env=env)
         except subprocess.TimeoutExpired as exc:
             raise RemoteAmbiguity(f"{argv[0]} timed out: {exc}") from exc
         except OSError as exc:
@@ -388,10 +500,22 @@ class GhCliRemote(RemotePort):
         bound to the registered repository like every other method
         here, never to whatever ``origin`` happens to resolve to in
         the process cwd (the read-back can only *detect* a stray push,
-        it cannot un-send it)."""
-        self._run([self.git_bin, "push",
-                   f"https://github.com/{self._identity['full_name']}.git",
-                   f"{sha}:refs/heads/{branch}"])
+        it cannot un-send it).
+
+        A tokened push (#144) runs from a throwaway bare repository that
+        borrows the checkout's objects, so no repo-local config, hook or
+        URL rewrite applies to the publication credential."""
+        url = f"https://github.com/{self._identity['full_name']}.git"
+        refspec = f"{sha}:refs/heads/{branch}"
+        if self._token_ref is None:
+            self._run([self.git_bin, "push", url, refspec])
+            return {"branch": branch, "sha": sha}
+        objects = _object_store(self.cwd or os.getcwd())
+        with tempfile.TemporaryDirectory(prefix="factory-kit-push-") as gd:
+            _isolated_git_dir(gd, objects)
+            self._run([self.git_bin, f"--git-dir={gd}",
+                       *_tokened_git_config(self.gh_bin),
+                       "push", "--no-verify", url, refspec], cwd=gd)
         return {"branch": branch, "sha": sha}
 
     def open_pr(self, head, base, title, identity) -> dict:
@@ -520,8 +644,26 @@ class GhCliRemote(RemotePort):
                     bool(out.get("allow_rebase_merge"))}
 
     def actor_identity(self):
+        """The credential's login as GitHub reports it. On a tokened
+        remote (#144) it fails closed — :class:`RemoteError`, never the
+        operator's login — when the token cannot be resolved, the login
+        is unreadable, or it is not the declared publication login
+        (compared casefolded). The returned spelling is always GitHub's,
+        never the manifest's: comment ownership and merge attribution
+        compare it exactly against logins GitHub reports."""
         out = self._run([self.gh_bin, "api", "user"])
-        return {"login": out.get("login")}
+        login = out.get("login")
+        if self.publication_login is None:
+            return {"login": login}
+        if not isinstance(login, str) or not login:
+            raise RemoteError("publication identity unresolved — the "
+                              "credential's login is unreadable")
+        if login.casefold() != self.publication_login.casefold():
+            raise RemoteError(
+                f"publication identity mismatch — the credential "
+                f"authenticates as {login!r}, the manifest declares "
+                f"{self.publication_login!r}")
+        return {"login": login}
 
     def _issue_comments(self, issue):
         """Every comment on ``issue`` as ``{"id", "author", "body"}`` —

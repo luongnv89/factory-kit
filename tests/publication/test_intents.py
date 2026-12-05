@@ -828,5 +828,74 @@ class TestClaimLabelOperations(PublicationFixture):
         self.assertEqual(self.remote.issue_labels[89], [self.LABEL])
 
 
+
+PUBLICATION_BLOCK = ("\npublication:\n"
+                     "  github_login: factory-bot\n"
+                     "  token: \"env:FACTORY_KIT_PUBLICATION_TOKEN\"\n")
+
+
+class TestPublicationIdentityPermit(PublicationFixture):
+    """#144 AC3: with a declared publication identity the broker permits
+    kit writes by that identity alone — the operator's login no longer
+    publishes, and nothing falls back to it."""
+
+    def setUp(self):
+        super().setUp()
+        self.eff = schema.load_manifest(
+            MANIFEST.read_text(encoding="utf-8") + PUBLICATION_BLOCK)
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration-pub.json")
+        self.registrations.register(self.eff, readiness=READY,
+                                    supported_versions=VERSIONS)
+        self.service = service.IntakeService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit",
+            factory_actors=schema.factory_actors(self.eff))
+
+    def test_the_publication_identity_is_permitted(self):
+        work_key = self._accept(301)
+        out = self._broker().publish(
+            work_key, self._request(work_key=work_key,
+                                    actor_ref="factory-bot"))
+        self.assertEqual(out["outcome"], "applied", out)
+
+    def test_the_operator_login_is_denied_once_declared(self):
+        work_key = self._accept(302)
+        out = self._broker().publish(
+            work_key, self._request(work_key=work_key, actor_ref=ACTOR))
+        self.assertEqual(out["outcome"], "denied")
+        self.assertEqual(out["reason"], "actor-revoked")
+        self.assertEqual(self.remote.calls, [])
+
+    def test_request_mutation_with_the_operator_login_is_denied(self):
+        """B7: the worker-facing surface forwards a caller-chosen
+        actor_ref; an operator login cannot publish through it."""
+        work_key = self._accept(303)
+        out = self._broker().request_mutation(
+            self._request(work_key=work_key, actor_ref=ACTOR))
+        self.assertEqual(out["outcome"], "denied")
+        self.assertEqual(out["reason"], "actor-revoked")
+        self.assertEqual(self.remote.calls, [])
+
+
+class TestNoPublicationIdentity(PublicationFixture):
+    """Without the group the broker's permit is unchanged: the operator
+    publishes and a would-be bot login is denied."""
+
+    def test_a_bot_login_is_denied_without_a_declaration(self):
+        work_key = self._accept(305)
+        out = self._broker().publish(
+            work_key, self._request(work_key=work_key,
+                                    actor_ref="factory-bot"))
+        self.assertEqual(out["outcome"], "denied")
+        self.assertEqual(out["reason"], "actor-revoked")
+        self.assertEqual(self.remote.calls, [])
+
+    def test_the_operator_still_publishes(self):
+        work_key = self._accept(306)
+        out = self._broker().publish(
+            work_key, self._request(work_key=work_key))
+        self.assertEqual(out["outcome"], "applied", out)
+
 if __name__ == "__main__":
     unittest.main()
