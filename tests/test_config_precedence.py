@@ -153,5 +153,16 @@ class ReviewPolicyOwnershipTests(unittest.TestCase):
                          {("review", "idd")})
 
 
+
+class PublicationIsFactoryOwned(unittest.TestCase):
+    """#144: the publication identity belongs to the manifest — a
+    ``.gitissue.yml`` key under it is a conflict, never a second value."""
+
+    def test_publication_is_factory_owned(self):
+        self.assertIn("publication", precedence.FACTORY_OWNED)
+        with self.assertRaises(precedence.PrecedenceError):
+            precedence.check({}, {"publication": {
+                "github_login": "factory-bot"}})
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
