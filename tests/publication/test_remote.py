@@ -590,6 +590,62 @@ class TestPublicationTokenSeam(unittest.TestCase):
         self.assertEqual(seen["alternates"].strip(),
                          os.path.realpath(repo / ".git" / "objects"))
 
+    def _label_writes(self, remote):
+        return {
+            "claim-add": lambda: remote.write_claim_label(
+                7, "factory:in-progress", add=True),
+            "claim-remove": lambda: remote.write_claim_label(
+                7, "factory:in-progress", add=False),
+            "triage": lambda: remote.write_triage_labels(
+                7, add=["bug"], remove=["needs-triage"],
+                allowed=["bug", "needs-triage"]),
+        }
+
+    def test_a_label_write_under_a_different_login_fails_closed(self):
+        """N1: a tokened label write re-checks the credential's login
+        first; a mismatch writes nothing."""
+        for name in ("claim-add", "claim-remove", "triage"):
+            with self.subTest(write=name):
+                runner = EnvRunner({"gh api": {"login": "luongnv89"}})
+                with self.assertRaises(RemoteError) as cm:
+                    self._label_writes(self._remote(runner))[name]()
+                self.assertIn("mismatch", str(cm.exception))
+                self.assertEqual([c["argv"] for c in runner.calls],
+                                 [["gh", "api", "user"]])
+
+    def test_a_label_write_under_the_declared_login_proceeds(self):
+        for name in ("claim-add", "claim-remove", "triage"):
+            with self.subTest(write=name):
+                runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+                self._label_writes(self._remote(runner))[name]()
+                argvs = [c["argv"] for c in runner.calls]
+                self.assertEqual(argvs[0], ["gh", "api", "user"])
+                writes = argvs[1:]
+                self.assertTrue(writes)
+                for argv in writes:
+                    self.assertEqual(argv[:3], ["gh", "api", "-X"])
+                    self.assertIn("/issues/7/labels", argv[4])
+                for call in runner.calls:
+                    self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_each_label_write_rechecks_the_login(self):
+        runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+        remote = self._remote(runner)
+        remote.write_claim_label(7, "factory:in-progress", add=True)
+        remote.write_claim_label(7, "factory:in-progress", add=True)
+        users = [c for c in runner.calls
+                 if c["argv"] == ["gh", "api", "user"]]
+        self.assertEqual(len(users), 2)
+
+    def test_an_ambient_label_write_reads_no_identity(self):
+        runner = EnvRunner()
+        GhCliRemote(REPO_ID, REPO, runner=runner).write_claim_label(
+            7, "factory:in-progress", add=True)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0]["argv"][:4],
+                         ["gh", "api", "-X", "POST"])
+        self.assertEqual(runner.calls[0]["kw"], {})
+
     def test_an_ambient_push_is_unchanged(self):
         runner = EnvRunner()
         GhCliRemote(REPO_ID, REPO, cwd="/repo/root",

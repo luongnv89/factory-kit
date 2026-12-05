@@ -94,7 +94,13 @@ publication:
 - **Fail closed.** If the token cannot be resolved, or `gh api user`
   returns a login other than the declared one, the publication remote
   raises before or instead of running anything. The driver then waits with
-  `actor-unresolved` and never retries on ambient auth.
+  `actor-unresolved` and never retries on ambient auth. Every label write
+  (claim and triage) re-reads the login first, uncached, so a rotated token
+  is checked again.
+- **Branch protection.** Branch-protection reads now go through the
+  publication account, so the machine account needs read access to branch
+  protection (Administration: read, or admin). Without it, merges block with
+  `protection-missing`.
 - **Intake loop guard.** The declared login becomes the intake's
   `factory_actors`, so the factory's own events never open work. Operator
   opt-ins still count. With nothing declared, `factory_actors` stays empty.

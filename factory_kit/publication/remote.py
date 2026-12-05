@@ -665,6 +665,14 @@ class GhCliRemote(RemotePort):
                 f"{self.publication_login!r}")
         return {"login": login}
 
+    def _check_publication_identity(self):
+        """On a tokened remote, re-read the credential's login before a
+        write and raise :class:`RemoteError` unless it is the declared
+        one — never cached, so a rotated token is checked again. An
+        ambient remote runs nothing here."""
+        if self.publication_login is not None:
+            self.actor_identity()
+
     def _issue_comments(self, issue):
         """Every comment on ``issue`` as ``{"id", "author", "body"}`` —
         paginated, one compact JSON object per output line."""
@@ -716,6 +724,7 @@ class GhCliRemote(RemotePort):
     def write_triage_labels(self, issue, *, add=(), remove=(),
                             allowed=()) -> dict:
         add, remove = check_triage_labels(add, remove, allowed)
+        self._check_publication_identity()
         full = self._identity["full_name"]
         for label in add:
             self._run([self.gh_bin, "api", "-X", "POST",
@@ -740,6 +749,7 @@ class GhCliRemote(RemotePort):
 
     def write_claim_label(self, issue, label, *, add) -> dict:
         _check_claim_label(label)
+        self._check_publication_identity()
         full = self._identity["full_name"]
         if add:
             self._run([self.gh_bin, "api", "-X", "POST",
