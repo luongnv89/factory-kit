@@ -937,5 +937,182 @@ class ReviewPolicyTests(unittest.TestCase):
         self.assertTrue(review["security_notes"])
 
 
+
+#: The publication group as an operator would declare it (#144).
+PUBLICATION_BLOCK = ("\npublication:\n"
+                     "  github_login: factory-bot\n"
+                     "  token: \"env:FACTORY_KIT_PUBLICATION_TOKEN\"\n")
+
+#: The reference manifest's digests, computed on the base branch before
+#: the publication group existed (#144 AC2). A manifest without the group
+#: must keep both byte-identical.
+REFERENCE_EFFECTIVE_DIGEST = (
+    "8776478710e8d991df524467a2d783c3ee5a596984ba4ca5630c6204860f5dc0")
+REFERENCE_POLICY_DIGEST = (
+    "ca4ecfbc3acfa7a4543198a00970f02b38b26d0cdc11fd1e0dc9bc2f587c25c2")
+
+
+def publication_raw(**publication):
+    """The reference manifest with a ``publication`` group; keyword
+    arguments replace or (as None) drop its keys."""
+    raw = yamlmini.load(MANIFEST.read_text(encoding="utf-8")
+                        + PUBLICATION_BLOCK)
+    for key, value in publication.items():
+        if value is None:
+            raw["publication"].pop(key, None)
+        else:
+            raw["publication"][key] = value
+    return raw
+
+
+def publication_problems(**publication):
+    with unittest.TestCase().assertRaises(schema.ConfigError) as ctx:
+        schema.validate(publication_raw(**publication))
+    return ctx.exception.problems
+
+
+class PublicationIdentityTests(unittest.TestCase):
+    """#144/#146: an optional publication identity, distinct from every
+    operator, supplied through an approved secret reference."""
+
+    def test_declared_identity_validates_into_the_effective_config(self):
+        """#144 AC1: the group declares a login and a secret reference."""
+        effective = schema.validate(publication_raw())
+        self.assertEqual(effective["publication"], {
+            "github_login": "factory-bot",
+            "token": "env:FACTORY_KIT_PUBLICATION_TOKEN"})
+        self.assertEqual(schema.publication_identity(effective),
+                         effective["publication"])
+
+    def test_absent_group_keeps_the_reference_digests(self):
+        """#144 AC2: the base branch's digests, byte for byte."""
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertNotIn("publication", effective)
+        self.assertIsNone(schema.publication_identity(effective))
+        self.assertEqual(schema.effective_digest(effective),
+                         REFERENCE_EFFECTIVE_DIGEST)
+        self.assertEqual(schema.policy_digest(effective),
+                         REFERENCE_POLICY_DIGEST)
+
+    def test_declaring_the_group_rekeys_both_digests(self):
+        declared = schema.validate(publication_raw())
+        self.assertNotEqual(schema.effective_digest(declared),
+                            REFERENCE_EFFECTIVE_DIGEST)
+        self.assertNotEqual(schema.policy_digest(declared),
+                            REFERENCE_POLICY_DIGEST)
+
+    def test_an_operator_login_is_refused_in_any_case(self):
+        """The one overlap check (#144, #146): the publication login may
+        not be an operator, compared casefolded."""
+        for login in ("luongnv89", "LuongNV89", "LUONGNV89"):
+            with self.subTest(login=login):
+                problems = publication_problems(github_login=login)
+                self.assertEqual(paths(problems),
+                                 {"publication.github_login"})
+                self.assertIn("must not be an operator",
+                              problems[0]["message"])
+
+    def test_a_literal_token_is_refused(self):
+        canary = "ghp_" + "A" * 36
+        problems = publication_problems(token=canary)
+        self.assertEqual(paths(problems), {"publication.token"})
+        self.assertIn("literal secret rejected", problems[0]["message"])
+        self.assertNotIn(canary, problems[0]["message"])
+
+    def test_a_token_that_is_not_an_approved_reference_is_refused(self):
+        for token in ("plain-text", "file:/etc/token", ["env:X"]):
+            with self.subTest(token=token):
+                self.assertEqual(
+                    paths(publication_problems(token=token)),
+                    {"publication.token"})
+
+    def test_every_approved_scheme_validates(self):
+        for scheme in schema.SECRET_REF_SCHEMES:
+            with self.subTest(scheme=scheme):
+                effective = schema.validate(
+                    publication_raw(token=f"{scheme}:factory/pub-token"))
+                self.assertEqual(effective["publication"]["token"],
+                                 f"{scheme}:factory/pub-token")
+
+    def test_gh_ambient_token_names_are_refused(self):
+        """A ref naming gh's own variable would hand the operator's gh
+        calls the publication token."""
+        for name in schema.RESERVED_TOKEN_ENV:
+            with self.subTest(name=name):
+                problems = publication_problems(token=f"env:{name}")
+                self.assertEqual(paths(problems), {"publication.token"})
+                self.assertIn("dedicated variable", problems[0]["message"])
+
+    def test_missing_and_unknown_keys_are_refused(self):
+        self.assertEqual(paths(publication_problems(github_login=None)),
+                         {"publication.github_login"})
+        self.assertEqual(paths(publication_problems(token=None)),
+                         {"publication.token"})
+        self.assertEqual(paths(publication_problems(scopes=["repo"])),
+                         {"publication.scopes"})
+
+    def test_a_bot_login_or_malformed_login_is_refused(self):
+        for login in ("factory-kit[bot]", "-bot", "bot_name", "a" * 40,
+                      "bot name", ""):
+            with self.subTest(login=login):
+                self.assertEqual(
+                    paths(publication_problems(github_login=login)),
+                    {"publication.github_login"})
+
+    def test_publication_authorization_truth_table(self):
+        """#144 AC3: a separate deny-by-default check."""
+        declared = schema.validate(publication_raw())
+        absent = schema.load_manifest_file(MANIFEST)
+        opted_out = copy.deepcopy(declared)
+        opted_out["authorization"]["execution_opt_in"] = False
+        cases = (
+            (declared, "factory-bot", True),
+            (declared, "Factory-Bot", True),
+            (declared, "luongnv89", False),
+            (declared, "", False),
+            (declared, None, False),
+            (opted_out, "factory-bot", False),
+            (absent, "factory-bot", False),
+            (absent, "luongnv89", False),
+            (None, "factory-bot", False),
+        )
+        for effective, actor, expected in cases:
+            with self.subTest(actor=actor, declared=bool(
+                    (effective or {}).get("publication"))):
+                self.assertIs(schema.is_publication_authorized(
+                    effective, github_actor=actor), expected)
+
+    def test_execution_authorization_is_unchanged_and_denies_the_bot(self):
+        declared = schema.validate(publication_raw())
+        self.assertTrue(schema.is_execution_authorized(
+            declared, github_actor="luongnv89"))
+        self.assertFalse(schema.is_execution_authorized(
+            declared, github_actor="factory-bot"))
+
+    def test_factory_actors_is_the_declared_login_or_nothing(self):
+        """#146: the intake guard's factory actors."""
+        self.assertEqual(
+            schema.factory_actors(schema.validate(publication_raw())),
+            ("factory-bot",))
+        self.assertEqual(
+            schema.factory_actors(schema.load_manifest_file(MANIFEST)), ())
+
+    def test_factory_actors_never_returns_an_operator(self):
+        """The backstop behind validation: an effective config that
+        somehow pairs an operator login with the group yields nothing."""
+        effective = schema.validate(publication_raw())
+        effective["publication"]["github_login"] = "LuongNV89"
+        self.assertEqual(schema.factory_actors(effective), ())
+
+    def test_reference_example_parses_when_uncommented(self):
+        """The commented example in the reference manifest is valid."""
+        lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+        start = lines.index("# publication:")
+        block = "\n".join(line[2:] for line in lines[start:start + 3])
+        effective = schema.load_manifest(
+            MANIFEST.read_text(encoding="utf-8") + "\n" + block + "\n")
+        self.assertEqual(effective["publication"]["github_login"],
+                         "factory-bot")
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

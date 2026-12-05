@@ -183,6 +183,20 @@ endpoint:
 #     - "src/app/api/webhooks/ is internet-facing."
 #     - "src/lib/billing/ moves money."
 
+# Publication identity (#144). Optional: the GitHub machine account the
+# factory publishes as (branches, PRs, labels, comments, merges), distinct
+# from every operator in authorization.github_actors. Its login must not
+# match an operator (case-insensitive) and becomes the intake loop guard's
+# factory actor, so the factory's own events never open work. token is an
+# approved secret reference. Only env: resolves today, and gh's own
+# GH_TOKEN/GITHUB_TOKEN names are refused. Leaving the group out keeps
+# the digests unchanged, and the operator's gh login publishes as before.
+# See docs/decisions/credential-mechanism.md (publication identity).
+#
+# publication:
+#   github_login: factory-bot
+#   token: "env:FACTORY_KIT_PUBLICATION_TOKEN"
+
 # Declared flow (schema v2, issue #88 — docs/decisions/declared-flow.md).
 # This example is schema 1, so it runs the default flow: implement →
 # review → publish → verify → preview → approve → merge. A schema 2

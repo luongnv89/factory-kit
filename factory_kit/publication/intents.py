@@ -393,10 +393,20 @@ class PublicationBroker:
         # A claim add is the kit's own bookkeeping, recorded under
         # CLAIM_ACTOR: no opted-in actor asks for it.
         if req["operation"] != OPERATION_CLAIM_ADD and \
-                not schema.is_execution_authorized(
-                    self.effective, github_actor=req["actor_ref"]):
+                not self._actor_permitted(req["actor_ref"]):
             return {"ok": False, "reason": "actor-revoked"}
         return {"ok": True, "bound": bound, "record": record}
+
+    def _actor_permitted(self, actor_ref):
+        """Who may publish. Once the manifest declares a publication
+        identity (#144), only that identity — the operator's own login no
+        longer publishes, and nothing falls back to it. Without one, the
+        operator allowlist (CFG02), as before."""
+        if schema.publication_identity(self.effective) is not None:
+            return schema.is_publication_authorized(
+                self.effective, github_actor=actor_ref)
+        return schema.is_execution_authorized(
+            self.effective, github_actor=actor_ref)
 
     def _authorize_release(self, work, req):
         """The release permit (#83): a claim remove must run after the

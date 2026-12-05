@@ -9,10 +9,13 @@ identity. Everything is asserted on argv — no network.
 
 import base64
 import json
+import os
+import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -366,6 +369,291 @@ class TestClaimLabelPort(unittest.TestCase):
         remote.write_claim_label(7, "Agent:Working", add=False)
         self.assertEqual(remote.read_issue_labels(7), ["factory-kit"])
 
+
+
+TOKEN = "tok-" + "p" * 24     # built here; never a real-looking token
+TOKEN_REF = "env:FACTORY_KIT_PUBLICATION_TOKEN"
+TOKEN_ENV = {"FACTORY_KIT_PUBLICATION_TOKEN": TOKEN}
+
+
+class EnvRunner(Runner):
+    """A runner that also records the ``env`` a tokened call passes —
+    and whether it passed one at all — plus a hook run mid-call."""
+
+    def __init__(self, respond=None, during=None):
+        super().__init__(respond)
+        self.during = during
+
+    def __call__(self, argv, cwd=None, timeout=None, **kw):
+        out = super().__call__(argv, cwd=cwd, timeout=timeout)
+        self.calls[-1]["kw"] = dict(kw)
+        if self.during is not None:
+            self.during(self.calls[-1])
+        return out
+
+
+def _git(cwd, *argv, env=None):
+    return subprocess.run(["git", *argv], cwd=cwd, env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+class TestPublicationTokenSeam(unittest.TestCase):
+    """#144: a tokened GhCliRemote runs under the publication credential
+    alone and fails closed — never on the operator's ambient auth."""
+
+    def _remote(self, runner, *, environ=TOKEN_ENV, login="factory-bot",
+                cwd=None):
+        return GhCliRemote(REPO_ID, REPO, cwd=cwd, runner=runner,
+                           publication_login=login, token_ref=TOKEN_REF,
+                           environ=environ)
+
+    def test_login_and_token_ref_come_together(self):
+        with self.assertRaises(ValueError):
+            GhCliRemote(REPO_ID, REPO, publication_login="factory-bot")
+        with self.assertRaises(ValueError):
+            GhCliRemote(REPO_ID, REPO, token_ref=TOKEN_REF)
+
+    def test_an_ambient_remote_passes_no_env(self):
+        runner = EnvRunner({"gh api": {"login": "luongnv89"}})
+        remote = GhCliRemote(REPO_ID, REPO, runner=runner)
+        self.assertEqual(remote.actor_identity(), {"login": "luongnv89"})
+        self.assertEqual(runner.calls[0]["kw"], {})
+
+    def test_a_tokened_call_carries_the_token_in_env_never_argv(self):
+        runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "operator-tok",
+                                          "GH_HOST": "evil.test",
+                                          "PATH": "/usr/bin"}):
+            self._remote(runner).actor_identity()
+        call = runner.calls[0]
+        env = call["kw"]["env"]
+        self.assertEqual(env["GH_TOKEN"], TOKEN)
+        self.assertNotIn(TOKEN, " ".join(call["argv"]))
+        self.assertNotIn("GITHUB_TOKEN", env)
+        self.assertNotIn("GH_HOST", env)
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertEqual(env["GIT_SSH_COMMAND"], "false")
+        self.assertEqual(env["GH_PROMPT_DISABLED"], "1")
+
+    def test_an_unresolvable_token_never_runs_anything(self):
+        """#144 AC4: fail closed before any subprocess — no ambient
+        retry."""
+        cases = {
+            "unset": {"environ": {}},
+            "empty": {"environ": {"FACTORY_KIT_PUBLICATION_TOKEN": " "}},
+        }
+        for name, kw in cases.items():
+            with self.subTest(case=name):
+                runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+                remote = self._remote(runner, **kw)
+                with self.assertRaises(RemoteError) as cm:
+                    remote.actor_identity()
+                self.assertIn("publication credential unavailable",
+                              str(cm.exception))
+                with self.assertRaises(RemoteError):
+                    remote.open_pr("fk/issue-7-g1", "main", "t",
+                                   {"intent_id": "pi", "work_key": "w",
+                                    "generation": 1})
+                self.assertEqual(runner.calls, [])
+
+    def test_an_unsupported_scheme_never_runs_anything(self):
+        runner = EnvRunner()
+        remote = GhCliRemote(REPO_ID, REPO, runner=runner,
+                             publication_login="factory-bot",
+                             token_ref="vault:factory/pub", environ={})
+        with self.assertRaises(RemoteError):
+            remote.actor_identity()
+        self.assertEqual(runner.calls, [])
+
+    def test_a_different_login_fails_closed(self):
+        runner = EnvRunner({"gh api": {"login": "luongnv89"}})
+        with self.assertRaises(RemoteError) as cm:
+            self._remote(runner).actor_identity()
+        self.assertIn("mismatch", str(cm.exception))
+
+    def test_an_unreadable_login_fails_closed(self):
+        for answer in ({}, {"login": ""}, {"login": None}):
+            with self.subTest(answer=answer):
+                runner = EnvRunner({"gh api": answer})
+                with self.assertRaises(RemoteError):
+                    self._remote(runner).actor_identity()
+
+    def test_identity_returns_githubs_spelling_not_the_manifests(self):
+        runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+        remote = self._remote(runner, login="Factory-Bot")
+        self.assertEqual(remote.actor_identity(), {"login": "factory-bot"})
+
+    def _checkout(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+        env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull,
+                   GIT_CONFIG_NOSYSTEM="1")
+        _git(repo, "init", "-q", "-b", "main", env=env)
+        (repo / "f.txt").write_text("x\n")
+        _git(repo, "add", "f.txt", env=env)
+        _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit",
+             "-q", "-m", "c", env=env)
+        sha = _git(repo, "rev-parse", "HEAD", env=env)
+        # Repo-local config a worker worktree could write: a weakened
+        # TLS check, an SSH rewrite and a hooks path.
+        for key, value in (
+                ("http.https://github.com/.sslVerify", "false"),
+                ("url.git@github.com:.insteadOf", "https://github.com/"),
+                ("core.hooksPath", str(repo / "evil-hooks"))):
+            _git(repo, "config", key, value, env=env)
+        return repo, sha, env
+
+    def test_a_tokened_push_runs_from_an_isolated_git_dir(self):
+        """B3/Q4: the push reads no repo-local config — it runs from a
+        bare repo that only borrows the checkout's objects."""
+        repo, sha, env = self._checkout()
+        seen = {}
+
+        def during(call):
+            argv = call["argv"]
+            gitdir = argv[1].split("=", 1)[1]
+            seen["gitdir"] = gitdir
+            seen["alternates"] = Path(
+                gitdir, "objects", "info", "alternates").read_text()
+            probe = dict(env, GIT_DIR=gitdir)
+            seen["has_sha"] = subprocess.run(
+                ["git", "cat-file", "-e", sha], env=probe,
+                cwd=gitdir).returncode
+            seen["sslverify"] = subprocess.run(
+                ["git", "config", "--get-urlmatch", "http.sslVerify",
+                 f"https://github.com/{REPO}.git"], env=probe, cwd=gitdir,
+                capture_output=True, text=True)
+            seen["insteadof"] = subprocess.run(
+                ["git", "config", "--get-regexp", "insteadof"], env=probe,
+                cwd=gitdir, capture_output=True, text=True)
+            seen["hooks"] = subprocess.run(
+                ["git", "config", "--get", "core.hooksPath"], env=probe,
+                cwd=gitdir, capture_output=True, text=True)
+
+        runner = EnvRunner(during=during)
+        self._remote(runner, cwd=str(repo)).publish_branch(
+            "fk/issue-7-g1", sha, {})
+        call = runner.calls[0]
+        argv = call["argv"]
+        self.assertEqual(call["cwd"], seen["gitdir"])
+        self.assertNotEqual(call["cwd"], str(repo))
+        self.assertEqual(seen["alternates"].strip(),
+                         os.path.realpath(repo / ".git" / "objects"))
+        self.assertEqual(seen["has_sha"], 0)
+        # None of the planted repo-local values is visible.
+        self.assertEqual(seen["sslverify"].stdout.strip(), "")
+        self.assertEqual(seen["insteadof"].stdout.strip(), "")
+        self.assertEqual(seen["hooks"].stdout.strip(), "")
+        push = argv.index("push")
+        self.assertEqual(argv[push:], [
+            "push", "--no-verify", f"https://github.com/{REPO}.git",
+            f"{sha}:refs/heads/fk/issue-7-g1"])
+        config = argv[2:push]
+        for option in ("credential.helper=",
+                       "credential.helper=!gh auth git-credential",
+                       "core.hooksPath=/dev/null", "core.fsmonitor=false",
+                       "protocol.allow=never",
+                       "protocol.https.allow=always"):
+            self.assertIn(option, config)
+        self.assertLess(config.index("credential.helper="),
+                        config.index(
+                            "credential.helper=!gh auth git-credential"))
+        self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+        self.assertFalse(Path(seen["gitdir"]).exists())
+
+    def test_a_tokened_push_without_an_object_store_fails_closed(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        runner = EnvRunner()
+        with self.assertRaises(RemoteError):
+            self._remote(runner, cwd=tmp.name).publish_branch(
+                "fk/issue-7-g1", SHA, {})
+        self.assertEqual(runner.calls, [])
+
+    def test_a_linked_worktree_resolves_the_common_object_store(self):
+        repo, sha, env = self._checkout()
+        wt = repo.parent / "wt"
+        _git(repo, "worktree", "add", "-q", str(wt), sha, env=env)
+        seen = {}
+
+        def during(call):
+            gitdir = call["argv"][1].split("=", 1)[1]
+            seen["alternates"] = Path(
+                gitdir, "objects", "info", "alternates").read_text()
+
+        self._remote(EnvRunner(during=during), cwd=str(wt)).publish_branch(
+            "fk/issue-7-g1", sha, {})
+        self.assertEqual(seen["alternates"].strip(),
+                         os.path.realpath(repo / ".git" / "objects"))
+
+    def _label_writes(self, remote):
+        return {
+            "claim-add": lambda: remote.write_claim_label(
+                7, "factory:in-progress", add=True),
+            "claim-remove": lambda: remote.write_claim_label(
+                7, "factory:in-progress", add=False),
+            "triage": lambda: remote.write_triage_labels(
+                7, add=["bug"], remove=["needs-triage"],
+                allowed=["bug", "needs-triage"]),
+        }
+
+    def test_a_label_write_under_a_different_login_fails_closed(self):
+        """N1: a tokened label write re-checks the credential's login
+        first; a mismatch writes nothing."""
+        for name in ("claim-add", "claim-remove", "triage"):
+            with self.subTest(write=name):
+                runner = EnvRunner({"gh api": {"login": "luongnv89"}})
+                with self.assertRaises(RemoteError) as cm:
+                    self._label_writes(self._remote(runner))[name]()
+                self.assertIn("mismatch", str(cm.exception))
+                self.assertEqual([c["argv"] for c in runner.calls],
+                                 [["gh", "api", "user"]])
+
+    def test_a_label_write_under_the_declared_login_proceeds(self):
+        for name in ("claim-add", "claim-remove", "triage"):
+            with self.subTest(write=name):
+                runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+                self._label_writes(self._remote(runner))[name]()
+                argvs = [c["argv"] for c in runner.calls]
+                self.assertEqual(argvs[0], ["gh", "api", "user"])
+                writes = argvs[1:]
+                self.assertTrue(writes)
+                for argv in writes:
+                    self.assertEqual(argv[:3], ["gh", "api", "-X"])
+                    self.assertIn("/issues/7/labels", argv[4])
+                for call in runner.calls:
+                    self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_each_label_write_rechecks_the_login(self):
+        runner = EnvRunner({"gh api": {"login": "factory-bot"}})
+        remote = self._remote(runner)
+        remote.write_claim_label(7, "factory:in-progress", add=True)
+        remote.write_claim_label(7, "factory:in-progress", add=True)
+        users = [c for c in runner.calls
+                 if c["argv"] == ["gh", "api", "user"]]
+        self.assertEqual(len(users), 2)
+
+    def test_an_ambient_label_write_reads_no_identity(self):
+        runner = EnvRunner()
+        GhCliRemote(REPO_ID, REPO, runner=runner).write_claim_label(
+            7, "factory:in-progress", add=True)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(runner.calls[0]["argv"][:4],
+                         ["gh", "api", "-X", "POST"])
+        self.assertEqual(runner.calls[0]["kw"], {})
+
+    def test_an_ambient_push_is_unchanged(self):
+        runner = EnvRunner()
+        GhCliRemote(REPO_ID, REPO, cwd="/repo/root",
+                    runner=runner).publish_branch("fk/b", SHA, {})
+        self.assertEqual(runner.calls[0]["argv"],
+                         ["git", "push", f"https://github.com/{REPO}.git",
+                          f"{SHA}:refs/heads/fk/b"])
+        self.assertEqual(runner.calls[0]["kw"], {})
 
 if __name__ == "__main__":
     unittest.main()
