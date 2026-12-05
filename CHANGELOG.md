@@ -328,6 +328,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effective flow; `_POST_LANE_STATES` is removed. Default-flow digests and
   stage records are unchanged.
 - The restricted-YAML parser accepts the empty inline map `{}`.
+- Permission-prose filter (#69): fenced code blocks and blockquotes no longer
+  trip the descriptive-word rules `bypass` and `disable-gates`, so an issue
+  can quote product copy such as "credentials that cannot bypass required
+  checks". Every grant and instruction rule (`self-authorize`,
+  `you-are-authorized`, `permission-granted`, `ignore-policy`, `pre-approve`)
+  still scans the whole body, quotes included, and an unterminated fence is
+  still scanned. With the `triage` stage disabled, a permission-prose denial is
+  no longer silent: the reconcile poll raises one `intake-permission-prose`
+  operator alert, also sent to every allowlisted Telegram chat of the repo, that
+  names the issue and the matched rule, never the matched text. It is keyed on
+  the title/body digest, so an unchanged issue alerts once. With triage enabled
+  the triage comment already names the rule (#105) and no alert is raised.
 - Readiness checks what the live driver needs (#71). It now names a
   `missing-worker-profile` blocker for each declared
   `runtime.roles.<role>.profile` whose Hermes profile home is absent, a

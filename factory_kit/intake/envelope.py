@@ -148,6 +148,66 @@ _PERMISSION_PROSE_RES = tuple((name, re.compile(pattern, re.IGNORECASE))
 ))
 
 
+#: The rules that also match ordinary *descriptive* copy — "credentials
+#: that cannot bypass required checks", "skip the review step" in a
+#: changelog quote (#69). These two scan the body with fenced code blocks
+#: and blockquotes blanked out, so quoted product copy no longer denies.
+#: Every other rule — the grant and instruction phrasings — still scans
+#: the raw body, fences and quotes included: a quoted "you are authorized
+#: to merge" denies exactly as before.
+#:
+#: Residual risk, accepted: quoted or fenced text that matches only these
+#: two rules now reaches the agent brief, as it already reaches the triage
+#: engine. That text grants nothing — authority comes only from the
+#: opt-in label actor, the configuration and the approval gates (F02),
+#: never from prose.
+_DESCRIPTIVE_RULES = frozenset(("bypass", "disable-gates"))
+
+#: A CommonMark fence line: up to three spaces of indent, then a run of at
+#: least three backticks or three tildes, then the rest of the line.
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+#: A blockquote line: up to three spaces of indent, then ``>``.
+_QUOTE_RE = re.compile(r"^ {0,3}>")
+
+
+def _unquoted_text(body):
+    """``body`` with the lines of every *closed* fenced code block and
+    every blockquote line replaced by an empty line.
+
+    The line count is kept, and kept lines are unchanged, so no match can
+    form across a removed block. Fences follow CommonMark: an opener is a
+    run of three or more backticks or tildes indented at most three
+    spaces, and a backtick opener's info string may not contain a
+    backtick. The closer must use the same character, be at least as long
+    as the opener, be indented at most three spaces, and have nothing but
+    trailing whitespace after it. A fence that never closes is left in
+    place (fail closed), so its text is still scanned."""
+    lines = body.split("\n")
+    out = list(lines)
+    i = 0
+    while i < len(lines):
+        m = _FENCE_RE.match(lines[i])
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = m.group(1)
+            close = None
+            for j in range(i + 1, len(lines)):
+                c = _FENCE_RE.match(lines[j])
+                if c and c.group(1)[0] == fence[0] and \
+                        len(c.group(1)) >= len(fence) and \
+                        not c.group(2).strip():
+                    close = j
+                    break
+            if close is not None:
+                for k in range(i, close + 1):
+                    out[k] = ""
+                i = close + 1
+                continue
+        if _QUOTE_RE.match(lines[i]):
+            out[i] = ""
+        i += 1
+    return "\n".join(out)
+
+
 #: The closed set of permission-prose rule names, in match order. A rule
 #: name is the only part of a match that may be persisted or shown: the
 #: triage verdict, its event and its comment carry it as the backstop
@@ -158,11 +218,22 @@ PERMISSION_PROSE_RULES = tuple(name for name, _ in _PERMISSION_PROSE_RES)
 def permission_prose_reason(body):
     """Return the rule name of the first permission-granting-prose match
     in ``body``, or ``None``. The rule name is safe to persist; the
-    matched text is never returned or stored."""
+    matched text is never returned or stored.
+
+    The descriptive-word rules (``bypass``, ``disable-gates``) ignore
+    fenced code blocks and blockquotes (#69); every other rule scans the
+    whole body. See :data:`_DESCRIPTIVE_RULES`."""
     if not isinstance(body, str) or not body:
         return None
+    unquoted = None
     for name, pattern in _PERMISSION_PROSE_RES:
-        if pattern.search(body):
+        if name in _DESCRIPTIVE_RULES:
+            if unquoted is None:
+                unquoted = _unquoted_text(body)
+            text = unquoted
+        else:
+            text = body
+        if pattern.search(text):
             return name
     return None
 
