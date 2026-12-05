@@ -69,6 +69,7 @@ from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
 from factory_kit.events.schema import FLOW_OVERRIDE_REASONS
 from factory_kit.execution.worker import HermesKanbanWorker
+from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
                                      VercelCliPreview)
@@ -266,7 +267,10 @@ def build(args, *, log=None, recover=True):
         store=store, registrations=registrations, effective=effective,
         worker=worker, remote=remote, preview_port=preview_port,
         issue_source=issue_source, workspace_root=workspace_root,
-        readings=readings, now=time.time)
+        readings=readings, now=time.time,
+        # The live Telegram leg (#86) when the manifest allowlists a
+        # chat; otherwise compose keeps its no-op transport.
+        transport=telegram_transport_for(effective))
     # The lane's heartbeat records poll liveness — the worker owns its
     # beats; the controller only observes them.
     worker._on_poll = lambda h: services.lane.record_heartbeat(

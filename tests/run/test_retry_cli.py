@@ -205,6 +205,22 @@ class OperatorRetryPolicy(RetryWorld):
                          ["not-authorized"])
         self.assert_nothing_minted()
 
+    def test_an_allowlist_spelling_in_another_case_retries(self):
+        """#125: the allowlist matches ignoring case, so the CFG02 check
+        is asked about the allowlisted spelling — never the presented
+        one, which would need an exact-case match."""
+        eff = copy.deepcopy(self.eff)
+        spelling = OPERATOR.upper()
+        eff["authorization"]["github_actors"] = [
+            spelling if a == OPERATOR else a
+            for a in eff["authorization"]["github_actors"]]
+        self.assertIn(spelling, eff["authorization"]["github_actors"])
+        out = self.lane(eff).operator_retry(
+            self.repo_id, ISSUE, login=OPERATOR, verified_login=OPERATOR)
+        self.assertEqual(out["outcome"], "retry-authorized", out)
+        self.assertEqual(out["authorized_by"], spelling)
+        self.assertEqual(self.denials(), [])
+
     def test_no_work_row_refuses_without_an_unscoped_event(self):
         out = self.lane(self.eff).operator_retry(
             self.repo_id, 999, login=OUTSIDER, verified_login=OUTSIDER)

@@ -4773,10 +4773,11 @@ class IntakeStore:
         return self._rows("deliveries")
 
     def event_rows(self, kind=None):
-        rows = self._rows("events")
         if kind is None:
-            return rows
-        return [r for r in rows if r["kind"] == kind]
+            return self._rows("events")
+        cols = [c[1] for c in self._q("PRAGMA table_info(events)")]
+        return [dict(zip(cols, r)) for r in self._q(
+            "SELECT * FROM events WHERE kind=?", (kind,))]
 
     def attempt_rows(self):
         return self._rows("attempt_ledger")
