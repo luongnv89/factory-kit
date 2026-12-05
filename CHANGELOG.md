@@ -258,9 +258,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `endpoint.claim.status_comment: false` turns the comment off; left out,
   digests are unchanged. `RemotePort` gains `read_issue_labels` and
   `write_claim_label`.
+- Structured review findings with per-finding dispositions (#84). The
+  review brief asks for `structured_findings` in a closed shape (id,
+  severity `critical`/`major`/`minor`/`nit`, category
+  `correctness`/`security`/`tests`/`scope`/`docs`, path, line,
+  evidence), parsed fail-closed by `factory_kit.execution.findings`. Every
+  review round's findings are stored in a new `review_findings` table,
+  bound to the head the round read, and ride the repo's history export
+  and delete. A fix attempt is briefed with the open findings from the
+  store and must answer each one with `dispositions`: `fixed` (commit and
+  test) or `declined` (reason). A missing, unknown or incomplete
+  disposition records a `disposition_rejected` event and spends the
+  attempt without a review. The re-review must read the fix head
+  (`review-head-mismatch` otherwise), lists the ids it confirms in
+  `resolved_findings` and reopens a finding by reporting it again. A
+  disposition alone closes only a minor finding or a nit. With a
+  critical or major finding open the lane parks
+  `open-blocking-findings` instead of handing off, and
+  `ApprovalService.request_approval` denies and parks with the same
+  reason. The approval request lists every finding with its status and
+  disposition, in its text and under `findings`. A changes-requested
+  review without valid structured findings parks
+  `review-findings-invalid:<reason>`. Out-of-plan files (#109) are also
+  recorded as `scope`/`minor` findings. Adds the `finding_recorded`,
+  `finding_reopened`, `finding_disposed`, `finding_closed` and
+  `disposition_rejected` event kinds.
 
 ### Changed
 
+- Fix rounds are bounded by `limits.implementation_attempts` alone (#84):
+  the lane no longer stops after one fix when the limit allows more. The
+  default 2 is still the initial attempt plus one fix, and no config key
+  or digest changes. An `attempts-exhausted` park now carries the open
+  findings (id, severity, `path:line`) as its queue detail.
 - `python3 -m factory_kit.run status` prints the stage view as plain text,
   starting with the driver's pause line when the remote is not `fresh`.
   The new `--json` flag prints the stage view plus the previous per-work

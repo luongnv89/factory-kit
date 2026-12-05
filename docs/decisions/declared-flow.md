@@ -202,7 +202,9 @@ own, and a deleted file counts under its old path. Each file no entry
 covers adds the finding `out-of-plan: <path>` to the review record.
 These findings come before the reviewer's, so a long reviewer list
 cannot push them out, and both share the 20-finding, 300-character
-caps. They are reported only and hold or park nothing. Whether they
+caps. Each is also recorded as a structured finding (#84), category
+`scope`, severity `minor`, at the reviewed head, so the approval request
+lists it. They are reported only and hold or park nothing. Whether they
 gate the merge is policy for #85 or for a gate (#89). With the stage
 disabled, no live plan (including one an edit or a steer invalidated),
 or a diff the driver cannot read, the findings are the reviewer's only.

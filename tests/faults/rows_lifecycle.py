@@ -691,6 +691,25 @@ def fault09(w: World, ctx):
 # FAULT10 — quota / runtime / fix-attempt limits
 # ---------------------------------------------------------------------------
 
+_FIX_SHA = "c" * 40
+_CHANGES_REQUESTED = WorkerResult(
+    verdict="changes-requested",
+    metadata={"reviewed_sha": _FIX_SHA, "structured_findings": [
+        {"id": "F1", "severity": "major", "category": "correctness",
+         "path": "src/app.py", "line": 3, "evidence": "inverted check"}]})
+
+
+def _fixing(c, **result):
+    """An implementation result answering every open finding as fixed
+    at the review's head (no metadata on a first run)."""
+    meta = None
+    if c.findings:
+        meta = {"head_sha": _FIX_SHA, "dispositions": [
+            {"id": f["id"], "disposition": "fixed", "commit": _FIX_SHA,
+             "test": "tests/test_app.py::test_check"} for f in c.findings]}
+    return WorkerResult(verdict="completed", metadata=meta, **result)
+
+
 def fault10(w: World, ctx):
     check, ids = ctx["check"], _ids
     # --- one active task: two accepted works, the single lane runs them
@@ -715,8 +734,10 @@ def fault10(w: World, ctx):
     #     then park visibly — never a third attempt.
     wk3 = w.accept(1003)
     ids(ctx, work_keys=[wk3])
-    w.worker.script["review"] = WorkerResult(
-        verdict="changes-requested")
+    # The fix answers the review's structured finding (#84), so the cap
+    # — not a rejected disposition — is what parks the work.
+    w.worker.script["implementation"] = _fixing
+    w.worker.script["review"] = _CHANGES_REQUESTED
     w.lane.tick()
     impl3 = w.store.count_attempts(wk3, role="implementation")
     work3 = w.store.get_work(wk3)
@@ -730,9 +751,9 @@ def fault10(w: World, ctx):
     wk4 = w.accept(1004)
     ids(ctx, work_keys=[wk4])
     w2 = w.worker
-    w2.script["implementation"] = WorkerResult(
-        verdict="completed", active_seconds=3000, usage={"t": 1})
-    w2.script["review"] = WorkerResult(verdict="changes-requested")
+    w2.script["implementation"] = lambda c: _fixing(
+        c, active_seconds=3000, usage={"t": 1})
+    w2.script["review"] = _CHANGES_REQUESTED
     w.lane.tick()
     work4 = w.store.get_work(wk4)
     check("active-worker-minutes-park-visibly",

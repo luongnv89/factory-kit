@@ -101,6 +101,7 @@ from ..durable.store import work_key_for
 from ..policy import gates as _policy_gates
 from ..run import flow as _run_flow
 from ..run import override as _override
+from . import findings as _findings
 from . import limits as _limits
 from . import plan as _plan
 from .preflight import dispatch_gate
@@ -709,7 +710,10 @@ class ExecutionLane:
                 base = dict(base, plan=live["plan"])
         plan_binding = None
         final = None
-        fix_permitted = True
+        # Fix rounds are bounded by ``limits.implementation_attempts``
+        # alone (#84): every round — the fix state, its open findings and
+        # its head — is read from the durable store, so a pause, a gate
+        # hold or a restart resumes the same round.
         while stage is not None:
             # The pause gate: a requested pause commits ``paused`` at
             # this stage boundary — the *current* stage already
@@ -787,7 +791,7 @@ class ExecutionLane:
                                       detail="attempts-exhausted")
                 return self._finish(
                     work_key, "parked", "attempts-exhausted",
-                    final="parked")
+                    final="parked", detail=self._open_detail(work))
             if status["status"] == "exhausted":
                 reason = "budget-exhausted:" + ",".join(
                     status["exceeded"])
@@ -862,6 +866,10 @@ class ExecutionLane:
                 _override.consume(self.store,
                                   self.configs.get(work["repo_id"]),
                                   work_key)
+            if stage in ("implementation", "review"):
+                brief = self._findings_brief(work)
+                if brief:
+                    attempt_base = dict(attempt_base, findings=brief)
             result = self._run_attempt(work_key, attempt_base, stage,
                                        limits, **attempt_kw)
             if stage == _plan.PLAN_ROLE and \
@@ -960,19 +968,36 @@ class ExecutionLane:
                     return self._finish(work_key, "parked",
                                         f"implementation-{verdict}",
                                         final="parked")
+                if not self._settle_fix(work, result):
+                    # A rejected disposition set spends the attempt and
+                    # is never reviewed: the next round (or the
+                    # attempts-exhausted park) starts from the same
+                    # open findings.
+                    continue
                 stage = "review"
                 continue
             # review stage
-            if verdict == "changes-requested" and fix_permitted and \
+            settled = self._settle_review(work, result)
+            if settled is not None:
+                return settled
+            if verdict == "changes-requested" and \
                     self.store.count_attempts(
                         work_key, role="implementation") < \
                     limits.implementation_attempts:
                 stage = "implementation"
-                fix_permitted = False   # one fix attempt only (A4)
                 continue
             if verdict in ("completed", "approved",
                            "changes-requested"):
                 if verdict != "changes-requested":
+                    blocking = self.store.open_findings(
+                        work_key, work["generation"], blocking=True)
+                    if blocking:
+                        # An approving review with a critical or major
+                        # finding it did not resolve never hands off.
+                        return self._finish(
+                            work_key, "parked", "open-blocking-findings",
+                            final="parked",
+                            detail=self._open_detail(work))
                     # Review approval is a stage boundary, not a
                     # terminal state: the publication broker, preview
                     # and approval services authorize only *active*
@@ -992,9 +1017,112 @@ class ExecutionLane:
                             "final": "completed"}
                 return self._finish(work_key, "parked",
                                     "attempts-exhausted",
-                                    final="parked")
+                                    final="parked",
+                                    detail=self._open_detail(work))
             return self._finish(work_key, "parked",
                                 f"review-{verdict}", final="parked")
+
+    # -- structured review findings (#84) -------------------------------------
+
+    def _findings_brief(self, work):
+        """The open findings a fix or re-review brief carries, read from
+        the durable store (never from a worker's memory)."""
+        rows = self.store.open_findings(work["work_key"],
+                                        work["generation"])
+        return tuple({"id": r["finding_id"], "severity": r["severity"],
+                      "category": r["category"], "path": r["path"],
+                      "line": r["line"], "evidence": r["evidence"],
+                      "status": r["status"],
+                      "disposition": r["disposition"],
+                      "commit": r["disposition_commit"],
+                      "test": r["disposition_test"],
+                      "reason": r["disposition_reason"]} for r in rows)
+
+    def _open_detail(self, work):
+        """A park's explanation: the open findings by id, severity and
+        location, or ``None`` when nothing is open."""
+        rows = self.store.open_findings(work["work_key"],
+                                        work["generation"])
+        return f"open findings: {_findings.summarize(rows)}" \
+            if rows else None
+
+    def _settle_fix(self, work, result):
+        """Validate a finished implementation attempt's dispositions
+        against the open findings. True when there is nothing to answer
+        or every open finding got a valid disposition (committed);
+        False after a durable ``disposition_rejected`` denial."""
+        work_key, generation = work["work_key"], work["generation"]
+        open_rows = self.store.open_findings(work_key, generation)
+        if not open_rows:
+            return True
+        try:
+            fix = _findings.parse_fix(
+                result.get("metadata"),
+                {r["finding_id"] for r in open_rows})
+        except _findings.FindingsError as exc:
+            self.store.reject_dispositions(
+                work_key, attempt_id=result["attempt_id"],
+                reason=exc.reason, field=exc.field)
+            return False
+        self.store.dispose_findings(
+            work_key, generation=generation,
+            attempt_id=result["attempt_id"], head_sha=fix["head_sha"],
+            dispositions=fix["dispositions"])
+        return True
+
+    def _settle_review(self, work, result):
+        """Record a finished review attempt's findings round. Returns a
+        park (with ``final``) when the report cannot be trusted, else
+        ``None``. A re-review after a fix must have read the fix head."""
+        work_key, generation = work["work_key"], work["generation"]
+        verdict = result["verdict"]
+        if verdict not in ("approved", "completed", "changes-requested",
+                           "rejected"):
+            # A failed or blocked review reported nothing to settle: it
+            # parks review-<verdict>, never a head or findings mismatch.
+            return None
+        open_rows = self.store.open_findings(work_key, generation)
+        try:
+            report = _findings.parse_review(result.get("metadata"), verdict)
+        except _findings.FindingsError as exc:
+            if verdict == "rejected":
+                return None     # parks review-rejected either way
+            return self._finish(work_key, "parked",
+                                f"review-findings-invalid:{exc.reason}",
+                                final="parked")
+        if verdict == "rejected":
+            if report["findings"]:
+                self.store.record_review_round(
+                    work_key, generation=generation,
+                    attempt_id=result["attempt_id"],
+                    head_sha=report["reviewed_sha"],
+                    findings=report["findings"])
+            return None
+        fix_heads = {r["fix_sha"] for r in open_rows
+                     if r["status"] == "disposed"}
+        if fix_heads and report["reviewed_sha"] not in fix_heads:
+            return self._finish(
+                work_key, "parked", "review-head-mismatch", final="parked",
+                detail=f"reviewed {report['reviewed_sha']} but the fix "
+                       f"head is {sorted(fix_heads)[0]}")
+        open_ids = {r["finding_id"] for r in open_rows}
+        if any(fid not in open_ids for fid in report["resolved"]):
+            return self._finish(
+                work_key, "parked", "review-findings-invalid:unknown-finding",
+                final="parked")
+        if report["findings"] or report["resolved"] or fix_heads:
+            self.store.record_review_round(
+                work_key, generation=generation,
+                attempt_id=result["attempt_id"],
+                head_sha=report["reviewed_sha"],
+                findings=report["findings"], resolved=report["resolved"])
+        if verdict == "changes-requested" and \
+                not self.store.open_findings(work_key, generation):
+            # Changes requested with nothing left open is not a report.
+            return self._finish(
+                work_key, "parked", "review-findings-invalid:empty-section",
+                final="parked")
+        return None
 
     def _run_attempt(self, work_key, base, role, limits, *,
                      runtime_role=None, skill=None):
@@ -1247,14 +1375,15 @@ class ExecutionLane:
 
     # -- terminal bookkeeping -------------------------------------------------
 
-    def _finish(self, work_key, state, reason, *, final):
+    def _finish(self, work_key, state, reason, *, final, detail=None):
         self.store.set_work_state(work_key, state, reason=reason)
         self._mark_queued(work_key,
                           "done" if state == "completed" else "parked",
-                          reason=reason)
+                          reason=reason, detail=detail)
         self.store.record_event("lane_finished", work_key=work_key,
                                 reason=reason,
-                                detail=f"state={state}")
+                                detail=f"state={state}" +
+                                (f"; {detail}" if detail else ""))
         return {"outcome": state, "reason": reason, "final": final}
 
     def _block(self, work, reason, detail, blockers=None,

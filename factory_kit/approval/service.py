@@ -61,6 +61,7 @@ from datetime import datetime, timezone
 from factory_kit.config import schema
 from factory_kit.control import commands
 from factory_kit.durable.store import _utcnow
+from factory_kit.execution import findings as _findings
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 
 __all__ = ["ApprovalService", "APPROVE_ACTION", "DECISION_VERDICTS",
@@ -217,6 +218,22 @@ def _iso(epoch) -> str:
         .isoformat(timespec="seconds")
 
 
+def _finding_line(f):
+    """One presentation line per finding: id, severity/category,
+    location, lifecycle status and the disposition. Evidence text is a
+    reviewer's output; it rides the dict, not the operator's line."""
+    where = f["path"] + (f":{f['line']}" if f.get("line") else "")
+    line = f"- {f['id']} [{f['severity']}/{f['category']}] {where}: " \
+        f"{f['status']}"
+    if f["disposition"] == "fixed":
+        line += f"; fixed in {f['commit']} (test: {f['test']})"
+    elif f["disposition"] == "declined":
+        line += f"; declined: {f['reason']}"
+    else:
+        line += "; no disposition"
+    return line
+
+
 class ApprovalService:
     """The durable one-use approval boundary (§6.4 Approval, F12).
 
@@ -305,6 +322,23 @@ class ApprovalService:
                 pause = tx.pause_info(work_key)
                 if pause["pause_state"] in ("requested", "paused"):
                     denied = "task-paused"
+            if denied is None:
+                blocking = tx.open_findings(work_key, work["generation"],
+                                            blocking=True)
+                if blocking:
+                    # The authoritative gate (#84): an open critical or
+                    # major finding never reaches awaiting-approval. The
+                    # park commits with the denial, so the next tick does
+                    # not ask again.
+                    denied = "open-blocking-findings"
+                    detail = ("open findings: "
+                              + _findings.summarize(blocking))
+                    tx.set_work_state(work_key, "parked", reason=denied)
+                    tx.enqueue_work(work_key, tx.next_seq(),
+                                    state="parked", reason=denied,
+                                    detail=detail)
+                    tx.record_event("work_parked", work_key=work_key,
+                                    reason=denied, detail=detail)
             if denied is None:
                 evidence = tx.latest_evidence(work_key)
                 bound = self._bound_preview(
@@ -1126,9 +1160,16 @@ class ApprovalService:
             preview_line,
             f"Method: {req['merge_method']}. Expires"
             f" {_iso(req['expires_epoch'])} (~{expiry_min}m).",
-            f"Reply 'approve {req['repo_id']} {issue} {generation}' or"
-            f" 'reject {req['repo_id']} {issue} {generation}'.",
         ]
+        findings = self._findings(req["work_key"], generation)
+        if findings:
+            lines.append(f"Review findings ({len(findings)}):")
+            lines.extend(_finding_line(f) for f in findings)
+        else:
+            lines.append("Review findings: none recorded.")
+        lines.append(
+            f"Reply 'approve {req['repo_id']} {issue} {generation}' or"
+            f" 'reject {req['repo_id']} {issue} {generation}'.")
         return {
             "request_id": req["request_id"],
             "repository": full,
@@ -1149,5 +1190,22 @@ class ApprovalService:
                                f"{generation}",
             "reject_command": f"reject {req['repo_id']} {issue} "
                               f"{generation}",
+            "findings": findings,
             "text": "\n".join(lines),
         }
+
+    def _findings(self, work_key, generation):
+        """Every live review finding of the work's generation with its
+        disposition (#84) — the operator sees what was fixed, declined
+        or left open at approval time."""
+        if generation is None:
+            return []
+        return [{"id": r["finding_id"], "severity": r["severity"],
+                 "category": r["category"], "path": r["path"],
+                 "line": r["line"], "head_sha": r["head_sha"],
+                 "status": r["status"], "disposition": r["disposition"],
+                 "commit": r["disposition_commit"],
+                 "test": r["disposition_test"],
+                 "reason": r["disposition_reason"],
+                 "evidence": r["evidence"]}
+                for r in self.store.findings_rows(work_key, generation)]

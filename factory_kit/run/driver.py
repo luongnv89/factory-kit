@@ -36,6 +36,7 @@ in-flight one.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -49,6 +50,7 @@ from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
+from factory_kit.execution import findings as _findings
 from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
@@ -687,14 +689,20 @@ class Driver:
             return False
         # Out-of-plan files (#109) go first so the reviewer's own list
         # cannot push them past the cap; both share the 20 x 300 caps.
+        out_of_plan = self._out_of_plan_paths(ctx["work"],
+                                              ctx["workspace"], head)
         findings = [str(f)[:300] for f in (
-            self._out_of_plan_findings(ctx["work"], ctx["workspace"],
-                                       head)
+            [_plan.OUT_OF_PLAN_FINDING.format(path=path)
+             for path in out_of_plan]
             + list(metadata.get("findings") or []))][:20]
         artifacts = []
         if info.get("kanban_task_id"):
             artifacts.append({"kind": "kanban-task",
                               "ref": info["kanban_task_id"]})
+        # Written before the review record: once that commits the stage
+        # reads as current and never comes back for these (idempotent).
+        self._record_out_of_plan(ctx["work"], row["attempt_id"], head,
+                                 out_of_plan)
         out = self.services.verifier.record_review(
             work_key, attempt_id=row["attempt_id"],
             session_id=row["session_id"], sha=head,
@@ -714,9 +722,31 @@ class Driver:
                   f"(verdict {verdict})")
         return True
 
-    def _out_of_plan_findings(self, work, workspace, head):
-        """One ``out-of-plan: <path>`` finding per file changed at
-        ``head`` that no entry of the live plan matches (#109). None
+    def _record_out_of_plan(self, work, attempt_id, head, paths):
+        """The out-of-plan files as structured findings (#84): category
+        ``scope``, severity ``minor`` — reported to the operator, never
+        a block. The id derives from the path, so a replay writes
+        nothing twice. The path comes from git, not a reviewer: it is
+        bounded and stripped of control characters, never parsed."""
+        if not paths:
+            return
+        rows = []
+        for path in paths[:_findings.MAX_FINDINGS]:
+            digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
+            rows.append({
+                "id": f"oop-{digest[:12]}", "severity": "minor",
+                "category": "scope",
+                "path": _plan._CONTROL_RE.sub("?", path)[
+                    :_plan.MAX_PATH_CHARS],
+                "line": None,
+                "evidence": "changed file outside the plan's file list"})
+        self.store.record_scope_findings(
+            work["work_key"], generation=work["generation"],
+            attempt_id=attempt_id, head_sha=head, findings=rows)
+
+    def _out_of_plan_paths(self, work, workspace, head):
+        """Each file changed at ``head`` that no entry of the live plan
+        matches (#109); each is an ``out-of-plan: <path>`` finding. None
         when the flow has no plan stage, the work has no live plan for
         its generation, or the diff cannot be read: the review record
         is then exactly the reviewer's. Reported only, never a hold."""
@@ -734,8 +764,7 @@ class Driver:
             paths = _plan.out_of_plan(listing[0], live.get("files") or ())
         except (TypeError, ValueError):
             return []
-        return [_plan.OUT_OF_PLAN_FINDING.format(path=path)
-                for path in paths]
+        return paths
 
     def _stage_publish(self, ctx, stages):
         """(c) — publish branch + PR through the serialized broker."""
