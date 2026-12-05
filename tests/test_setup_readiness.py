@@ -24,8 +24,10 @@ Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/test_setup_readiness.py
 """
 
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -529,6 +531,48 @@ class ReportContentTests(unittest.TestCase):
         blob = json.dumps(report)
         self.assertNotIn("ghp_", blob)
         self.assertNotIn("TELEGRAM_BOT_TOKEN=", blob)
+
+
+class ReviewPolicyReadinessTests(unittest.TestCase):
+    """#85 AC1 — an invalid ``review`` entry fails setup readiness
+    with the dotted path of the entry and exit 3, before any probe."""
+
+    def _readiness(self, review_text):
+        from factory_kit.setup import cli as setup_cli
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / ".factory-kit.yml"
+            manifest.write_text(fx.manifest_text() + review_text,
+                                encoding="utf-8")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                rc = setup_cli.main([
+                    "readiness", "--repo", tmp, "--manifest",
+                    str(manifest), "--state-dir", tmp,
+                    "--state", str(Path(tmp) / "setup.sqlite"),
+                    "--registrations", str(Path(tmp) / "reg.sqlite")])
+            return rc, err.getvalue()
+
+    def test_invalid_path_rule_glob_named(self):
+        rc, err = self._readiness(
+            "review:\n"
+            "  path_rules:\n"
+            "    db-parameterized:\n"
+            "      paths: [\"src/db/\"]\n"
+            "      rule: \"Queries must be parameterized.\"\n")
+        self.assertEqual(rc, 3)
+        self.assertIn(
+            "review.path_rules.db-parameterized.paths[0]: invalid glob "
+            "'src/db/': must not end with '/'", err)
+
+    def test_invalid_security_note_named(self):
+        rc, err = self._readiness(
+            "review:\n"
+            "  security_notes:\n"
+            "    - \"webhooks are internet-facing\"\n"
+            "    - \"\"\n")
+        self.assertEqual(rc, 3)
+        self.assertIn("review.security_notes[1]: must be a non-empty "
+                      "string", err)
 
 
 if __name__ == "__main__":
