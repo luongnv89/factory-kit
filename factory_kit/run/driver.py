@@ -283,7 +283,15 @@ class Driver:
         """One bounded pass: sweep durable fences/expiry, run the
         recovery cadence, drive every in-flight post-lane work, then —
         only when nothing is in flight — dispatch at most one lane
-        item and immediately drive the work it reviewed."""
+        item and immediately drive the work it reviewed. Every pass —
+        the paused-on-a-stale-remote one included — ends with the park
+        notification sweep (#86)."""
+        report = self._pass()
+        report["parks"] = self._notify_parks(report=report)
+        return report
+
+    def _pass(self):
+        """The body of :meth:`tick` before the park sweep."""
         report = {"recovery": None, "lane": None, "notifications": [],
                   "stages": {}, "errors": []}
         self.services.lane.sweep()
@@ -988,9 +996,7 @@ class Driver:
         req = self.services.approval.request_approval(work_key)
         if req.get("outcome") == "denied" and \
                 req.get("reason") == "open-blocking-findings":
-            queued = self.store.queue_entry(work_key) or {}
-            self._notify_park(work_key, "open-blocking-findings",
-                              queued.get("detail"))
+            self._notify_parks([work_key])
         return req
 
     def _bound_by_live_request(self, work_key, head):
@@ -1262,21 +1268,77 @@ class Driver:
             reject_command=f"python3 -m factory_kit.run reject "
                            f"--repo {self.repo} --request {request_id}")
 
-    def _notify_park(self, work_key, reason, detail):
-        """One park message per allowlisted chat with the reason and the
-        next action (#86); logged, never raised."""
+    def _notify_parks(self, work_keys=None, *, report=None):
+        """The one park-notification path (#86): every parked work of
+        this repo — whichever service parked it (lane, approval, gates,
+        preview, verification, steering, intake, recovery or the driver
+        itself) — gets one message per allowlisted chat for its current
+        park, carrying the durable reason and the next action. The
+        outbox key names the park's durable sequence, so a park already
+        sent (by an earlier sweep, a restarted driver or the recovery
+        service) is skipped before any message is built, and a later
+        re-park is a new message. ``work_keys`` narrows the sweep to
+        the parks a stage just committed. Returns the work keys it
+        notified; a failure is logged (and reported), never raised."""
         notifier = getattr(self.services, "notifier", None)
-        if notifier is None:
-            return None
+        if notifier is None or self.effective is None:
+            return []
+        notified = []
         try:
-            return _ntf_format.push_park(
-                notifier, self.store, self.effective, work_key=work_key,
-                reason=reason, detail=detail, severity="medium",
-                repo=self.repo)
+            repo_id = (self.effective.get("identity") or {}).get(
+                "repo_id")
+            wanted = set(work_keys) if work_keys is not None else None
+            parked = [w for w in self.store.work_rows()
+                      if w.get("state") == "parked"
+                      and (wanted is None or w["work_key"] in wanted)
+                      and (repo_id is None
+                           or w.get("repo_id") == repo_id)]
+            if not parked:
+                return []
+            events = self.store.event_rows("work_parked")
         except Exception as exc:
-            self._log(f"{work_key}: park notification failed: "
-                      f"{type(exc).__name__}: {_err_tail(exc)}")
-            return None
+            self._park_notify_failed(None, exc, report)
+            return []
+        for work in parked:
+            work_key = work["work_key"]
+            try:
+                seq = _ntf_format.park_sequence(self.store, work_key,
+                                                events)
+                if _ntf_format.park_sent(self.store, self.effective,
+                                         work_key, seq):
+                    continue
+                reason, detail = self._park_facts(work, seq, events)
+                _ntf_format.push_park(
+                    notifier, self.store, self.effective,
+                    work_key=work_key, reason=reason, detail=detail,
+                    severity="medium", repo=self.repo, park_seq=seq)
+                notified.append(work_key)
+            except Exception as exc:
+                self._park_notify_failed(work_key, exc, report)
+        return notified
+
+    def _park_facts(self, work, seq, events):
+        """The durable reason and detail of ``work``'s current park:
+        its ``work_parked`` event, else the work and queue rows."""
+        event = next((e for e in events
+                      if e.get("work_key") == work["work_key"]
+                      and e.get("seq") == seq), None) or {}
+        queued = self.store.queue_entry(work["work_key"]) or {}
+        reason = event.get("reason") or work.get("parked_reason") or \
+            queued.get("reason") or "parked"
+        detail = event.get("detail")
+        if not detail and queued.get("state") == "parked" and \
+                queued.get("reason") == reason:
+            detail = queued.get("detail")
+        return reason, detail
+
+    def _park_notify_failed(self, work_key, exc, report):
+        if report is not None:
+            report["errors"].append(
+                {"stage": "park-notifications", "work_key": work_key,
+                 "error": type(exc).__name__, "detail": _err_tail(exc)})
+        self._log(f"{work_key or 'parks'}: park notification failed: "
+                  f"{type(exc).__name__}: {_err_tail(exc)}")
 
     def _park(self, work_key, reason, detail):
         with self.store.transact() as tx:
@@ -1286,7 +1348,7 @@ class Driver:
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
         self._log(f"{work_key}: parked — {reason}")
-        self._notify_park(work_key, reason, detail)
+        self._notify_parks([work_key])
 
     def _git_raw(self, cwd, *argv):
         """``_git`` that keeps the output as it is (an empty diff is

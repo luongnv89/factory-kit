@@ -1786,6 +1786,62 @@ class TestParkMessage(TelegramDriverWorld):
             self.assertIn("Next: Fix the open blocking findings", text)
         self.assertEqual(self._messages("Ready to approve:"), [])
 
+    def _park_elsewhere(self, work_key, reason, detail):
+        """A park committed by a service other than the driver (the
+        lane, preview, verification, steering…): no notifier call."""
+        with self.store.transact() as tx:
+            tx.set_work_state(work_key, "parked", reason=reason)
+            tx.enqueue_work(work_key, tx.next_seq(), state="parked",
+                            reason=reason, detail=detail)
+            tx.record_event("work_parked", work_key=work_key,
+                            reason=reason, detail=detail)
+
+    def test_tick_sweep_notifies_a_park_from_any_service(self):
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "deploy-ambiguous",
+                             "two deployments for one head")
+        self.assertEqual(self._messages("Parked:"), [])
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [work_key])
+        msgs = self._messages("Parked:")
+        self.assertEqual(sorted(d for d, _ in msgs),
+                         sorted(f"telegram:{c}" for c in TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("issue #42", text)
+            self.assertIn("Reason: deploy-ambiguous", text)
+            self.assertIn("Detail: two deployments for one head", text)
+            self.assertIn("Next: ", text)
+        # Later ticks and a restarted driver send nothing new.
+        self.clock[0] += 30.0
+        self.assertEqual(self.driver.tick()["parks"], [])
+        _, driver2 = self._build(durable.IntakeStore(
+            self.root / "intake.db"))
+        self.clock[0] += 30.0
+        self.assertEqual(driver2.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+
+    def test_sweep_does_not_resend_a_recovery_park(self):
+        """A recovery park already sent its message (at ``high``); the
+        sweep finds it in the outbox and sends no second copy."""
+        work_key = self._accept(42)
+        self.services.recovery._park(work_key, "remote-irreconcilable",
+                                     source="poll", severity="high")
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+        self.assertEqual(self.driver.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+
+    def test_a_re_park_is_a_new_message(self):
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "plan-failed", None)
+        self.driver.tick()
+        self._park_elsewhere(work_key, "plan-failed", None)
+        self.driver.tick()
+        self.assertEqual(len(self._messages("Parked:")),
+                         2 * len(TELEGRAM_CHATS))
+
 
 if __name__ == "__main__":
     unittest.main()

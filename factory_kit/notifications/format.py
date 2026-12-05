@@ -36,7 +36,10 @@ __all__ = [
     "approval_message",
     "fan_out",
     "next_action_for",
+    "park_key",
     "park_message",
+    "park_sent",
+    "park_sequence",
     "push_park",
 ]
 
@@ -186,17 +189,16 @@ def park_message(*, repository, issue, work_key, reason, detail,
 
 
 def push_park(notifier, store, effective, *, work_key, reason,
-              detail=None, severity="medium", repo=None):
+              detail=None, severity="medium", repo=None, park_seq=None):
     """Fan the one park message for ``work_key``'s current park out to
     every allowlisted chat (kind ``work-parked``). The key carries the
     durable sequence of the park's ``work_parked`` event (every park
     path records exactly one), so each park sends once per chat — a
     repeat for the same park dedups, a later re-park is a new message.
-    The queue row's ``enqueued_seq`` cannot serve: an upsert keeps it."""
-    seqs = [e["seq"] for e in store.event_rows("work_parked")
-            if e.get("work_key") == work_key]
-    park_seq = max(seqs) if seqs else \
-        (store.queue_entry(work_key) or {}).get("enqueued_seq")
+    The queue row's ``enqueued_seq`` cannot serve: an upsert keeps it.
+    A caller that already read the events passes ``park_seq``."""
+    if park_seq is None:
+        park_seq = park_sequence(store, work_key)
     work = store.get_work(work_key) or {}
     ident = (effective or {}).get("identity") or {}
     issue = work.get("issue")
@@ -205,8 +207,43 @@ def push_park(notifier, store, effective, *, work_key, reason,
         issue=issue, work_key=work_key, reason=reason, detail=detail,
         next_action=next_action_for(reason, repo=repo, issue=issue))
     return fan_out(notifier, effective, kind="work-parked",
-                   key=f"park:{work_key}:{park_seq}",
+                   key=park_key(work_key, park_seq),
                    severity=severity, body=body, work_key=work_key)
+
+
+def park_sequence(store, work_key, events=None):
+    """The durable sequence that names ``work_key``'s current park: its
+    latest ``work_parked`` event, else (a park path that records no
+    event) the queue row's ``enqueued_seq``."""
+    if events is None:
+        events = store.event_rows("work_parked")
+    seqs = [e["seq"] for e in events if e.get("work_key") == work_key]
+    return max(seqs) if seqs else \
+        (store.queue_entry(work_key) or {}).get("enqueued_seq")
+
+
+#: Severities a park message is enqueued under: the driver's parks are
+#: ``medium``, the recovery service's can be ``high``. The outbox
+#: dedup includes severity, so "already sent" checks each.
+PARK_SEVERITIES = ("medium", "high", "critical", "low", "info")
+
+
+def park_sent(store, effective, work_key, park_seq):
+    """Whether every allowlisted chat already has an outbox row for this
+    park, under any severity — the sweep never re-sends a park another
+    path (the recovery service at ``high``) already sent."""
+    key = park_key(work_key, park_seq)
+    for dest in allowlisted_destinations(effective):
+        ident = _identity(key, dest)
+        if not any(store.find_notification("work-parked", ident, sev)
+                   is not None for sev in PARK_SEVERITIES):
+            return False
+    return True
+
+
+def park_key(work_key, park_seq):
+    """The outbox key of one park's message (per chat: ``@<dest>``)."""
+    return f"park:{work_key}:{park_seq}"
 
 
 def next_action_for(reason, *, repo=None, issue=None):
