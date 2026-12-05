@@ -332,6 +332,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The operator CLI authority check (`operator_permit`) now asks the
+  execution policy about the `authorization.github_actors` entry that
+  matched, not the login as presented (#125). The allowlist match ignores
+  case, but the policy check needs an exact-case match, so an allowlist
+  spelling that differed in case from the credential's login had every
+  operator approve, reject, gate decision, run retry and stage override
+  denied `not-authorized`.
+
 - Approval evidence binds only the contract's required checks (#74): a
   non-required check run on the head (a third-party app finishing after
   the evidence was captured) is still recorded on the evidence row, tagged
