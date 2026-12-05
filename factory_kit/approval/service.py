@@ -114,15 +114,18 @@ def operator_permit(effective, login, verified_login):
     the denial: ``forged-actor`` (no config, a login off
     ``authorization.github_actors``, or one that differs from the
     credential's verified login, ignoring case) or ``not-authorized``
-    (the CFG02 :func:`schema.is_execution_authorized` check)."""
+    (the CFG02 :func:`schema.is_execution_authorized` check, asked
+    about the allowlisted spelling: it needs an exact-case match, and
+    the presented login may differ in case from the allowlist, #125)."""
     authz = (effective or {}).get("authorization", {})
-    allowlisted = any(
-        str(a).lower() == login.lower()
-        for a in authz.get("github_actors", []))
-    if effective is None or not allowlisted or \
+    allowlisted = next(
+        (str(a) for a in authz.get("github_actors", [])
+         if str(a).lower() == login.lower()), None)
+    if effective is None or allowlisted is None or \
             login.lower() != str(verified_login or "").lower():
         return "forged-actor"
-    if not schema.is_execution_authorized(effective, github_actor=login):
+    if not schema.is_execution_authorized(effective,
+                                          github_actor=allowlisted):
         return "not-authorized"
     return None
 
