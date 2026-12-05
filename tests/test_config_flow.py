@@ -104,10 +104,12 @@ def v2(raw=None, flow_group=None):
 
 def own_v1():
     """The repo's own manifest as it was before #101 added its gates:
-    the same file at schema 1, with no flow group."""
+    the same file at schema 1, with no flow group and no review group
+    (#85 came later)."""
     raw = yamlmini.load_file(OWN)
     raw["factory_kit"] = 1
     raw.pop("flow", None)
+    raw.pop("review", None)
     return raw
 
 

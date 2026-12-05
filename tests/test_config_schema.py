@@ -637,5 +637,169 @@ class ClaimConfigTests(unittest.TestCase):
         self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
 
 
+OWN = ROOT / ".factory-kit.yml"
+
+REVIEW = {
+    "path_rules": {
+        "db-parameterized": {"paths": ["src/db/**"],
+                             "rule": "Queries must be parameterized."},
+    },
+    "security_notes": ["src/app/api/webhooks/ is internet-facing."],
+}
+
+
+def with_review(review):
+    def mutate(raw):
+        raw["review"] = review
+    return mutate
+
+
+def review_example_text():
+    """The commented ``review:`` block of the reference manifest,
+    uncommented."""
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+    start = lines.index("# review:")
+    block = []
+    for line in lines[start:]:
+        if line != "# review:" and not line.startswith("#   "):
+            break
+        block.append(line[2:])
+    return "\n".join(block) + "\n"
+
+
+class ReviewPolicyTests(unittest.TestCase):
+    """#85 — the optional ``review`` group: path rules and security
+    notes, schema-validated with dotted-path errors."""
+
+    def test_valid_review_lands_in_effective(self):
+        raw = load_valid()
+        raw["review"] = copy.deepcopy(REVIEW)
+        effective = schema.validate(raw)
+        self.assertEqual(effective["review"], REVIEW)
+
+    def test_review_absent_keeps_digests(self):
+        """P5: a manifest without ``review`` digests as before — the
+        effective map carries no ``review`` key at all."""
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertNotIn("review", effective)
+        raw = load_valid()
+        raw["review"] = {}
+        self.assertEqual(
+            schema.policy_digest(schema.validate(raw)),
+            schema.policy_digest(effective))
+
+    def test_review_present_changes_policy_digest(self):
+        base = schema.load_manifest_file(MANIFEST)
+        raw = load_valid()
+        raw["review"] = copy.deepcopy(REVIEW)
+        declared = schema.validate(raw)
+        self.assertNotEqual(schema.policy_digest(declared),
+                            schema.policy_digest(base))
+        raw["review"]["path_rules"]["db-parameterized"]["rule"] = "Other."
+        self.assertNotEqual(schema.policy_digest(schema.validate(raw)),
+                            schema.policy_digest(declared))
+
+    def test_empty_rules_and_notes_are_valid(self):
+        effective = schema.validate(
+            {**load_valid(), "review": {"path_rules": {},
+                                        "security_notes": []}})
+        self.assertEqual(effective["review"],
+                         {"path_rules": {}, "security_notes": []})
+
+    def test_invalid_glob_named(self):
+        review = copy.deepcopy(REVIEW)
+        review["path_rules"]["db-parameterized"]["paths"] = [
+            "src/db/**", "src/[ab]/*.py"]
+        problems = problems_of(with_review(review))
+        self.assertEqual(
+            [p for p in problems
+             if p["path"] == "review.path_rules.db-parameterized.paths[1]"],
+            [{"path": "review.path_rules.db-parameterized.paths[1]",
+              "message": "invalid glob 'src/[ab]/*.py': '[' is not "
+                         "supported (character classes): a glob takes "
+                         "*, ? and **"}])
+
+    def test_empty_and_missing_paths_rejected(self):
+        for spec in ({"paths": [], "rule": "r"}, {"rule": "r"}):
+            with self.subTest(spec=spec):
+                problems = problems_of(with_review(
+                    {"path_rules": {"db": spec}}))
+                self.assertEqual(paths(problems),
+                                 {"review.path_rules.db.paths"})
+
+    def test_empty_and_missing_rule_rejected(self):
+        for spec in ({"paths": ["a/**"], "rule": "  "},
+                     {"paths": ["a/**"]}):
+            with self.subTest(spec=spec):
+                problems = problems_of(with_review(
+                    {"path_rules": {"db": spec}}))
+                self.assertEqual(paths(problems),
+                                 {"review.path_rules.db.rule"})
+
+    def test_unknown_key_under_rule_rejected(self):
+        problems = problems_of(with_review({"path_rules": {"db": {
+            "paths": ["a/**"], "rule": "r", "severity": "major"}}}))
+        self.assertEqual(paths(problems),
+                         {"review.path_rules.db.severity"})
+
+    def test_bad_rule_id_and_shape_rejected(self):
+        problems = problems_of(with_review({"path_rules": {
+            "DB": {"paths": ["a/**"], "rule": "r"}, "ok": "text"}}))
+        self.assertEqual(paths(problems),
+                         {"review.path_rules.DB", "review.path_rules.ok"})
+        self.assertIn("review.path_rules", paths(problems_of(
+            with_review({"path_rules": ["a/**"]}))))
+
+    def test_unknown_review_key_rejected(self):
+        """``review.confidence_threshold`` is IDD's, never the
+        manifest's."""
+        problems = problems_of(with_review(
+            {"confidence_threshold": 80}))
+        self.assertEqual(paths(problems),
+                         {"review.confidence_threshold"})
+
+    def test_bad_security_notes_rejected(self):
+        problems = problems_of(with_review(
+            {"security_notes": ["ok", 3, ""]}))
+        self.assertEqual(paths(problems),
+                         {"review.security_notes[1]",
+                          "review.security_notes[2]"})
+        self.assertEqual(paths(problems_of(with_review(
+            {"security_notes": "one note"}))),
+                         {"review.security_notes"})
+
+    def test_null_sub_keys_rejected(self):
+        """A bare ``path_rules:`` or ``security_notes:`` line is a named
+        error, not a crash."""
+        self.assertEqual(paths(problems_of(with_review(
+            {"path_rules": None}))), {"review.path_rules"})
+        self.assertEqual(paths(problems_of(with_review(
+            {"security_notes": None}))), {"review.security_notes"})
+
+    def test_non_mapping_review_rejected(self):
+        self.assertEqual(paths(problems_of(with_review(["x"]))),
+                         {"review"})
+
+    def test_reference_example_validates(self):
+        """AC4: the commented example in the reference manifest is a
+        valid review group."""
+        text = MANIFEST.read_text(encoding="utf-8") + review_example_text()
+        effective = schema.load_manifest(text)
+        self.assertEqual(sorted(effective["review"]["path_rules"]),
+                         ["auth-no-token-logs", "db-parameterized"])
+        self.assertEqual(len(effective["review"]["security_notes"]), 2)
+
+    def test_own_manifest_rules_cover_sensitive_packages(self):
+        """AC3: this repo's manifest declares path rules for intake,
+        approval, merge and notifications, and security notes."""
+        review = schema.load_manifest_file(OWN)["review"]
+        globs = {g for spec in review["path_rules"].values()
+                 for g in spec["paths"]}
+        for package in ("intake", "approval", "merge", "notifications"):
+            self.assertIn(f"factory_kit/{package}/**", globs)
+            self.assertTrue((ROOT / "factory_kit" / package).is_dir())
+        self.assertTrue(review["security_notes"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

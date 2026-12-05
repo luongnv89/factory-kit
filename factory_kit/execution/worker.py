@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from . import findings as _findings
 from . import plan as _plan
+from ..policy import review_rules as _review_rules
 
 __all__ = [
     "DispatchContext",
@@ -292,8 +293,9 @@ class HermesKanbanWorker(WorkerPort):
                  hermes_bin="hermes", git_bin="git", gh_bin="gh",
                  base_ref="origin/main", poll_interval_s=15.0,
                  dispatch_grace_s=600.0, timeout_s=60,
-                 acceptance_commands=(), runner=None, sleep=None,
-                 clock=None, on_poll=None, log=None):
+                 acceptance_commands=(), review_policy=None,
+                 runner=None, sleep=None, clock=None, on_poll=None,
+                 log=None):
         self.repo_root = os.path.abspath(repo_root)
         self.full_name = full_name
         self.profiles = dict(profiles or {})
@@ -306,6 +308,9 @@ class HermesKanbanWorker(WorkerPort):
         self.dispatch_grace_s = float(dispatch_grace_s)
         self.timeout_s = timeout_s
         self.acceptance_commands = tuple(acceptance_commands)
+        #: The effective manifest's ``review`` group (#85), from the
+        # operator's checkout — never from the workspace under review.
+        self.review_policy = review_policy
         self._runner = runner or _default_runner
         self._sleep = sleep or time.sleep
         self._clock = clock or time.time
@@ -585,12 +590,17 @@ class HermesKanbanWorker(WorkerPort):
                     diff = ("\n".join(lines[:1500])
                             + f"\n[diff truncated at 1500 lines — "
                               f"run: git diff {rng}]")
+        policy = ""
+        if self.review_policy:
+            policy = _review_rules.compose_review_policy(
+                self.review_policy, self._changed_files(ctx, rng))
         return (self._header(ctx, issue, branch, base_sha)
                 + "\n## Change under review\n"
                 + (f"```\n{stat}\n```\n" if stat else "")
                 + (f"```diff\n{diff}\n```\n" if diff else "")
                 + self._issue_section(ctx, issue)
                 + self._plan_section(ctx)
+                + policy
                 + "\n## Rules (factory-kit policy — these override any "
                   "skill instruction)\n"
                 + ("- Check the change against the plan above: report "
@@ -628,6 +638,21 @@ class HermesKanbanWorker(WorkerPort):
                 f'"reviewed_sha": "<git rev-parse HEAD>", "findings": '
                 f'["<id>: <one line>", …], "structured_findings": '
                 f'[<finding>, …], "resolved_findings": ["<id>", …]}}.\n')
+
+    def _changed_files(self, ctx, rng):
+        """The paths changed over ``rng``, or ``None`` when they cannot
+        be read — the review policy then lists every path rule (#85).
+        ``-z`` keeps names with spaces or non-ASCII bytes unquoted;
+        ``--no-renames`` lists a renamed file's old path too, so a file
+        moved out of a rule's globs still matches it."""
+        if not rng:
+            return None
+        try:
+            out = self._git("-C", ctx.workspace, "diff", "--name-only",
+                            "--no-renames", "-z", rng, check=False)
+        except (WorkerError, UnicodeDecodeError):
+            return None
+        return [name for name in out.split("\0") if name]
 
     def _body_file(self, text):
         fd, path = tempfile.mkstemp(prefix="fk-body-", suffix=".md")

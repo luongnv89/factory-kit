@@ -298,6 +298,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded as `scope`/`minor` findings. Adds the `finding_recorded`,
   `finding_reopened`, `finding_disposed`, `finding_closed` and
   `disposition_rejected` event kinds.
+- Review policy in the manifest (#85): optional `review.path_rules` (a
+  named map of rule id to `paths` globs and `rule` text) and
+  `review.security_notes` (a list of strings), validated with named
+  dotted-path errors. The review brief carries the path rules whose globs
+  match a changed file (every rule when the changed files cannot be read)
+  and every security note, and asks for each violated rule as a finding
+  whose evidence starts `rule <id>: `. The two keys are factory-owned
+  inside IDD's `review` namespace; other `review.*` keys stay in
+  `.gitissue.yml`. Leaving them out keeps every manifest's digests; this
+  repo's `.factory-kit.yml` declares rules for intake, approval, merge and
+  notifications, which changes its policy digest.
 
 ### Changed
 

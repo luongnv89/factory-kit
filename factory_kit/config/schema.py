@@ -34,6 +34,7 @@ from factory_kit import SUPPORTED_SCHEMA_VERSIONS
 from . import flow as _flow
 from . import flow_extends as _extends
 from . import yamlmini
+from ..policy import globs as _globs
 from ..triage import questions as _tq
 
 __all__ = [
@@ -235,6 +236,7 @@ _TOP_LEVEL_KEYS = {
     "secrets",
     "endpoint",
     "flow",
+    "review",
 }
 _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
@@ -249,6 +251,7 @@ _GROUP_KEYS = {
     "limits": set(DEFAULT_LIMITS),
     "evidence": set(DEFAULT_EVIDENCE) | {"export", "tombstones"},
     "endpoint": {"preview", "merge", "disabled", "claim"},
+    "review": {"path_rules", "security_notes"},
 }
 _SUB_KEYS = {
     "runtime.roles": {"model", "profile"},
@@ -267,6 +270,7 @@ _SUB_KEYS = {
         "approval_channels",
     },
     "endpoint.claim": {"label", "status_comment"},
+    "review.path_rules.<id>": {"paths", "rule"},
 }
 
 #: The approval decision channels a manifest may enable (Task 3.2 +
@@ -626,6 +630,54 @@ def _v_secrets(problems, node):
                  f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}")
 
 
+def _v_review(problems, node):
+    """The optional ``review`` group (#85): repo-reviewed rules for the
+    independent review. ``path_rules`` is an id-keyed map because
+    yamlmini has no lists of mappings; each rule names the globs it
+    applies to (the :mod:`factory_kit.policy.globs` syntax flow gates
+    use) and its text. ``security_notes`` is a list of strings. An
+    empty map or list is valid and declares nothing."""
+    node = _require_map(problems, node, "review")
+    if node is None:
+        return
+    _check_unknown(problems, node, "review", _GROUP_KEYS["review"])
+    if "path_rules" in node:
+        rules = node["path_rules"]
+        if not isinstance(rules, dict):
+            _err(problems, "review.path_rules",
+                 "must be a mapping of rule id to {paths, rule}")
+            rules = {}
+        for rule_id, spec in rules.items():
+            path = f"review.path_rules.{rule_id}"
+            if not _flow._RULE_ID_RE.match(str(rule_id)):
+                _err(problems, path,
+                     "rule id must be lowercase letters, digits, '-' or "
+                     "'_'")
+            if _require_map(problems, spec, path) is None:
+                continue
+            _check_unknown(problems, spec, path,
+                           _SUB_KEYS["review.path_rules.<id>"])
+            for key in ("paths", "rule"):
+                if key not in spec:
+                    _err(problems, f"{path}.{key}", "required")
+            globs = None
+            if "paths" in spec:
+                globs = _require_list(problems, spec["paths"],
+                                      f"{path}.paths")
+            for i, pattern in enumerate(globs or ()):
+                problem = _globs.lint_glob(pattern)
+                if problem is not None:
+                    _err(problems, f"{path}.paths[{i}]",
+                         f"invalid glob {pattern!r}: {problem}")
+            if "rule" in spec:
+                _require_str(problems, spec["rule"], f"{path}.rule")
+    if "security_notes" in node:
+        for i, note in enumerate(_require_list(
+                problems, node["security_notes"], "review.security_notes",
+                allow_empty=True) or ()):
+            _require_str(problems, note, f"review.security_notes[{i}]")
+
+
 def _v_endpoint(problems, node):
     node = _require_map(problems, node, "endpoint")
     if node is None:
@@ -844,6 +896,8 @@ def validate(raw, *, flow_base=None):
                 _err(problems, group, "required configuration group")
                 continue
         validator(problems, node)
+    if raw.get("review") is not None:
+        _v_review(problems, raw["review"])
     flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
         raise ConfigError(problems)
@@ -874,6 +928,9 @@ def validate(raw, *, flow_base=None):
     }
     if provenance is not None:
         effective["flow"]["extends"] = dict(provenance)
+    review = _eff_review(raw.get("review"))
+    if review:
+        effective["review"] = review
     _v_claim_label(effective)
     return effective
 
@@ -1037,6 +1094,21 @@ def _eff_evidence(node):
     return eff
 
 
+def _eff_review(node):
+    """The declared ``review`` keys only — no defaults, so a manifest
+    without them keeps its digests, and one with them puts its review
+    policy inside both (it is repo-reviewed policy)."""
+    out = {}
+    for key, value in (node or {}).items():
+        if key == "path_rules":
+            out[key] = {rule_id: {"paths": list(spec["paths"]),
+                                  "rule": spec["rule"]}
+                        for rule_id, spec in value.items()}
+        else:
+            out[key] = list(value)
+    return out
+
+
 def _eff_preview(preview):
     if preview["provider"] == PREVIEW_PROVIDER_NONE:
         return {"provider": PREVIEW_PROVIDER_NONE}
@@ -1175,7 +1247,8 @@ def policy_digest(effective) -> str:
     Display fields (``identity.owner``/``identity.name``) are excluded so a
     repository rename never reparks work; every policy-relevant byte —
     authorization, runtime, skills, verification, limits, evidence,
-    secrets, endpoint and a non-default flow — is inside.
+    secrets, endpoint, a non-default flow and a declared review policy
+    — is inside.
     """
     surface = {k: v for k, v in _digest_surface(effective).items()
                if k != "identity"}

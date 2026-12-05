@@ -258,7 +258,8 @@ def build(args, *, log=None, recover=True):
     worker = HermesKanbanWorker(
         repo, full_name, profiles, board=args.board,
         acceptance_commands=((effective.get("verification") or {})
-                             .get("acceptance_commands") or ()))
+                             .get("acceptance_commands") or ()),
+        review_policy=effective.get("review"))
     issue_source = GhIssuePoller(repo_id, full_name,
                                  opt_in_label=OPT_IN_LABEL)
     services = compose(
