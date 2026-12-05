@@ -636,7 +636,11 @@ class ApprovalService:
 
         The deciding actor is the *verified* GitHub login —
         ``actor_ref="github:<login>"``, ``chat_ref="cli:<host>"``
-        (hostname default :func:`socket.gethostname`, sanitized).
+        (hostname default :func:`socket.gethostname`, sanitized). An
+        authorized decision is recorded under the login's
+        ``github_actors`` spelling, which may differ in case from the
+        presented one, so the exact-case lapse recheck (A5) still
+        finds it (#125); a denial keeps the presented login.
         Only an explicit ``request_id`` resolves — a dead or forged
         ID can never slide onto the work's live request (A2).
         Denials: ``no-actor`` (empty/malformed login),
@@ -692,6 +696,10 @@ class ApprovalService:
                     tx, decision_id, request, work_key, None, actor,
                     chat, verdict, received, decided_at, denied,
                     detail=detail)
+            allowlisted = next(
+                str(a) for a in effective["authorization"]["github_actors"]
+                if str(a).lower() == login.lower())
+            actor = f"github:{allowlisted}"
             return self._decide_authorized_tx(
                 tx, decision_id, request, work, None, actor, chat,
                 verdict, received, decided_at, now, effective,
