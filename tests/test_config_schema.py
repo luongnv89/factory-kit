@@ -768,6 +768,14 @@ class ReviewPolicyTests(unittest.TestCase):
             {"security_notes": "one note"}))),
                          {"review.security_notes"})
 
+    def test_null_sub_keys_rejected(self):
+        """A bare ``path_rules:`` or ``security_notes:`` line is a named
+        error, not a crash."""
+        self.assertEqual(paths(problems_of(with_review(
+            {"path_rules": None}))), {"review.path_rules"})
+        self.assertEqual(paths(problems_of(with_review(
+            {"security_notes": None}))), {"review.security_notes"})
+
     def test_non_mapping_review_rejected(self):
         self.assertEqual(paths(problems_of(with_review(["x"]))),
                          {"review"})

@@ -641,8 +641,8 @@ def _v_review(problems, node):
     if node is None:
         return
     _check_unknown(problems, node, "review", _GROUP_KEYS["review"])
-    rules = node.get("path_rules")
-    if rules is not None:
+    if "path_rules" in node:
+        rules = node["path_rules"]
         if not isinstance(rules, dict):
             _err(problems, "review.path_rules",
                  "must be a mapping of rule id to {paths, rule}")
@@ -671,10 +671,9 @@ def _v_review(problems, node):
                          f"invalid glob {pattern!r}: {problem}")
             if "rule" in spec:
                 _require_str(problems, spec["rule"], f"{path}.rule")
-    notes = node.get("security_notes")
-    if notes is not None:
+    if "security_notes" in node:
         for i, note in enumerate(_require_list(
-                problems, notes, "review.security_notes",
+                problems, node["security_notes"], "review.security_notes",
                 allow_empty=True) or ()):
             _require_str(problems, note, f"review.security_notes[{i}]")
 
