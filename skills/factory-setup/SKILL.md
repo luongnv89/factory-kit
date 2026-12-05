@@ -240,3 +240,7 @@ only with recorded readings — a live readiness run is untested ground:
   two-artifact durable pair and the restore rehearsal
 - [support-matrix](../../docs/recipes/support-matrix.md) — tested pins
   only; nothing else is claimed
+- [live-driver](../../docs/recipes/live-driver.md) — `factory_kit.run`
+  tick/watch/status/approve/reject/retry and the operator-CLI trust caveat
+- [github-pages-preview](../../docs/recipes/github-pages-preview.md) —
+  gh-pages layout, base-path build contract, cleanup

@@ -25,7 +25,7 @@ channel (see `docs/decisions/q8-distribution.md`).
 | Tools | git 2.55.0, GitHub CLI 2.100.0 (`gh auth status` → scoped assignee login), Hermes ≥ 0.21.5 on `PATH` |
 | Runtime | `hermes-kanban` profile worker — the only paved worker path |
 | Model | `openai-codex / gpt-6-luna` (pooled OAuth logged in). `dspark` is optional-when-reachable only |
-| Skills | `issue-resolver: 0.19.0`, `issue-pr-review: 0.19.0` |
+| Skills | `issue-resolver: 0.20.0`, `issue-pr-review: 2.8.0` on the live host (the recipe fixture pins `0.19.0`; readiness compares each manifest pin with the host) |
 | Credential | Assignee profile's own `gh` login; webhook secret via `env:` reference; Telegram token via `hermes-secrets:` reference — never literal values |
 | Merge | Squash, human-approved, expected-head recheck; auto-merge disabled |
 
@@ -146,4 +146,6 @@ label → HMAC-verified webhook/intake normalization → durable work
 identity (`tests/test_endpoint_walkthrough.py`,
 `tests/test_fenced_effects.py`, `test_backup_restore.py` redelivery leg).
 The full issue→preview→approved-merge endpoint run is Task 3.10 scope and
-is **not** claimed here.
+is **not** claimed here. After readiness passes, run the driver with
+[live-driver.md](live-driver.md); for a GitHub Pages preview, see
+[github-pages-preview.md](github-pages-preview.md).

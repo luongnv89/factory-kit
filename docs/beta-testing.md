@@ -75,6 +75,16 @@ driver while another holds the repository's run lock. See
 [recipes/operations.md](recipes/operations.md) for tested operational and
 recovery guidance.
 
+`watch` is for this kind of foreground check. The supported live driver is
+`python3 -m factory_kit.run tick` run by a `hermes cron` job through
+`tools/hermes/factory-kit-tick.sh`; see
+[Live cadence](recipes/operations.md#live-cadence--hermes-cron-runs-tick-72)
+for setup, the script timeout, inspection and removal, and
+[recipes/live-driver.md](recipes/live-driver.md) for the driver end to end,
+including operator-CLI approvals. Pause that job
+before a manual `watch` pass, or one of them exits
+`driver-already-running`.
+
 To see where work stands without driving it, run:
 
 ```bash
@@ -91,6 +101,66 @@ remote is not freshly reconciled, the first line is the driver's pause line.
 `--json` prints the same view plus the per-work blocks under `work`. Status
 is read-only: it writes nothing and never runs recovery, so it is safe beside
 a running `watch`.
+
+## Telegram notifications (optional)
+
+The driver can push operator notices to Telegram through Hermes. It is
+optional: without an allowlisted chat nothing is sent, and the outbox rows
+still record every notice locally. Approval never moves to Telegram. Every
+approve or reject still goes through the operator CLI; chat replies are not
+read.
+
+Set it up:
+
+1. Configure the Hermes Telegram adapter. factory-kit never reads, stores or passes the bot token:
+   it runs `hermes send`, which uses the credentials Hermes already holds.
+2. Find the numeric chat ID:
+
+   ```bash
+   hermes send --list telegram
+   ```
+
+3. Add that numeric ID to `authorization.telegram_chats` in the manifest,
+   for example `telegram_chats: [-1001234567890]`. Only numeric IDs are
+   accepted; a username is never a destination.
+4. Authorize the change. `authorization` is part of the policy digest, so
+   editing `telegram_chats` moves it: pending approval requests lapse
+   (`stale-config`), active work parks `policy-change-unauthorized`, and
+   the registration needs re-authorizing with `setup upgrade`,
+   `setup migrate --accepted-by` and `setup readiness`. See
+   [What a policy digest change does](recipes/operations.md#flow-gates--approve-reject-and-digest-changes-89).
+
+What is sent, to every allowlisted chat:
+
+- **One message per approval request.** It names the repository and PR,
+  the PR link, a short summary, the full head SHA, the required checks and
+  their conclusions, the preview URL (or `no preview`), the review verdict
+  and open findings (ID, severity, category and location only), the expiry,
+  and the exact `python3 -m factory_kit.run approve` and `reject` commands.
+  A fresh request (after a re-smoke, for example) is a new message.
+- **One message per park**, with the park reason, its detail and the next
+  action, ending with the exact `run retry` and `run status` commands.
+  Every `tick` sweeps parked work, whichever service parked it, but only
+  parks from the last 24 hours (`PARK_NOTICE_WINDOW_S`), so allowlisting
+  a chat does not page every older park.
+- Work-scoped recovery alerts such as `termination-uncertain`, once per
+  alert.
+
+Bodies are scrubbed before they are stored or sent: credential-shaped
+strings and Telegram bot tokens become `<redacted>`, Hermes attachment
+directives (`MEDIA:`, `[[…]]`) are broken so a message can never attach a
+local file, and a body is capped below Telegram's 4096-character limit.
+
+Delivery and retries. Each notice is committed to the durable outbox
+before it is sent, one row per chat, so a repeat or a restarted driver
+never sends a second copy. A failed send is retried 3 times over at least
+60 seconds; every `tick` drains the due retries first. After the last
+retry the row settles `failed` and a `notification-failed` alert keeps it
+visible locally.
+
+Refusals. A destination that is not an allowlisted numeric chat is
+refused before any send, never stored as an outbox row, and recorded as a
+`notification-denied` alert with the reason.
 
 ## Known limitations
 

@@ -153,5 +153,14 @@
     "automation_files": [
       ".mergify.yml"
     ]
+  },
+  "profiles": {},
+  "preview": {
+    "provider": "vercel",
+    "vercel": {
+      "link": ".vercel/project.json",
+      "project_id": true,
+      "org_id": true
+    }
   }
 }

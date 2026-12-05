@@ -112,6 +112,9 @@ def evaluate_checks(observed, contract):
     - a finished context's conclusion must be one of the contract's
       permitted conclusions — ``skipped``/``neutral`` count *only*
       when the contract names them (A4).
+
+    Every observed run is kept in ``checks``, each tagged
+    ``required`` when its name is one of the contract's contexts.
     """
     runs = list(observed or [])
     by_name = {}
@@ -119,6 +122,7 @@ def evaluate_checks(observed, contract):
         name = run.get("name")
         if name:
             by_name[name] = run      # latest observed run per context
+    required = set(contract.contexts)
     normalized = [{
         "id": run.get("id"),
         "name": run.get("name"),
@@ -126,6 +130,9 @@ def evaluate_checks(observed, contract):
         "conclusion": run.get("conclusion"),
         "app": run.get("app"),
         "details_url": run.get("details_url"),
+        # #74 — only the contract's contexts bind an approval; the
+        # other runs on the head are kept for information.
+        "required": run.get("name") in required,
     } for run in runs]
 
     reasons = []

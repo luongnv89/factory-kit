@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live Telegram notifications (#86): with `authorization.telegram_chats`
+  set, the driver sends notices through `hermes send`
+  (`factory_kit.notifications.telegram`), and Hermes keeps the
+  credentials. Each awaiting approval request sends one ready-to-approve
+  message per allowlisted chat, with the PR, head SHA, required checks,
+  preview, review findings, expiry and the exact approve/reject CLI
+  commands. Each park from the last 24 hours sends one message with the
+  reason and next action.
+  Delivery runs through the outbox, one row per chat, so repeats and
+  restarts never send a second copy, and every `tick` drains pending
+  retries. Bodies drop credentials and bot tokens, break Hermes `MEDIA:`
+  directives and are length-capped. A refused destination is recorded as
+  a `notification-denied` alert. Approval stays on the operator CLI. See
+  `docs/beta-testing.md`.
+
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
   gates. Without it, and for every v1 manifest, the
@@ -226,9 +241,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   closed values only. `run status` shows the override per item. Only
   the CLI creates one: worker result metadata, issue text, comments and
   labels never do.
+- Live cadence from `hermes cron` (#72): `tools/hermes/factory-kit-tick.sh`
+  runs `python3 -m factory_kit.run tick` as a `--no-agent` cron job. It
+  takes its settings from `factory-kit-tick.env` beside it, sets `PATH`,
+  runs from the factory-kit checkout, keeps stdout empty, logs each run to
+  a file and passes the tick's exit code through, so a tick that meets
+  another driver's run lock exits `1` `driver-already-running`. The
+  operations recipe documents setup, the cron script timeout a long lane
+  session needs, inspection, pause and removal. `watch` stays a
+  foreground tool.
+- Recipes for the live run (#73): `docs/recipes/live-driver.md` walks the
+  `python3 -m factory_kit.run` driver end to end — tick, watch, status,
+  approve, reject, retry — with the `operator-cli` approval channel and its
+  local-host trust caveat; `docs/recipes/github-pages-preview.md` covers the
+  `github-pages` provider's gh-pages layout, base-path build contract and
+  cleanup. The support matrix now pins `issue-resolver: 0.20.0` and
+  `issue-pr-review: 2.8.0`, marks which rows ran live in the 2026-10-06
+  dogfood run with links to its PRs and preview commits, and states that
+  `VercelCliPreview`'s Vercel CLI 55 rewrite (#66) has not run live.
+- Visible issue claim (#83): the lane adds the `agent:working` label to
+  an issue when it dispatches an attempt, through the publication broker as
+  a `claim-label-add` intent, and keeps one status comment there
+  (generation, stage, branch, PR). A claim pass on the
+  recovery cadence removes the label (a `claim-label-remove` intent) once no
+  pending or active work holds the issue (parked, canceled or merged),
+  including after a crash. An issue that
+  carries the label without a claim of the kit's own parks
+  `claimed-elsewhere` without dispatching; unreadable labels hold the work
+  `pending` with queue reason `claim-unknown`. Claim failures never park
+  work. `endpoint.claim.label` renames the label and
+  `endpoint.claim.status_comment: false` turns the comment off; left out,
+  digests are unchanged. `RemotePort` gains `read_issue_labels` and
+  `write_claim_label`.
+- Structured review findings with per-finding dispositions (#84). The
+  review brief asks for `structured_findings` in a closed shape (id,
+  severity `critical`/`major`/`minor`/`nit`, category
+  `correctness`/`security`/`tests`/`scope`/`docs`, path, line,
+  evidence), parsed fail-closed by `factory_kit.execution.findings`. Every
+  review round's findings are stored in a new `review_findings` table,
+  bound to the head the round read, and ride the repo's history export
+  and delete. A fix attempt is briefed with the open findings from the
+  store and must answer each one with `dispositions`: `fixed` (commit and
+  test) or `declined` (reason). A missing, unknown or incomplete
+  disposition records a `disposition_rejected` event and spends the
+  attempt without a review. The re-review must read the fix head
+  (`review-head-mismatch` otherwise), lists the ids it confirms in
+  `resolved_findings` and reopens a finding by reporting it again. A
+  disposition alone closes only a minor finding or a nit. With a
+  critical or major finding open the lane parks
+  `open-blocking-findings` instead of handing off, and
+  `ApprovalService.request_approval` denies and parks with the same
+  reason. The approval request lists every finding with its status and
+  disposition, in its text and under `findings`. A changes-requested
+  review without valid structured findings parks
+  `review-findings-invalid:<reason>`. Out-of-plan files (#109) are also
+  recorded as `scope`/`minor` findings. Adds the `finding_recorded`,
+  `finding_reopened`, `finding_disposed`, `finding_closed` and
+  `disposition_rejected` event kinds.
+- Review policy in the manifest (#85): optional `review.path_rules` (a
+  named map of rule id to `paths` globs and `rule` text) and
+  `review.security_notes` (a list of strings), validated with named
+  dotted-path errors. The review brief carries the path rules whose globs
+  match a changed file (every rule when the changed files cannot be read)
+  and every security note, and asks for each violated rule as a finding
+  whose evidence starts `rule <id>: `. The two keys are factory-owned
+  inside IDD's `review` namespace; other `review.*` keys stay in
+  `.gitissue.yml`. Leaving them out keeps every manifest's digests; this
+  repo's `.factory-kit.yml` declares rules for intake, approval, merge and
+  notifications, which changes its policy digest.
 
 ### Changed
 
+- Fix rounds are bounded by `limits.implementation_attempts` alone (#84):
+  the lane no longer stops after one fix when the limit allows more. The
+  default 2 is still the initial attempt plus one fix, and no config key
+  or digest changes. An `attempts-exhausted` park now carries the open
+  findings (id, severity, `path:line`) as its queue detail.
 - `python3 -m factory_kit.run status` prints the stage view as plain text,
   starting with the driver's pause line when the remote is not `fresh`.
   The new `--json` flag prints the stage view plus the previous per-work
@@ -248,12 +336,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still scans the whole body, quotes included, and an unterminated fence is
   still scanned. With the `triage` stage disabled, a permission-prose denial is
   no longer silent: the reconcile poll raises one `intake-permission-prose`
-  operator alert, also sent to the repo's first allowlisted Telegram chat, that
+  operator alert, also sent to every allowlisted Telegram chat of the repo, that
   names the issue and the matched rule, never the matched text. It is keyed on
   the title/body digest, so an unchanged issue alerts once. With triage enabled
   the triage comment already names the rule (#105) and no alert is raised.
+- Readiness checks what the live driver needs (#71). It now names a
+  `missing-worker-profile` blocker for each declared
+  `runtime.roles.<role>.profile` whose Hermes profile home is absent, a
+  `worker-skill-unloadable` blocker for an approved skill a profile cannot
+  load (a dangling skill symlink, as `hermes profile create --clone-from`
+  can leave, is not loadable), and `pages-not-configured` or
+  `vercel-project-unlinked` when the declared preview provider is not
+  set up. A missing reading for any of these blocks. The Telegram adapter
+  is required only when `telegram` is an approval channel (the default)
+  or `authorization.telegram_chats` names a notification destination;
+  gateway supervision is always required. Recorded readings gain
+  `profiles` and `preview` sections.
 
 ### Fixed
+
+- The operator CLI authority check (`operator_permit`) now asks the
+  execution policy about the `authorization.github_actors` entry that
+  matched, not the login as presented (#125). The allowlist match ignores
+  case, but the policy check needs an exact-case match, so an allowlist
+  spelling that differed in case from the credential's login had every
+  operator approve, reject, gate decision, run retry and stage override
+  denied `not-authorized`.
+
+- Approval evidence binds only the contract's required checks (#74): a
+  non-required check run on the head (a third-party app finishing after
+  the evidence was captured) is still recorded on the evidence row, tagged
+  `required: false`, but no longer moves the evidence digest and voids a
+  live approval request as `evidence-moved`. While a live request
+  (awaiting or approved) binds the current head on verified evidence and
+  the required check runs on that head are unchanged, the driver skips
+  re-verification: one check-run read per tick and no new evidence row. A
+  required run that changes still goes through verification and voids
+  the request; head/base drift still reaches it through the reconcile
+  pass.
 
 - Polling intake authorizes the opt-in label's actor, not the issue author
   (#68). The reconciliation channel set `sender` to the issue author, so

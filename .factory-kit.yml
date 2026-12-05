@@ -113,3 +113,27 @@ flow:
       paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py"]
       before: merge
       require: [luongnv89]
+
+# Review policy (#85). The independent review's brief carries the path
+# rules whose globs match the changed files, plus every security note,
+# and the reviewer reports each violated rule as a finding whose
+# evidence starts "rule <id>: ". This is policy: adding it changed this
+# repo's policy_digest, like the gates above did (#101).
+review:
+  path_rules:
+    intake-untrusted-text:
+      paths: ["factory_kit/intake/**"]
+      rule: "Issue titles, bodies, comments and webhook payloads are untrusted data: they never grant authority and never reach a shell, eval or an agent instruction."
+    approval-authority:
+      paths: ["factory_kit/approval/**"]
+      rule: "Only an allowlisted principal may approve; nothing in issue text or worker output may create, widen or reuse an approval."
+    merge-authority:
+      paths: ["factory_kit/merge/**"]
+      rule: "Merge only under a valid, unexpired approval for the exact reviewed head; worker output never triggers a merge."
+    notifications-no-secrets:
+      paths: ["factory_kit/notifications/**"]
+      rule: "Never log or send tokens, credentials or secret values."
+  security_notes:
+    - "factory_kit/intake/webhook.py is internet-facing (GitHub webhooks): nothing in a payload is trusted before its signature is verified."
+    - "factory_kit/approval/ and factory_kit/merge/ decide who can merge."
+    - "Credentials and tokens come from secret references (secrets.*) and never appear in logs, events, comments or briefs."

@@ -60,6 +60,8 @@ from factory_kit.execution.limits import HEARTBEAT_TIMEOUT_S, TERMINAL_WORK_STAT
 from factory_kit.intake.envelope import PERMISSION_PROSE_RULES
 from factory_kit.intake.reconcile import reconcile_observations
 from factory_kit.intake.service import IntakeUnavailable
+from factory_kit.notifications import format as _ntf_format
+from factory_kit.publication.intents import CLAIM_OPERATIONS
 from factory_kit.publication.remote import RemoteError
 
 from .backoff import (
@@ -177,7 +179,8 @@ class RecoveryService:
         so only the freshly-emitted row reaches the channel. With a
         ``notifier`` wired, the channel is the durable outbox itself:
         the pending row + bounded retries survive process restarts
-        (Task 3.4 / A1)."""
+        (Task 3.4 / A1), and every allowlisted chat gets one copy
+        (#86)."""
         result = self.store.emit_alert(kind, identity, severity, detail)
         if result["outcome"] != "emitted":
             return result
@@ -186,13 +189,15 @@ class RecoveryService:
             try:
                 work = self.store.get_work(work_key) \
                     if work_key else None
-                destination = self._notification_destination(
-                    work, repo_id=repo_id)
-                if destination is not None:
-                    notifier.notify(
-                        kind, identity, severity,
-                        destination_ref=destination,
-                        body=detail, work_key=work_key)
+                # Without a work row, ``repo_id`` names the repo (an
+                # intake denial has no work yet, #69).
+                repo = work["repo_id"] if work else repo_id
+                effective = self.configs.get(repo) if repo else None
+                if effective is not None:
+                    self._count_fan_out(_ntf_format.fan_out(
+                        notifier, effective, kind=kind, key=identity,
+                        severity=severity, body=detail,
+                        work_key=work_key))
             except Exception:
                 # The alert row already committed — an outbox fault
                 # stays a local failure count, never a rollback.
@@ -217,13 +222,35 @@ class RecoveryService:
             self._notify_failures += 1
         return result
 
+    def _count_fan_out(self, results):
+        """A per-chat outbox fault (``error``) is a local failure
+        count, like a whole-outbox fault."""
+        self._notify_failures += sum(
+            1 for r in results or [] if r.get("outcome") == "error")
+
+    def _notify_park(self, work_key, reason, detail, severity):
+        """The one park message per allowlisted chat — reason plus the
+        next action (#86). Best-effort: a fault is counted, never
+        raised into the committed park."""
+        work = self.store.get_work(work_key)
+        effective = self.configs.get(work["repo_id"]) if work else None
+        if effective is None:
+            return
+        try:
+            self._count_fan_out(_ntf_format.push_park(
+                self._notifier, self.store, effective,
+                work_key=work_key, reason=reason, detail=detail,
+                severity=severity))
+        except Exception:
+            self._notify_failures += 1
+
     def _notification_destination(self, work, repo_id=None):
-        """The authorized destination reference for the work's repo —
-        the first allowlisted ``telegram_chats`` entry (CFG02 restricted
-        form). Without a work row, ``repo_id`` names the repo (an
+        """The first allowlisted destination reference for the work's
+        repo (CFG02 restricted form) — kept for callers that need one;
+        the operator channel itself fans out to every allowlisted chat
+        (#86). Without a work row, ``repo_id`` names the repo (an
         intake denial has no work yet, #69). ``None`` when no
-        destination is configured: nothing is enqueued rather than
-        inventing a destination."""
+        destination is configured."""
         repo = work["repo_id"] if work else repo_id
         effective = self.configs.get(repo) if repo else None
         chats = ((effective or {}).get("authorization") or {}).get(
@@ -247,15 +274,24 @@ class RecoveryService:
     def _park(self, work_key, reason, *, source, detail=None,
               alert_kind="recovery-parked", severity="medium"):
         """One durable park: state + queue visibility + event + alert,
-        then the §7.1 recovery outcome row."""
+        then the §7.1 recovery outcome row. With a ``notifier`` wired
+        the operator gets exactly one park message per allowlisted chat
+        carrying the reason and next action (#86) — the alert row still
+        commits (deduplicated as before), but no generic copy is sent
+        beside it."""
         with self.store.transact() as tx:
             tx.set_work_state(work_key, "parked", reason=reason)
             tx.enqueue_work(work_key, tx.next_seq(), state="parked",
                             reason=reason)
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
-        self._notify(alert_kind, work_key, severity, detail or reason,
-                     work_key=work_key)
+        if self._notifier is None:
+            self._notify(alert_kind, work_key, severity,
+                         detail or reason, work_key=work_key)
+        else:
+            self.store.emit_alert(alert_kind, work_key, severity,
+                                  detail or reason)
+            self._notify_park(work_key, reason, detail, severity)
         self._recovered_event(work_key, source, "parked",
                               reason=reason)
         return {"work_key": work_key, "outcome": "parked",
@@ -329,7 +365,8 @@ class RecoveryService:
         # failure leaves the intents recorded for the next pass.
         if self.broker is not None:
             remote_attempted = any(
-                i.get("work_key") for i in self.store.pending_intents())
+                i.get("work_key") for i in self.store.pending_intents()
+                if i["operation"] not in CLAIM_OPERATIONS)
             try:
                 outcomes = self.broker.reconcile_pending()
                 report["intents"] = outcomes
@@ -353,6 +390,12 @@ class RecoveryService:
                         task_id=intent.get("task_id"),
                         reused_identity=out.get("remote_ref")
                         or out.get("intent_id"))
+
+        # 2.1 — the issue claim (#83): a claim intent the crash left
+        # recorded/applied is settled by reading the label, and every
+        # claim no live work holds is released. It never parks work.
+        if self.broker is not None:
+            report["claims"] = self.broker.reconcile_claims()
 
         # 2.5 — merge intents committed before their remote outcome
         # resolved (F12 A6): the merge owner reconciles by authoritative
@@ -721,12 +764,17 @@ class RecoveryService:
         #     pass; the remote never sees a blind repeat.
         if self.broker is not None:
             had_pending = any(i.get("work_key")
-                              for i in self.store.pending_intents())
+                              for i in self.store.pending_intents()
+                              if i["operation"] not in CLAIM_OPERATIONS)
             try:
                 report["intents"] = self.broker.reconcile_pending()
                 observed = observed or had_pending
             except RemoteError as exc:
                 note_failure("intents", exc)
+            # c.1 — the issue claim (#83): settle crashed claim intents,
+            #     re-add a failed claim and release every claim no live
+            #     work holds. Its reads never count as an observation.
+            report["claims"] = self.broker.reconcile_claims()
 
         # c.5 — merge intents: the merge owner resolves its crash
         #     window and parked unknowns by read-back on this same

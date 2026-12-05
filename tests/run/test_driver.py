@@ -16,7 +16,11 @@ first), the registration-not-enabled refusal and the F12 stale-smoke →
 resmoke → fresh-approval path.
 """
 
+import contextlib
+import fcntl
+import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -360,6 +364,50 @@ class TestLifecycle(DriverWorld):
 
     def _attempts(self, work_key):
         return self.store.attempt_record_rows(work_key)
+
+
+class TestClaimThroughTheDriver(DriverWorld):
+    """#83 — the live composition claims the issue it dispatches and
+    releases it after the merge; a refused label write never stops the
+    post-lane stages."""
+
+    LABEL = "agent:working"
+
+    def _merge(self, work_key):
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        self.driver.tick()
+        req = self.services.approval.status(work_key)["live_request"]
+        self.services.approval.decide_operator(
+            request_id=req["request_id"], github_login="luongnv89",
+            verified_login="luongnv89", verdict="approve", host="t")
+        self.driver.tick()
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "completed")
+
+    def _labels(self):
+        return self.remote.issue_labels.get(42, [])
+
+    def test_label_held_through_the_run_and_released_after_merge(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.assertIn(self.LABEL, self._labels())
+        self._merge(work_key)
+        self.services.recovery.reconcile_once()
+        self.assertNotIn(self.LABEL, self._labels())
+
+    def test_refused_label_write_never_stops_the_stages(self):
+        self.remote.faults["claim-label-add"] = "raise"
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["lane"]["dispatched"], [work_key])
+        self.assertTrue(self.store.get_work(work_key)["linked_pr"])
+        self.assertNotIn(self.LABEL, self._labels())
+        del self.remote.faults["claim-label-add"]
+        self.services.recovery.reconcile_once()     # the claim pass re-adds
+        self.assertIn(self.LABEL, self._labels())
+        self._merge(work_key)
+        self.services.recovery.reconcile_once()
+        self.assertNotIn(self.LABEL, self._labels())
 
 
 class TestBuildRefusals(unittest.TestCase):
@@ -872,6 +920,110 @@ class TestSmokeAwareApproval(DriverWorld):
             self.services.approval.status(
                 work_key)["live_request"]["request_id"],
             fresh["request_id"])
+
+    def _evidence_count(self, work_key):
+        return len([r for r in self.store.evidence_rows()
+                    if r["work_key"] == work_key])
+
+    def test_awaiting_request_on_unchanged_head_writes_no_evidence(self):
+        """#74 AC2: while a live request binds the current head and its
+        required checks are unchanged, ticks write no evidence rows and
+        never call verify()."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        verify = mock.Mock(wraps=self.services.verifier.verify)
+        self.services.verifier.verify = verify
+        for _ in range(3):
+            self.clock[0] += 60.0
+            report = self.driver.tick()
+        self.assertEqual(self._evidence_count(work_key), rows)
+        verify.assert_not_called()
+        self.assertEqual(
+            self.services.approval.status(
+                work_key)["live_request"]["request_id"],
+            live["request_id"])
+        self.assertIn({"stage": "verify", "status": "verified",
+                       "reason": "bound-by-live-request"},
+                      report["stages"][work_key])
+
+    def test_non_required_check_finishing_keeps_the_request(self):
+        """#74 AC1 at the driver: a third-party app's run finishing
+        after the request was presented leaves it live."""
+        work_key = self._accept(42)
+        self.driver.tick()
+        head = self._head(work_key)
+        socket = {"id": "9", "name": "Socket Security: Project Report",
+                  "status": "in_progress", "conclusion": None,
+                  "app": "socket-security",
+                  "details_url": "https://socket.test/9"}
+        self.remote.checks[head] = list(GREEN) + [socket]
+        self.driver.tick()
+        live = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(live["state"], "awaiting")
+        self.remote.checks[head] = list(GREEN) + [
+            dict(socket, status="completed", conclusion="success")]
+        self.clock[0] += 35.0
+        self.driver.tick()
+        cur = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(cur["request_id"], live["request_id"])
+        self.assertEqual(cur["state"], "awaiting")
+
+    def test_required_check_regression_still_voids_the_request(self):
+        """#74 AC3 at the driver: a required check re-run that fails on
+        the same head is recorded and voids the live request."""
+        work_key, live = self._to_awaiting()
+        head = self._head(work_key)
+        self.remote.checks[head] = [
+            dict(GREEN[0], id="3", conclusion="failure"), GREEN[1]]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "failed")
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+        self.assertIsNone(
+            self.services.approval.status(work_key)["live_request"])
+
+    def test_contract_change_still_voids_the_request(self):
+        """A changed verification contract on an unchanged head and
+        unchanged checks still re-verifies (``contract-changed``)."""
+        work_key, live = self._to_awaiting()
+        self.eff["verification"]["required_checks"]["conclusions"] = \
+            ["success", "neutral"]
+        self.clock[0] += 30.0
+        self.driver.tick()
+        ev = self.store.latest_evidence(work_key)
+        self.assertEqual((ev["status"], ev["reason"]),
+                         ("stale", "contract-changed"))
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+
+    def test_check_order_does_not_move_the_evidence(self):
+        """The same required runs listed in another order are the same
+        evidence — no re-verify, the request stays."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        self.remote.checks[self._head(work_key)] = list(reversed(GREEN))
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertEqual(self._evidence_count(work_key), rows)
+        self.assertEqual(self.services.approval.status(
+            work_key)["live_request"]["request_id"], live["request_id"])
+
+    def test_invalidated_request_reverifies_on_the_next_tick(self):
+        """Once the live request dies (here: evidence marked stale by
+        a reconcile), the next tick verifies afresh."""
+        work_key, live = self._to_awaiting()
+        rows = self._evidence_count(work_key)
+        self.services.verifier.mark_stale(work_key,
+                                          "remote-base-moved")
+        self.assertEqual(self.store.get_approval_request(
+            live["request_id"])["state"], "invalidated")
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self.assertGreater(self._evidence_count(work_key), rows + 1)
+        self.assertEqual(self.store.latest_evidence(work_key)["status"],
+                         "verified")
 
     def test_approved_request_is_never_resmoked(self):
         work_key, live = self._to_awaiting()
@@ -1406,6 +1558,336 @@ class TestStageDisabledKeepsTodaysFindings(OutOfPlanWorld):
         self.assertIn("b.py", self._changed_files(work_key))
         review = self.store.latest_review(work_key, self._head(work_key))
         self.assertEqual(self._findings(review), REVIEWER_FINDINGS)
+
+
+class TestRunLock(unittest.TestCase):
+    """``tick`` under ``hermes cron`` (#72): a tick that still holds
+    ``<state-dir>/run.lock`` makes the next one exit 1
+    ``driver-already-running`` before it builds anything, so a long lane
+    session never runs beside a second driver."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name) / "state"
+        self.argv = ["--state-dir", str(self.state), "tick",
+                     "--repo", str(Path(tmp.name) / "repo")]
+
+    def _tick(self, build):
+        err = io.StringIO()
+        with mock.patch.object(run_cli, "build", build), \
+                contextlib.redirect_stderr(err), \
+                contextlib.redirect_stdout(io.StringIO()):
+            rc = run_cli.main(self.argv)
+        return rc, err.getvalue()
+
+    def test_held_lock_refuses_before_build(self):
+        self.state.mkdir()
+        fd = os.open(self.state / "run.lock", os.O_CREAT | os.O_RDWR,
+                     0o600)
+        self.addCleanup(os.close, fd)
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        build = mock.Mock(side_effect=AssertionError("build reached"))
+        rc, err = self._tick(build)
+        self.assertEqual(rc, 1)
+        self.assertIn("✗ driver-already-running: another driver holds "
+                      f"{self.state / 'run.lock'}", err)
+        build.assert_not_called()
+
+    def test_running_tick_blocks_the_next_until_it_exits(self):
+        driver = mock.MagicMock()
+        driver.tick.return_value = {"lane": None, "stages": []}
+        build = mock.Mock(return_value=driver)
+        held = []
+        self.addCleanup(lambda: [os.close(fd) for fd in held])
+        real_locked = run_cli._locked
+
+        def locked(args, log):
+            fd = real_locked(args, log)
+            held.append(fd)
+            return fd
+
+        with mock.patch.object(run_cli, "_locked", locked):
+            rc, _ = self._tick(build)
+            self.assertEqual(rc, 0)
+            self.assertEqual(build.call_count, 1)
+            # The first tick's lock is still held, as while its lane
+            # session runs: the next tick is refused.
+            rc, err = self._tick(build)
+            self.assertEqual(rc, 1)
+            self.assertIn("driver-already-running", err)
+            self.assertEqual(build.call_count, 1)
+            os.close(held.pop())    # the first tick exits
+            rc, _ = self._tick(build)
+            self.assertEqual(rc, 0)
+            self.assertEqual(build.call_count, 2)
+            os.close(held.pop())
+
+
+# ---------------------------------------------------------------------------
+# #86 — live Telegram leg: one approval message and one park message per
+# allowlisted chat, restart-safe through the outbox
+
+
+TELEGRAM_CHATS = [-100111, -100222]
+
+
+class TelegramDriverWorld(DriverWorld):
+    """The driver world with two allowlisted chats and a capturing
+    transport wired through ``compose(transport=…)``."""
+
+    def _effective(self):
+        eff = super()._effective()
+        eff["authorization"]["telegram_chats"] = list(TELEGRAM_CHATS)
+        return eff
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        self.services, self.driver = self._build(self.store)
+
+    def _transport(self, dest, text):
+        self.sent.append((dest, text))
+
+    def _build(self, store, *, log=None):
+        services = compose(
+            store=store, registrations=self.registrations,
+            effective=self.eff, worker=self.worker,
+            remote=self.remote, preview_port=self.provider,
+            issue_source=self.source,
+            workspace_root=str(self.root / "ws"),
+            readings=READINGS, now=self._now, transport=self._transport)
+        driver = Driver(str(self.repo), store=store,
+                        registrations=self.registrations,
+                        effective=self.eff, services=services,
+                        worker=self.worker, remote=self.remote,
+                        now=self._now, log=log or self.logs.append)
+        return services, driver
+
+    def _messages(self, prefix):
+        return [(d, t) for d, t in self.sent if t.startswith(prefix)]
+
+    def _to_awaiting(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        self.driver.tick()
+        live = self.services.approval.status(work_key)["live_request"]
+        assert live is not None and live["state"] == "awaiting", live
+        return work_key, live
+
+
+class TestApprovalMessage(TelegramDriverWorld):
+
+    def _assert_one_per_chat(self, work_key, live):
+        msgs = self._messages("Ready to approve:")
+        self.assertEqual(sorted(d for d, _ in msgs),
+                         sorted(f"telegram:{c}" for c in TELEGRAM_CHATS))
+        row = self.store.get_approval_request(live["request_id"])
+        for _, text in msgs:
+            self.assertIn(row["pr_url"], text)
+            self.assertIn(f"Head: {self._head(work_key)}", text)
+            self.assertIn("Add the thing (#42)", text)
+            self.assertIn("Approve: python3 -m factory_kit.run approve "
+                          f"--repo {self.driver.repo} --request "
+                          f"{live['request_id']}", text)
+            self.assertIn("Reject: python3 -m factory_kit.run reject",
+                          text)
+            self.assertIn("Required checks: ", text)
+            self.assertIn("Review: approved; open findings: 0", text)
+
+    def test_one_message_per_chat_across_ticks_and_restart(self):
+        work_key, live = self._to_awaiting()
+        self._assert_one_per_chat(work_key, live)
+        # A second tick sends nothing new.
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self._assert_one_per_chat(work_key, live)
+        # A freshly built driver over the same database (restart).
+        store2 = durable.IntakeStore(self.root / "intake.db")
+        _, driver2 = self._build(store2)
+        self.clock[0] += 30.0
+        driver2.tick()
+        self._assert_one_per_chat(work_key, live)
+
+    def test_crash_before_the_send_still_yields_the_message(self):
+        """The request committed but the process died before the send:
+        the next awaiting tick sends it, once per chat."""
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        with mock.patch.object(Driver, "_notify_approval",
+                               return_value=None):
+            self.driver.tick()
+        self.assertEqual(self._messages("Ready to approve:"), [])
+        live = self.services.approval.status(work_key)["live_request"]
+        self.assertEqual(live["state"], "awaiting")
+        self.clock[0] += 30.0
+        self.driver.tick()
+        self._assert_one_per_chat(work_key, live)
+
+    def test_tick_drains_a_pending_row(self):
+        """An outage leaves the approval rows pending; the next tick's
+        drain delivers them exactly once."""
+        down = [True]
+
+        def flaky(dest, text):
+            if down[0]:
+                raise OSError("hermes down")
+            self.sent.append((dest, text))
+        self._transport = flaky
+        self.services, self.driver = self._build(self.store)
+        work_key, live = self._to_awaiting()
+        self.assertEqual(self.sent, [])
+        down[0] = False
+        self.clock[0] += 30.0
+        report = self.driver.tick()
+        self.assertTrue(any(r.get("outcome") == "delivered"
+                            for r in report["notifications"]))
+        self._assert_one_per_chat(work_key, live)
+
+
+class TestParkMessage(TelegramDriverWorld):
+
+    def test_driver_park_sends_one_message_per_chat(self):
+        work_key = self._accept(42)
+        self.driver._park(work_key, "head-unreadable",
+                          "no readable head in the bound workspace")
+        msgs = self._messages("Parked:")
+        self.assertEqual(sorted(d for d, _ in msgs),
+                         sorted(f"telegram:{c}" for c in TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("issue #42", text)
+            self.assertIn("Reason: head-unreadable", text)
+            self.assertIn("Next: Check the bound workspace", text)
+            self.assertIn(f"python3 -m factory_kit.run retry --repo "
+                          f"{self.driver.repo} --issue 42", text)
+
+    def test_open_blocking_findings_park_sends_the_reason(self):
+        from factory_kit.execution import findings as fkfindings
+        work_key = self._accept(42)
+        self.driver.tick()
+        head = self._head(work_key)
+        self.store.record_review_round(
+            work_key, generation=1, attempt_id="rev-extra",
+            head_sha=head, findings=fkfindings.parse_findings([
+                {"id": "F1", "severity": "major",
+                 "category": "correctness", "path": "change.txt",
+                 "line": 1, "evidence": "inverted"}]))
+        self.remote.checks[head] = list(GREEN)
+        self.driver.tick()
+        self.assertEqual(self.store.get_work(work_key)["parked_reason"],
+                         "open-blocking-findings")
+        msgs = self._messages("Parked:")
+        self.assertEqual(len(msgs), len(TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("Reason: open-blocking-findings", text)
+            self.assertIn("Detail: open findings: F1", text)
+            self.assertIn("Next: Fix the open blocking findings", text)
+        self.assertEqual(self._messages("Ready to approve:"), [])
+
+    def _park_elsewhere(self, work_key, reason, detail):
+        """A park committed by a service other than the driver (the
+        lane, preview, verification, steering…): no notifier call."""
+        with self.store.transact() as tx:
+            tx.set_work_state(work_key, "parked", reason=reason)
+            tx.enqueue_work(work_key, tx.next_seq(), state="parked",
+                            reason=reason, detail=detail)
+            tx.record_event("work_parked", work_key=work_key,
+                            reason=reason, detail=detail)
+
+    def test_tick_sweep_notifies_a_park_from_any_service(self):
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "deploy-ambiguous",
+                             "two deployments for one head")
+        self.assertEqual(self._messages("Parked:"), [])
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [work_key])
+        msgs = self._messages("Parked:")
+        self.assertEqual(sorted(d for d, _ in msgs),
+                         sorted(f"telegram:{c}" for c in TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("issue #42", text)
+            self.assertIn("Reason: deploy-ambiguous", text)
+            self.assertIn("Detail: two deployments for one head", text)
+            self.assertIn("Next: ", text)
+        # Later ticks and a restarted driver send nothing new.
+        self.clock[0] += 30.0
+        self.assertEqual(self.driver.tick()["parks"], [])
+        _, driver2 = self._build(durable.IntakeStore(
+            self.root / "intake.db"))
+        self.clock[0] += 30.0
+        self.assertEqual(driver2.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+
+    def test_sweep_does_not_resend_a_recovery_park(self):
+        """A recovery park already sent its message (at ``high``); the
+        sweep finds it in the outbox and sends no second copy."""
+        work_key = self._accept(42)
+        self.services.recovery._park(work_key, "remote-irreconcilable",
+                                     source="poll", severity="high")
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+        self.assertEqual(self.driver.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")),
+                         len(TELEGRAM_CHATS))
+
+    def test_sweep_skips_a_park_older_than_the_window(self):
+        """A park older than PARK_NOTICE_WINDOW_S on the driver's clock
+        gets no message from the sweep; a fresh one does."""
+        import datetime
+
+        from factory_kit.notifications.format import PARK_NOTICE_WINDOW_S
+        old = self._accept(42)
+        self._park_elsewhere(old, "plan-failed", None)
+        self.clock[0] += PARK_NOTICE_WINDOW_S + 3600.0
+        fresh = self._accept(43)
+        with mock.patch("factory_kit.durable.store._utcnow",
+                        return_value=datetime.datetime.fromtimestamp(
+                            self.clock[0], datetime.timezone.utc
+                        ).isoformat(timespec="milliseconds")):
+            self._park_elsewhere(fresh, "plan-failed", None)
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [fresh])
+        msgs = self._messages("Parked:")
+        self.assertEqual(len(msgs), len(TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("issue #43", text)
+            self.assertNotIn("issue #42", text)
+
+    def test_a_missed_park_goes_only_to_the_chats_without_it(self):
+        """Recovery's fan-out reached chat A (at ``high``) and then the
+        process died: the sweep sends chat B its one message and never a
+        second copy to chat A."""
+        from factory_kit.notifications import format as ntf
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "remote-irreconcilable", None)
+        seq = ntf.park_sequence(self.store, work_key)
+        chat_a, chat_b = (f"telegram:{c}" for c in TELEGRAM_CHATS)
+        self.services.notifier.notify(
+            "work-parked", f"{ntf.park_key(work_key, seq)}@{chat_a}",
+            "high", destination_ref=chat_a, body="Parked: (recovery)",
+            work_key=work_key)
+        self.assertEqual([d for d, _ in self._messages("Parked:")],
+                         [chat_a])
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [work_key])
+        dests = [d for d, _ in self._messages("Parked:")]
+        self.assertEqual(dests.count(chat_a), 1)
+        self.assertEqual(dests.count(chat_b), 1)
+        self.clock[0] += 30.0
+        self.assertEqual(self.driver.tick()["parks"], [])
+        self.assertEqual(len(self._messages("Parked:")), 2)
+
+    def test_a_re_park_is_a_new_message(self):
+        work_key = self._accept(42)
+        self._park_elsewhere(work_key, "plan-failed", None)
+        self.driver.tick()
+        self._park_elsewhere(work_key, "plan-failed", None)
+        self.driver.tick()
+        self.assertEqual(len(self._messages("Parked:")),
+                         2 * len(TELEGRAM_CHATS))
 
 
 if __name__ == "__main__":

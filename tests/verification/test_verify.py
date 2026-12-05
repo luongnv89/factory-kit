@@ -319,6 +319,27 @@ class TestVerifiedPath(VerifyFixture):
         self.assertTrue(latest["observed_at"])
         self.assertTrue(latest["contract_digest"])
 
+    def test_evidence_tags_required_contexts(self):
+        """#74: every observed run is kept on the row; only the
+        contract's contexts are tagged ``required``."""
+        work_key = self._accept()
+        self._pair(work_key)
+        self._review(work_key)
+        self._publish(work_key, checks=GREEN_RUNS + [
+            {"id": "77", "name": "Socket Security: Pull Request Alerts",
+             "status": "in_progress", "conclusion": None,
+             "app": "socket-security",
+             "details_url": "https://socket.test/77"}])
+        out = self.verifier.verify(work_key, SHA_A, remote=self.remote,
+                                   effective=self.eff)
+        self.assertEqual(out["status"], "verified")
+        checks = json.loads(
+            self.store.latest_evidence(work_key)["checks"])
+        self.assertEqual(
+            {c["name"]: c["required"] for c in checks},
+            {"Code Quality & Build": True, "Security Scan": True,
+             "Socket Security: Pull Request Alerts": False})
+
     def test_evidence_checked_event_carries_section71_fields(self):
         work_key = self._accept()
         self._verified(work_key)

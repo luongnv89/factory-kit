@@ -110,7 +110,10 @@ may never bypass authorization (F05).
 ## Boundaries that must not be rebuilt
 
 - **Scheduler:** the gateway-embedded Kanban dispatcher is the only task
-  scheduler; periodic reconciliation runs as `hermes cron` jobs.
+  scheduler; periodic reconciliation runs as `hermes cron` jobs. The live
+  driver's job runs `python3 -m factory_kit.run tick` through
+  `tools/hermes/factory-kit-tick.sh` (#72; see
+  `docs/recipes/operations.md`, "Live cadence").
 - **Transition engine:** state changes go through kanban verbs only; kit rows
   record metadata and evidence, never task state.
 - **Credential broker for workers:** assignee-profile `gh` identity

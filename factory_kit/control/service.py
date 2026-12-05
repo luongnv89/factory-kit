@@ -52,6 +52,7 @@ from factory_kit.control import commands
 from factory_kit.control import steering
 from factory_kit.diagnostics import views as _views
 from factory_kit.execution.lane import _iso_to_epoch
+from factory_kit.publication.intents import CLAIM_OPERATIONS
 
 __all__ = ["ControlService"]
 
@@ -686,9 +687,12 @@ class ControlService:
     # ------------------------------------------------------------------ #
 
     def _committed_links(self, work_key):
+        # The issue claim label (#83) is bookkeeping, not an effect the
+        # operator has to reconcile.
         refs = [i["remote_ref"] for i in
                 self.store.intent_rows(work_key)
-                if i["state"] == "linked" and i["remote_ref"]]
+                if i["state"] == "linked" and i["remote_ref"]
+                and i["operation"] not in CLAIM_OPERATIONS]
         work = self.store.get_work(work_key)
         if work and work.get("linked_pr") and \
                 f"#{work['linked_pr']}" not in refs:

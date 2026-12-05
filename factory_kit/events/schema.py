@@ -288,6 +288,33 @@ EVENT_SCHEMAS = {
                      "verdict", "sha"),
     },
     "review_rejected": {"required": ("reason",)},
+    # Issue #84 — the structured review findings' lifecycle. Identities,
+    # closed enums and the bound head only: a finding's path and
+    # evidence never ride an event.
+    "finding_recorded": {
+        "required": ("finding_id", "attempt_id", "generation", "severity",
+                     "category", "head_sha"),
+        "enums": {"severity": ("critical", "major", "minor", "nit"),
+                  "category": ("correctness", "security", "tests",
+                               "scope", "docs")},
+    },
+    "finding_reopened": {
+        "required": ("finding_id", "attempt_id", "generation", "severity",
+                     "category", "head_sha"),
+        "enums": {"severity": ("critical", "major", "minor", "nit"),
+                  "category": ("correctness", "security", "tests",
+                               "scope", "docs")},
+    },
+    "finding_disposed": {
+        "required": ("finding_id", "attempt_id", "disposition",
+                     "head_sha"),
+        "enums": {"disposition": ("fixed", "declined")},
+    },
+    "finding_closed": {
+        "required": ("finding_id", "attempt_id", "reason"),
+        "enums": {"reason": ("resolved", "disposed")},
+    },
+    "disposition_rejected": {"required": ("attempt_id", "reason", "field")},
     # Task 2.7 — restricted-actor control records.
     "control_recorded": {
         "required": ("command_id", "actor_ref", "action", "outcome"),

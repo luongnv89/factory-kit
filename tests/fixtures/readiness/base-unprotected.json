@@ -149,5 +149,14 @@
     "strict_up_to_date": null,
     "enforce_admins": null,
     "automation_files": []
+  },
+  "profiles": {},
+  "preview": {
+    "provider": "vercel",
+    "vercel": {
+      "link": ".vercel/project.json",
+      "project_id": true,
+      "org_id": true
+    }
   }
 }

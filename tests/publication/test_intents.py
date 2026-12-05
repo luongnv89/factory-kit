@@ -41,6 +41,8 @@ from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.intake import service  # noqa: E402
 from factory_kit.publication import (  # noqa: E402
     OPERATION_PR_PUBLISH, PublicationBroker, ScriptedRemote)
+from factory_kit.publication.intents import (  # noqa: E402
+    OPERATION_CLAIM_ADD, OPERATION_CLAIM_REMOVE, verify_request)
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 READY = {"verdict": "ready", "dispatch": "allowed", "blockers": [],
@@ -626,6 +628,204 @@ class TestA6ViolationQuarantineAlert(PublicationFixture):
                          ["state"], "denied")
         self.assertNotEqual(self.store.get_work(work_key)["state"],
                             "quarantined")
+
+
+# ---------------------------------------------------------------------------
+# #83 — the issue claim label goes through the broker
+# ---------------------------------------------------------------------------
+
+class ClaimGuardRemote(ScriptedRemote):
+    """Records, at each claim label write, the state of the claim intent
+    of that operation — the write must follow a committed intent."""
+
+    def __init__(self, *a, store=None, **kw):
+        super().__init__(*a, **kw)
+        self._store = store
+        self.states_at_effect = []
+
+    def write_claim_label(self, issue, label, *, add):
+        op = OPERATION_CLAIM_ADD if add else OPERATION_CLAIM_REMOVE
+        self.states_at_effect.append(
+            [(i["operation"], i["state"]) for i in self._store.intent_rows()
+             if i["operation"] == op])
+        return super().write_claim_label(issue, label, add=add)
+
+
+class TestClaimLabelOperations(PublicationFixture):
+
+    LABEL = "agent:working"
+
+    def _active(self, issue):
+        work_key = self._accept(issue)
+        self.store.activate_work(work_key)
+        return work_key
+
+    def _claim(self, operation, label=LABEL):
+        return {"operation": operation, "target": label,
+                "repository": {"repo_id": self.repo_id,
+                               "full_name": self.full_name},
+                "actor_ref": "factory-kit"}
+
+    def _claims(self, work_key, operation):
+        return [i for i in self._intents(work_key)
+                if i["operation"] == operation]
+
+    def test_claim_target_is_a_label_name(self):
+        for label, ok in (("agent:working", True), ("a" * 50, True),
+                          ("a" * 51, False), ("-agent", False),
+                          ("agent;rm", False), ("Ünïcode", False)):
+            with self.subTest(label=label):
+                out = verify_request(self._claim(OPERATION_CLAIM_ADD,
+                                                 label))
+                self.assertEqual(out["ok"], ok, out)
+                if not ok:
+                    self.assertEqual(out["reason"], "bad-target")
+
+    def test_add_commits_its_intent_before_the_write(self):
+        work_key = self._active(80)
+        remote = ClaimGuardRemote(self.repo_id, self.full_name,
+                                  store=self.store)
+        out = self._broker(remote=remote).claim_dispatched(work_key)
+        self.assertEqual(out["outcome"], "applied")
+        self.assertEqual(remote.states_at_effect,
+                         [[(OPERATION_CLAIM_ADD, "applied")]])
+        self.assertEqual(remote.issue_labels[80], [self.LABEL])
+        [add] = self._claims(work_key, OPERATION_CLAIM_ADD)
+        self.assertEqual((add["state"], add["actor_ref"]),
+                         ("linked", "factory-kit"))
+        # A claim is not a PR: nothing links, nothing reads as one.
+        self.assertIsNone(self.store.get_work(work_key)["linked_pr"])
+        self.assertEqual(self.store.event_rows("pr_linked"), [])
+
+    def test_second_add_converges_without_a_write(self):
+        work_key = self._active(81)
+        broker = self._broker()
+        broker.claim_dispatched(work_key)
+        out = broker.claim_dispatched(work_key)
+        self.assertEqual(out["outcome"], "converged")
+        self.assertEqual(len([c for c in self.remote.calls
+                              if c["op"] == OPERATION_CLAIM_ADD]), 1)
+
+    def test_only_the_configured_label_may_be_added(self):
+        work_key = self._active(82)
+        out = self._broker().publish(
+            work_key, self._claim(OPERATION_CLAIM_ADD, "other:label"))
+        self.assertEqual((out["outcome"], out["reason"]),
+                         ("denied", "operation-not-granted"))
+        self.assertEqual(self.remote.issue_labels.get(82), None)
+
+    def test_never_removes_a_label_the_store_does_not_own(self):
+        work_key = self._active(83)
+        self.remote.issue_labels[83] = [self.LABEL]     # another agent's
+        out = self._broker().publish(
+            work_key, self._claim(OPERATION_CLAIM_REMOVE))
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "claim-not-owned"))
+        self.assertEqual(self.remote.issue_labels[83], [self.LABEL])
+        self.assertEqual([c for c in self.remote.calls
+                          if c["op"] == OPERATION_CLAIM_REMOVE], [])
+
+    def test_release_permit_covers_canceled_fenced_work(self):
+        work_key = self._active(84)
+        broker = self._broker()
+        broker.claim_dispatched(work_key)
+        with self.store.transact() as tx:
+            tx.fence_work_tx(work_key, "cancel", 1)
+            tx.set_work_state(work_key, "canceled", reason="cancel")
+        out = broker.publish(work_key,
+                             self._claim(OPERATION_CLAIM_REMOVE))
+        self.assertEqual(out["outcome"], "applied")
+        self.assertEqual(self.remote.issue_labels[84], [])
+
+    def test_add_on_fenced_work_denied(self):
+        """The release permit is the remove's only: a fenced generation
+        still cannot claim."""
+        work_key = self._active(85)
+        with self.store.transact() as tx:
+            tx.fence_work_tx(work_key, "cancel", 1)
+        out = self._broker().claim_dispatched(work_key)
+        self.assertEqual((out["outcome"], out["reason"]),
+                         ("denied", "fenced"))
+        self.assertEqual(self.remote.issue_labels.get(85), None)
+
+    def test_refused_write_fails_the_intent_never_the_work(self):
+        work_key = self._active(86)
+        self.remote.faults[OPERATION_CLAIM_ADD] = "raise"
+        broker = self._broker()
+        out = broker.claim_dispatched(work_key)
+        self.assertEqual((out["outcome"], out["reason"]),
+                         ("denied", "remote-error"))
+        [add] = self._claims(work_key, OPERATION_CLAIM_ADD)
+        self.assertEqual(add["state"], "failed")
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+        self.assertEqual([(a["kind"], a["severity"])
+                          for a in self.alert_sink],
+                         [("claim-label", "low")])
+        # The failed identity re-opens on the next attempt.
+        del self.remote.faults[OPERATION_CLAIM_ADD]
+        self.assertEqual(broker.claim_dispatched(work_key)["outcome"],
+                         "applied")
+        self.assertEqual(len(self._claims(work_key, OPERATION_CLAIM_ADD)),
+                         1)
+
+    def test_ambiguous_write_is_settled_by_read_back(self):
+        for fault, state, labels in (
+                ("crash-after-create", "linked", [self.LABEL]),
+                ("crash-before-create", "failed", [])):
+            with self.subTest(fault=fault):
+                issue = 87 if fault == "crash-after-create" else 88
+                work_key = self._active(issue)
+                self.remote.faults[OPERATION_CLAIM_ADD] = fault
+                self._broker().claim_dispatched(work_key)
+                [add] = self._claims(work_key, OPERATION_CLAIM_ADD)
+                self.assertEqual(add["state"], state)
+                self.assertEqual(self.remote.issue_labels.get(issue, []),
+                                 labels)
+                self.assertEqual(self.store.get_work(work_key)["state"],
+                                 "active")
+
+    def test_worker_mutation_path_cannot_request_claims(self):
+        """Only the broker's own claim methods build claim intents: a
+        claim requested through the mutation fixture path is an action
+        outside the grant."""
+        for operation in (OPERATION_CLAIM_ADD, OPERATION_CLAIM_REMOVE):
+            with self.subTest(operation=operation):
+                issue = 90 if operation == OPERATION_CLAIM_ADD else 91
+                work_key = self._active(issue)
+                broker = self._broker()
+                if operation == OPERATION_CLAIM_REMOVE:
+                    broker.claim_dispatched(work_key)
+                before = list(self.remote.issue_labels.get(issue, []))
+                out = broker.request_mutation(
+                    dict(self._claim(operation), work_key=work_key))
+                self.assertEqual((out["outcome"], out.get("reason")),
+                                 ("denied", "operation-not-granted"))
+                self.assertEqual(self.remote.issue_labels.get(issue, []),
+                                 before)
+                self.assertEqual(self.store.get_work(work_key)["state"],
+                                 "quarantined")
+
+    def test_reconcile_pending_leaves_claims_to_the_claim_pass(self):
+        """A claim intent a crash left applied is never parked by the
+        publication reconcile; the claim pass settles and re-sends it."""
+        work_key = self._active(89)
+        with self.store.transact() as tx:
+            tx.insert_intent("pub-claimcrash", work_key=work_key,
+                             generation=1, repo_id=self.repo_id,
+                             authority_key=self.store.get_work(
+                                 work_key)["authority_key"],
+                             operation=OPERATION_CLAIM_ADD,
+                             target=self.LABEL, actor_ref="factory-kit",
+                             state="applied")
+        broker = self._broker()
+        self.assertEqual(broker.reconcile_pending(), [])
+        self.assertEqual(self.store.get_intent("pub-claimcrash")["state"],
+                         "applied")
+        self.assertEqual(self.store.get_work(work_key)["state"], "active")
+        broker.reconcile_claims()
+        self.assertEqual(self.store.get_intent("pub-claimcrash")["state"],
+                         "linked")
+        self.assertEqual(self.remote.issue_labels[89], [self.LABEL])
 
 
 if __name__ == "__main__":
