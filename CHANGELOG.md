@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials. Each awaiting approval request sends one ready-to-approve
   message per allowlisted chat, with the PR, head SHA, required checks,
   preview, review findings, expiry and the exact approve/reject CLI
-  commands. Each park sends one message with the reason and next action.
+  commands. Each park from the last 24 hours sends one message with the
+  reason and next action.
   Delivery runs through the outbox, one row per chat, so repeats and
   restarts never send a second copy, and every `tick` drains pending
   retries. Bodies drop credentials and bot tokens, break Hermes `MEDIA:`

@@ -1277,9 +1277,13 @@ class Driver:
         outbox key names the park's durable sequence, so a park already
         sent (by an earlier sweep, a restarted driver or the recovery
         service) is skipped before any message is built, and a later
-        re-park is a new message. ``work_keys`` narrows the sweep to
-        the parks a stage just committed. Returns the work keys it
-        notified; a failure is logged (and reported), never raised."""
+        re-park is a new message. The full sweep skips a park older than
+        :data:`~factory_kit.notifications.format.PARK_NOTICE_WINDOW_S`
+        on the injected clock, so allowlisting a chat never pages every
+        historical park; ``work_keys`` narrows the sweep to the parks a
+        stage just committed, which are fresh by construction and skip
+        that check. Returns the work keys it notified; a failure is
+        logged (and reported), never raised."""
         notifier = getattr(self.services, "notifier", None)
         if notifier is None or self.effective is None:
             return []
@@ -1295,19 +1299,33 @@ class Driver:
                            or w.get("repo_id") == repo_id)]
             if not parked:
                 return []
-            events = self.store.event_rows("work_parked")
+            # One read of the park events per sweep, indexed by work:
+            # the latest work_parked event of each.
+            latest = {}
+            for e in self.store.event_rows("work_parked"):
+                wk = e.get("work_key")
+                if wk and (wk not in latest
+                           or e["seq"] > latest[wk]["seq"]):
+                    latest[wk] = e
+            now = float(self._now())
         except Exception as exc:
             self._park_notify_failed(None, exc, report)
             return []
         for work in parked:
             work_key = work["work_key"]
             try:
-                seq = _ntf_format.park_sequence(self.store, work_key,
-                                                events)
+                event = latest.get(work_key)
+                queued = self.store.queue_entry(work_key) or {}
+                seq = event["seq"] if event else \
+                    queued.get("enqueued_seq")
+                if wanted is None and not self._park_is_recent(
+                        work, event, queued, now):
+                    continue
                 if _ntf_format.park_sent(self.store, self.effective,
                                          work_key, seq):
                     continue
-                reason, detail = self._park_facts(work, seq, events)
+                reason, detail = self._park_facts(work, event or {},
+                                                  queued)
                 _ntf_format.push_park(
                     notifier, self.store, self.effective,
                     work_key=work_key, reason=reason, detail=detail,
@@ -1317,13 +1335,21 @@ class Driver:
                 self._park_notify_failed(work_key, exc, report)
         return notified
 
-    def _park_facts(self, work, seq, events):
+    @staticmethod
+    def _park_is_recent(work, event, queued, now):
+        """Whether the park's durable stamp — its ``work_parked`` event,
+        else the queue row's ``enqueued_at``, else the work's
+        ``updated_at`` — lies within the notice window of ``now``. An
+        absent or unreadable stamp is not recent (fails closed)."""
+        stamp = (event or {}).get("ts") if event else \
+            (queued.get("enqueued_at") or work.get("updated_at"))
+        return now - _iso_to_epoch(stamp) <= \
+            _ntf_format.PARK_NOTICE_WINDOW_S
+
+    @staticmethod
+    def _park_facts(work, event, queued):
         """The durable reason and detail of ``work``'s current park:
         its ``work_parked`` event, else the work and queue rows."""
-        event = next((e for e in events
-                      if e.get("work_key") == work["work_key"]
-                      and e.get("seq") == seq), None) or {}
-        queued = self.store.queue_entry(work["work_key"]) or {}
         reason = event.get("reason") or work.get("parked_reason") or \
             queued.get("reason") or "parked"
         detail = event.get("detail")

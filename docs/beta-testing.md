@@ -140,6 +140,9 @@ What is sent, to every allowlisted chat:
   A fresh request (after a re-smoke, for example) is a new message.
 - **One message per park**, with the park reason, its detail and the next
   action, ending with the exact `run retry` and `run status` commands.
+  Every `tick` sweeps parked work, whichever service parked it, but only
+  parks from the last 24 hours (`PARK_NOTICE_WINDOW_S`), so allowlisting
+  a chat does not page every older park.
 - Work-scoped recovery alerts such as `termination-uncertain`, once per
   alert.
 

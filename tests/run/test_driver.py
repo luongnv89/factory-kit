@@ -1833,6 +1833,29 @@ class TestParkMessage(TelegramDriverWorld):
         self.assertEqual(len(self._messages("Parked:")),
                          len(TELEGRAM_CHATS))
 
+    def test_sweep_skips_a_park_older_than_the_window(self):
+        """A park older than PARK_NOTICE_WINDOW_S on the driver's clock
+        gets no message from the sweep; a fresh one does."""
+        import datetime
+
+        from factory_kit.notifications.format import PARK_NOTICE_WINDOW_S
+        old = self._accept(42)
+        self._park_elsewhere(old, "plan-failed", None)
+        self.clock[0] += PARK_NOTICE_WINDOW_S + 3600.0
+        fresh = self._accept(43)
+        with mock.patch("factory_kit.durable.store._utcnow",
+                        return_value=datetime.datetime.fromtimestamp(
+                            self.clock[0], datetime.timezone.utc
+                        ).isoformat(timespec="milliseconds")):
+            self._park_elsewhere(fresh, "plan-failed", None)
+        report = self.driver.tick()
+        self.assertEqual(report["parks"], [fresh])
+        msgs = self._messages("Parked:")
+        self.assertEqual(len(msgs), len(TELEGRAM_CHATS))
+        for _, text in msgs:
+            self.assertIn("issue #43", text)
+            self.assertNotIn("issue #42", text)
+
     def test_a_re_park_is_a_new_message(self):
         work_key = self._accept(42)
         self._park_elsewhere(work_key, "plan-failed", None)

@@ -31,6 +31,7 @@ import re
 from .outbox import sanitize_body
 
 __all__ = [
+    "PARK_NOTICE_WINDOW_S",
     "allowlisted_destinations",
     "already_sent",
     "approval_message",
@@ -221,6 +222,11 @@ def park_sequence(store, work_key, events=None):
     return max(seqs) if seqs else \
         (store.queue_entry(work_key) or {}).get("enqueued_seq")
 
+
+#: The driver's park sweep notifies only a park this recent (seconds,
+#: on the driver's clock): allowlisting a chat must not page every
+#: historical park. The direct park paths are fresh and unaffected.
+PARK_NOTICE_WINDOW_S = 24 * 3600
 
 #: Severities a park message is enqueued under: the driver's parks are
 #: ``medium``, the recovery service's can be ``high``. The outbox
