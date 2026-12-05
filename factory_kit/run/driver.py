@@ -54,6 +54,7 @@ from factory_kit.execution import findings as _findings
 from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
+from factory_kit.notifications import format as _ntf_format
 from factory_kit.notifications.outbox import NotificationService
 from factory_kit.policy import gates as _policy_gates
 from factory_kit.preview import PreviewService
@@ -283,7 +284,7 @@ class Driver:
         recovery cadence, drive every in-flight post-lane work, then —
         only when nothing is in flight — dispatch at most one lane
         item and immediately drive the work it reviewed."""
-        report = {"recovery": None, "lane": None,
+        report = {"recovery": None, "lane": None, "notifications": [],
                   "stages": {}, "errors": []}
         self.services.lane.sweep()
         self.services.approval.sweep()
@@ -291,6 +292,20 @@ class Driver:
         if gates is not None:
             gates.sweep()
         self.services.preview.sweep()
+        # The restart-safe outbox drain (#86): pending rows left by a
+        # crash or a transport outage retry here, on their durable
+        # schedule — never from memory.
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is not None:
+            try:
+                report["notifications"] = notifier.flush()
+            except Exception as exc:
+                report["errors"].append(
+                    {"stage": "notifications",
+                     "error": type(exc).__name__,
+                     "detail": _err_tail(exc)})
+                self._log(f"notification drain failed: "
+                          f"{type(exc).__name__}: {_err_tail(exc)}")
         try:
             report["recovery"] = self.services.recovery.tick()
         except Exception as exc:
@@ -863,7 +878,7 @@ class Driver:
         live = approval_status.get("live_request")
         if live is None or live["state"] not in ("awaiting",
                                                  "approved"):
-            req = self.services.approval.request_approval(work_key)
+            req = self._request_approval(work_key)
             stages.append({"stage": "approval",
                            "outcome": req.get("outcome"),
                            "request_id": req.get("request_id")})
@@ -895,8 +910,7 @@ class Driver:
                                "outcome": re.get("outcome"),
                                "reason": re.get("reason")})
                 if re.get("outcome") == "verified":
-                    req = self.services.approval.request_approval(
-                        work_key)
+                    req = self._request_approval(work_key)
                     stages.append({"stage": "approval",
                                    "outcome": req.get("outcome"),
                                    "request_id":
@@ -908,6 +922,12 @@ class Driver:
                                   f"expiring — re-smoked the preview "
                                   f"and requested a fresh approval")
                         self._present_approval(work, req)
+            # Every awaiting tick, not only a fresh mint (#86): a crash
+            # between the request commit and the send still yields the
+            # message — the outbox rows make it once per chat.
+            current = self.store.live_approval_request(work_key)
+            if current is not None and current["state"] == "awaiting":
+                self._notify_approval(work, current["request_id"])
             return False
         ctx["live"] = live
         return True
@@ -946,7 +966,7 @@ class Driver:
                            "outcome": re.get("outcome"),
                            "reason": re.get("reason")})
             if re.get("outcome") == "verified":
-                req = self.services.approval.request_approval(work_key)
+                req = self._request_approval(work_key)
                 stages.append({"stage": "approval",
                                "outcome": req.get("outcome"),
                                "request_id": req.get("request_id"),
@@ -960,6 +980,18 @@ class Driver:
             self._log(f"{work_key}: merge outcome parked — "
                       f"{out.get('reason')}")
         return False
+
+    def _request_approval(self, work_key):
+        """``ApprovalService.request_approval`` plus the park message
+        when the approval service parked the work itself on open
+        blocking findings (#84, #86)."""
+        req = self.services.approval.request_approval(work_key)
+        if req.get("outcome") == "denied" and \
+                req.get("reason") == "open-blocking-findings":
+            queued = self.store.queue_entry(work_key) or {}
+            self._notify_park(work_key, "open-blocking-findings",
+                              queued.get("detail"))
+        return req
 
     def _bound_by_live_request(self, work_key, head):
         """Whether a live awaiting/approved approval request binds
@@ -1151,6 +1183,100 @@ class Driver:
                   f"--repo {self.repo} --request {req['request_id']}")
         self._log(f"  reject:  python3 -m factory_kit.run reject "
                   f"--repo {self.repo} --request {req['request_id']}")
+        self._notify_approval(work, req["request_id"])
+
+    def _notify_approval(self, work, request_id):
+        """One ready-to-approve message per allowlisted chat for an
+        awaiting request (#86). Skips before any remote read when every
+        chat already has its outbox row; every failure is logged and
+        never breaks the stage."""
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is None or not request_id:
+            return None
+        key = dict(kind="approval-requested", key=request_id,
+                   severity="info")
+        try:
+            if _ntf_format.already_sent(self.store, self.effective,
+                                        **key):
+                return None
+            row = self.store.get_approval_request(request_id)
+            if row is None or row.get("state") != "awaiting":
+                return None
+            body = self._approval_body(work, row)
+            return _ntf_format.fan_out(notifier, self.effective,
+                                       body=body,
+                                       work_key=work["work_key"], **key)
+        except Exception as exc:
+            self._log(f"{work.get('work_key')}: approval notification "
+                      f"failed: {type(exc).__name__}: {_err_tail(exc)}")
+            return None
+
+    def _approval_body(self, work, row):
+        """The approval message from the committed request row."""
+        work_key = work["work_key"]
+        issue = work.get("issue")
+        presentation = self.services.approval._presentation(row, work)
+        try:
+            title = (self._issue_info(issue) or {}).get("title")
+        except Exception:
+            title = None
+        summary = []
+        if title:
+            summary.append(f"Resolves #{issue}: {title}")
+        records = self.store.attempt_record_rows(work_key)
+        workspace = records[-1].get("workspace") if records else None
+        if row.get("base_sha") and row.get("head_sha"):
+            stat = self._git(workspace, "diff", "--shortstat",
+                             f"{row['base_sha']}...{row['head_sha']}")
+            if stat:
+                summary.append(f"Diff: {stat}")
+        evidence = self.store.latest_evidence(work_key) or {}
+        checks = evidence.get("checks")
+        if isinstance(checks, str):
+            try:
+                checks = json.loads(checks)
+            except ValueError:
+                checks = None
+        checks = binding_checks(checks) if isinstance(checks, list) \
+            else []
+        review = self.store.latest_review(work_key) or {}
+        findings = [f for f in presentation.get("findings") or []
+                    if f.get("status") == "open"]
+        expires = presentation.get("expires_epoch")
+        expires_in = round((float(expires) - self._now()) / 60.0) \
+            if expires is not None else None
+        request_id = row["request_id"]
+        return _ntf_format.approval_message(
+            repository=presentation.get("repository"),
+            pr_number=row.get("pr_number"), pr_url=row.get("pr_url"),
+            pr_title=f"{title} (#{issue})" if title
+            else f"issue #{issue}",
+            summary_lines=summary, head_sha=row.get("head_sha"),
+            checks=checks, preview_url=presentation.get("preview_url"),
+            review_verdict=review.get("verdict") or "unknown",
+            findings=findings,
+            expires_iso=presentation.get("expires_iso"),
+            expires_in_min=expires_in,
+            approve_command=f"python3 -m factory_kit.run approve "
+                            f"--repo {self.repo} --request {request_id}",
+            reject_command=f"python3 -m factory_kit.run reject "
+                           f"--repo {self.repo} --request {request_id}")
+
+    def _notify_park(self, work_key, reason, detail):
+        """One park message per allowlisted chat with the reason and the
+        next action (#86); logged, never raised."""
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is None:
+            return None
+        try:
+            return _ntf_format.push_park(
+                notifier, self.store, self.effective, work_key=work_key,
+                reason=reason, detail=detail, severity="medium",
+                repo=self.repo)
+        except Exception as exc:
+            self._log(f"{work_key}: park notification failed: "
+                      f"{type(exc).__name__}: {_err_tail(exc)}")
+            return None
 
     def _park(self, work_key, reason, detail):
         with self.store.transact() as tx:
@@ -1160,6 +1286,7 @@ class Driver:
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
         self._log(f"{work_key}: parked — {reason}")
+        self._notify_park(work_key, reason, detail)
 
     def _git_raw(self, cwd, *argv):
         """``_git`` that keeps the output as it is (an empty diff is
