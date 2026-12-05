@@ -45,18 +45,18 @@ def _matching(rules, changed_files):
 
 def compose_review_policy(review, changed_files):
     """The brief section for the effective ``review`` group, or ``""`` when
-    it declares no rule and no note.
+    no rule applies and it declares no note.
 
     ``changed_files`` is the repo-relative paths the change touches, or
     ``None`` when the list could not be read."""
     rules = (review or {}).get("path_rules") or {}
     notes = (review or {}).get("security_notes") or []
-    if not rules and not notes:
+    listed, unavailable = _matching(rules, changed_files) if rules \
+        else ([], False)
+    if not listed and not notes:
         return ""
     out = ["\n## Review policy (.factory-kit.yml review — repo-reviewed; "
            "check the change against it)\n"]
-    listed, unavailable = _matching(rules, changed_files) if rules \
-        else ([], False)
     if unavailable:
         out.append("- The changed files could not be matched against the "
                    "path rules, so every rule is listed: apply each one "

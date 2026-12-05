@@ -110,6 +110,10 @@ class ComposeTests(unittest.TestCase):
                 self.assertEqual(
                     compose_review_policy(review, ["src/db/a.py"]), "")
 
+    def test_no_matching_rule_and_no_notes_is_empty(self):
+        review = {"path_rules": REVIEW["path_rules"]}
+        self.assertEqual(compose_review_policy(review, ["README.md"]), "")
+
     def test_rules_without_notes(self):
         review = {"path_rules": REVIEW["path_rules"]}
         self.assertEqual(
