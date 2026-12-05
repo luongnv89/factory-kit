@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from factory_kit.config import schema, yamlmini  # noqa: E402
+from factory_kit.verification import testguard  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 
@@ -62,16 +63,17 @@ class ShippedManifestTests(unittest.TestCase):
         """New optional keys must not shift existing digests — the
         shipped manifest predates ``approval_channels`` and its
         effective/policy digests are pinned to the values main
-        computed for the identical file."""
+        computed for the identical file. #79 added the "Test guard"
+        context to the file, which rekeyed both."""
         effective = schema.load_manifest_file(MANIFEST)
         self.assertEqual(
             schema.effective_digest(effective),
-            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303"
-            "433a372")
+            "8776478710e8d991df524467a2d783c3ee5a596984ba4ca5630c6204"
+            "860f5dc0")
         self.assertEqual(
             schema.policy_digest(effective),
-            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922"
-            "395ba410")
+            "ca4ecfbc3acfa7a4543198a00970f02b38b26d0cdc11fd1e0dc9bc2f"
+            "587c25c2")
 
 
 class IdentityAuthorizationTests(unittest.TestCase):
@@ -566,6 +568,373 @@ class ParserContractTests(unittest.TestCase):
         data = yamlmini.load(
             "# comment\na: 1 # trailing\nb: [x, y]\nc: 'it''s'\n")
         self.assertEqual(data, {"a": 1, "b": ["x", "y"], "c": "it's"})
+
+
+class TestGuardConfigTests(unittest.TestCase):
+    """#79 — the optional verification.test_guard group."""
+
+    def _declare(self, guard):
+        raw = load_valid()
+        raw["verification"]["test_guard"] = guard
+        return raw
+
+    def test_declared_keys_are_carried_into_the_effective_config(self):
+        guard = {"test_globs": ["checks/**/*.py"],
+                 "support_globs": ["checks/**/fixtures.py"],
+                 "skip_patterns": [r"\bpending\("],
+                 "assertion_patterns": [r"\bverify\("],
+                 "definition_patterns": [r"\bscenario\("]}
+        effective = schema.validate(self._declare(guard))
+        self.assertEqual(effective["verification"]["test_guard"], guard)
+
+    def test_every_key_is_optional(self):
+        effective = schema.validate(self._declare(
+            {"test_globs": ["checks/**/*.py"]}))
+        self.assertEqual(effective["verification"]["test_guard"],
+                         {"test_globs": ["checks/**/*.py"]})
+
+    def test_unknown_sub_key_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"globs": ["a/**"]}
+        self.assertIn("verification.test_guard.globs",
+                      paths(problems_of(mutate)))
+
+    def test_bad_regex_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "skip_patterns": ["(" + "unclosed"]}
+        problems = problems_of(mutate)
+        self.assertIn("verification.test_guard.skip_patterns[0]",
+                      paths(problems))
+        self.assertTrue(any("regular expression" in p["message"]
+                            for p in problems))
+
+    def test_bad_glob_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "test_globs": ["tests/[ab].py"]}
+        self.assertIn("verification.test_guard.test_globs[0]",
+                      paths(problems_of(mutate)))
+
+    def test_support_globs_are_linted_as_globs(self):
+        """support_globs takes the glob syntax, not regexes: a glob is
+        accepted and a character class rejected."""
+        effective = schema.validate(self._declare(
+            {"support_globs": ["**/__init__.py"]}))
+        self.assertEqual(effective["verification"]["test_guard"],
+                         {"support_globs": ["**/__init__.py"]})
+
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "support_globs": ["tests/[ab].py"]}
+        problems = problems_of(mutate)
+        self.assertIn("verification.test_guard.support_globs[0]",
+                      paths(problems))
+        self.assertFalse(any("regular expression" in p["message"]
+                             for p in problems))
+
+    def test_bad_definition_regex_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "definition_patterns": ["(" + "unclosed"]}
+        self.assertIn("verification.test_guard.definition_patterns[0]",
+                      paths(problems_of(mutate)))
+
+    def test_empty_list_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"assertion_patterns": []}
+        self.assertIn("verification.test_guard.assertion_patterns",
+                      paths(problems_of(mutate)))
+
+    def test_non_string_item_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"test_globs": [3]}
+        self.assertIn("verification.test_guard.test_globs[0]",
+                      paths(problems_of(mutate)))
+
+    def test_non_mapping_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = ["tests/**"]
+        self.assertIn("verification.test_guard",
+                      paths(problems_of(mutate)))
+
+    def test_omitting_it_keeps_the_digests(self):
+        """A manifest without test_guard digests exactly as before #79:
+        these are main's values for the reference manifest, whose only
+        #79 change is the added "Test guard" context."""
+        raw = load_valid()
+        raw["verification"]["required_checks"]["contexts"] = [
+            "Code Quality & Build", "Security Scan"]
+        effective = schema.validate(raw)
+        self.assertNotIn("test_guard", effective["verification"])
+        self.assertEqual(
+            schema.effective_digest(effective),
+            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303"
+            "433a372")
+        self.assertEqual(
+            schema.policy_digest(effective),
+            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922"
+            "395ba410")
+
+    def test_declaring_it_changes_the_policy_digest(self):
+        plain = schema.load_manifest_file(MANIFEST)
+        guarded = schema.validate(self._declare(
+            {"test_globs": ["tests/**"]}))
+        self.assertNotEqual(schema.policy_digest(plain),
+                            schema.policy_digest(guarded))
+
+    def test_reference_example_validates_and_matches_the_defaults(self):
+        """The commented example in the reference manifest is valid and
+        names the guard's built-in patterns."""
+        lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+        start = lines.index("#   test_guard:")
+        block = [line[len("#   "):] for line in lines[start:start + 6]]
+        guard = yamlmini.load("\n".join(block) + "\n")["test_guard"]
+        effective = schema.validate(self._declare(guard))
+        declared = effective["verification"]["test_guard"]
+        self.assertEqual(tuple(declared["skip_patterns"]),
+                         testguard.DEFAULT_SKIP_PATTERNS)
+        self.assertEqual(tuple(declared["assertion_patterns"]),
+                         testguard.DEFAULT_ASSERTION_PATTERNS)
+        self.assertEqual(tuple(declared["definition_patterns"]),
+                         testguard.DEFAULT_DEFINITION_PATTERNS)
+        self.assertEqual(tuple(declared["support_globs"]),
+                         testguard.DEFAULT_SUPPORT_GLOBS)
+        self.assertLessEqual(set(declared["test_globs"]),
+                             set(testguard.DEFAULT_TEST_GLOBS))
+
+
+class ClaimConfigTests(unittest.TestCase):
+    """``endpoint.claim`` (#83) — the claim label name and the status
+    comment switch; digest-absent when unset."""
+
+    def test_claim_absent_from_effective_when_unset(self):
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertNotIn("claim", effective["endpoint"])
+        self.assertEqual(schema.claim_settings(effective),
+                         {"label": "agent:working", "status_comment": True})
+
+    def test_claim_declared(self):
+        raw = load_valid()
+        raw["endpoint"]["claim"] = {"label": "factory:busy",
+                                    "status_comment": False}
+        effective = schema.validate(raw)
+        self.assertEqual(effective["endpoint"]["claim"],
+                         {"label": "factory:busy", "status_comment": False})
+        self.assertEqual(schema.claim_settings(effective)["label"],
+                         "factory:busy")
+        self.assertNotEqual(
+            schema.effective_digest(effective),
+            schema.effective_digest(schema.load_manifest_file(MANIFEST)))
+
+    def test_claim_defaults_fill_a_partial_group(self):
+        raw = load_valid()
+        raw["endpoint"]["claim"] = {"status_comment": False}
+        effective = schema.validate(raw)
+        self.assertEqual(effective["endpoint"]["claim"],
+                         {"label": "agent:working", "status_comment": False})
+
+    def test_claim_label_shape(self):
+        for label in ("", " agent", "agent ", "-agent", "a" * 51,
+                      "agent;rm", 7):
+            with self.subTest(label=label):
+                def mutate(raw, label=label):
+                    raw["endpoint"]["claim"] = {"label": label}
+                self.assertIn("endpoint.claim.label",
+                              paths(problems_of(mutate)))
+
+    def test_status_comment_must_be_bool(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"status_comment": "no"}
+        self.assertIn("endpoint.claim.status_comment",
+                      paths(problems_of(mutate)))
+
+    def test_claim_unknown_key_rejected(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "agent:working",
+                                        "color": "red"}
+        self.assertIn("endpoint.claim.color", paths(problems_of(mutate)))
+
+    def test_claim_label_not_the_opt_in_label(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "Factory-Kit"}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+    def test_claim_label_not_a_triage_label(self):
+        def mutate(raw):
+            raw["endpoint"]["claim"] = {"label": "Triage:Needs-Human"}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+    def test_triage_label_not_the_default_claim_label(self):
+        def mutate(raw):
+            raw["factory_kit"] = 2
+            raw["flow"] = {"stages": {"triage": {
+                "labels": {"needs-human": "agent:working"}}}}
+        self.assertIn("endpoint.claim.label", paths(problems_of(mutate)))
+
+
+OWN = ROOT / ".factory-kit.yml"
+
+REVIEW = {
+    "path_rules": {
+        "db-parameterized": {"paths": ["src/db/**"],
+                             "rule": "Queries must be parameterized."},
+    },
+    "security_notes": ["src/app/api/webhooks/ is internet-facing."],
+}
+
+
+def with_review(review):
+    def mutate(raw):
+        raw["review"] = review
+    return mutate
+
+
+def review_example_text():
+    """The commented ``review:`` block of the reference manifest,
+    uncommented."""
+    lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+    start = lines.index("# review:")
+    block = []
+    for line in lines[start:]:
+        if line != "# review:" and not line.startswith("#   "):
+            break
+        block.append(line[2:])
+    return "\n".join(block) + "\n"
+
+
+class ReviewPolicyTests(unittest.TestCase):
+    """#85 — the optional ``review`` group: path rules and security
+    notes, schema-validated with dotted-path errors."""
+
+    def test_valid_review_lands_in_effective(self):
+        raw = load_valid()
+        raw["review"] = copy.deepcopy(REVIEW)
+        effective = schema.validate(raw)
+        self.assertEqual(effective["review"], REVIEW)
+
+    def test_review_absent_keeps_digests(self):
+        """P5: a manifest without ``review`` digests as before — the
+        effective map carries no ``review`` key at all."""
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertNotIn("review", effective)
+        raw = load_valid()
+        raw["review"] = {}
+        self.assertEqual(
+            schema.policy_digest(schema.validate(raw)),
+            schema.policy_digest(effective))
+
+    def test_review_present_changes_policy_digest(self):
+        base = schema.load_manifest_file(MANIFEST)
+        raw = load_valid()
+        raw["review"] = copy.deepcopy(REVIEW)
+        declared = schema.validate(raw)
+        self.assertNotEqual(schema.policy_digest(declared),
+                            schema.policy_digest(base))
+        raw["review"]["path_rules"]["db-parameterized"]["rule"] = "Other."
+        self.assertNotEqual(schema.policy_digest(schema.validate(raw)),
+                            schema.policy_digest(declared))
+
+    def test_empty_rules_and_notes_are_valid(self):
+        effective = schema.validate(
+            {**load_valid(), "review": {"path_rules": {},
+                                        "security_notes": []}})
+        self.assertEqual(effective["review"],
+                         {"path_rules": {}, "security_notes": []})
+
+    def test_invalid_glob_named(self):
+        review = copy.deepcopy(REVIEW)
+        review["path_rules"]["db-parameterized"]["paths"] = [
+            "src/db/**", "src/[ab]/*.py"]
+        problems = problems_of(with_review(review))
+        self.assertEqual(
+            [p for p in problems
+             if p["path"] == "review.path_rules.db-parameterized.paths[1]"],
+            [{"path": "review.path_rules.db-parameterized.paths[1]",
+              "message": "invalid glob 'src/[ab]/*.py': '[' is not "
+                         "supported (character classes): a glob takes "
+                         "*, ? and **"}])
+
+    def test_empty_and_missing_paths_rejected(self):
+        for spec in ({"paths": [], "rule": "r"}, {"rule": "r"}):
+            with self.subTest(spec=spec):
+                problems = problems_of(with_review(
+                    {"path_rules": {"db": spec}}))
+                self.assertEqual(paths(problems),
+                                 {"review.path_rules.db.paths"})
+
+    def test_empty_and_missing_rule_rejected(self):
+        for spec in ({"paths": ["a/**"], "rule": "  "},
+                     {"paths": ["a/**"]}):
+            with self.subTest(spec=spec):
+                problems = problems_of(with_review(
+                    {"path_rules": {"db": spec}}))
+                self.assertEqual(paths(problems),
+                                 {"review.path_rules.db.rule"})
+
+    def test_unknown_key_under_rule_rejected(self):
+        problems = problems_of(with_review({"path_rules": {"db": {
+            "paths": ["a/**"], "rule": "r", "severity": "major"}}}))
+        self.assertEqual(paths(problems),
+                         {"review.path_rules.db.severity"})
+
+    def test_bad_rule_id_and_shape_rejected(self):
+        problems = problems_of(with_review({"path_rules": {
+            "DB": {"paths": ["a/**"], "rule": "r"}, "ok": "text"}}))
+        self.assertEqual(paths(problems),
+                         {"review.path_rules.DB", "review.path_rules.ok"})
+        self.assertIn("review.path_rules", paths(problems_of(
+            with_review({"path_rules": ["a/**"]}))))
+
+    def test_unknown_review_key_rejected(self):
+        """``review.confidence_threshold`` is IDD's, never the
+        manifest's."""
+        problems = problems_of(with_review(
+            {"confidence_threshold": 80}))
+        self.assertEqual(paths(problems),
+                         {"review.confidence_threshold"})
+
+    def test_bad_security_notes_rejected(self):
+        problems = problems_of(with_review(
+            {"security_notes": ["ok", 3, ""]}))
+        self.assertEqual(paths(problems),
+                         {"review.security_notes[1]",
+                          "review.security_notes[2]"})
+        self.assertEqual(paths(problems_of(with_review(
+            {"security_notes": "one note"}))),
+                         {"review.security_notes"})
+
+    def test_null_sub_keys_rejected(self):
+        """A bare ``path_rules:`` or ``security_notes:`` line is a named
+        error, not a crash."""
+        self.assertEqual(paths(problems_of(with_review(
+            {"path_rules": None}))), {"review.path_rules"})
+        self.assertEqual(paths(problems_of(with_review(
+            {"security_notes": None}))), {"review.security_notes"})
+
+    def test_non_mapping_review_rejected(self):
+        self.assertEqual(paths(problems_of(with_review(["x"]))),
+                         {"review"})
+
+    def test_reference_example_validates(self):
+        """AC4: the commented example in the reference manifest is a
+        valid review group."""
+        text = MANIFEST.read_text(encoding="utf-8") + review_example_text()
+        effective = schema.load_manifest(text)
+        self.assertEqual(sorted(effective["review"]["path_rules"]),
+                         ["auth-no-token-logs", "db-parameterized"])
+        self.assertEqual(len(effective["review"]["security_notes"]), 2)
+
+    def test_own_manifest_rules_cover_sensitive_packages(self):
+        """AC3: this repo's manifest declares path rules for intake,
+        approval, merge and notifications, and security notes."""
+        review = schema.load_manifest_file(OWN)["review"]
+        globs = {g for spec in review["path_rules"].values()
+                 for g in spec["paths"]}
+        for package in ("intake", "approval", "merge", "notifications"):
+            self.assertIn(f"factory_kit/{package}/**", globs)
+            self.assertTrue((ROOT / "factory_kit" / package).is_dir())
+        self.assertTrue(review["security_notes"])
 
 
 if __name__ == "__main__":

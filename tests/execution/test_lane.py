@@ -64,6 +64,43 @@ def effective(**overrides):
     return eff
 
 
+#: The structured review contract (#84) the fix-loop fixtures speak: a
+#: changes-requested review names its findings, a fix answers each one
+#: and the approving re-review on the fix head resolves them.
+FIX_SHA = "c" * 40
+FINDING = {"id": "F1", "severity": "major", "category": "correctness",
+           "path": "src/app.py", "line": 3,
+           "evidence": "the check is inverted"}
+
+
+def changes_requested(*findings, sha=FIX_SHA, **result):
+    return WorkerResult(
+        verdict="changes-requested", **result,
+        metadata={"reviewed_sha": sha,
+                  "structured_findings": list(findings or (FINDING,))})
+
+
+def resolving_review(*ids, sha=FIX_SHA, verdict="completed"):
+    return WorkerResult(
+        verdict=verdict,
+        metadata={"reviewed_sha": sha,
+                  "resolved_findings": list(ids or ("F1",))})
+
+
+def fixing(ctx, **result):
+    """An implementation result that answers every open finding of the
+    brief as fixed at :data:`FIX_SHA` (no metadata on a first run)."""
+    meta = None
+    if ctx.findings:
+        meta = {"head_sha": FIX_SHA,
+                "dispositions": [
+                    {"id": f["id"], "disposition": "fixed",
+                     "commit": FIX_SHA,
+                     "test": "tests/test_app.py::test_check"}
+                    for f in ctx.findings]}
+    return WorkerResult(verdict="completed", metadata=meta, **result)
+
+
 class LaneFixture(unittest.TestCase):
     """Ready registration + intake service + lane on a fake clock."""
 
@@ -232,7 +269,8 @@ class TestA2SequentialSessions(LaneFixture):
     def test_one_fix_attempt_then_park(self):
         work_key = self._accept(4)
         worker = ScriptedWorker(script={
-            "review": WorkerResult(verdict="changes-requested")})
+            "implementation": fixing,
+            "review": changes_requested()})
         self._lane(worker=worker).tick()
         impl = self._attempts(work_key, "implementation")
         self.assertEqual(len(impl), 2)          # initial + one fix, never more
@@ -244,9 +282,9 @@ class TestA2SequentialSessions(LaneFixture):
 
     def test_changes_requested_with_fix_then_approve(self):
         work_key = self._accept(5)
-        reviews = [WorkerResult(verdict="changes-requested"),
-                   WorkerResult(verdict="completed")]
-        worker = ScriptedWorker(script={"review": reviews})
+        reviews = [changes_requested(), resolving_review()]
+        worker = ScriptedWorker(script={"implementation": fixing,
+                                        "review": reviews})
         self._lane(worker=worker).tick()
         self.assertEqual(self.store.get_work(work_key)["state"],
                          "active")
@@ -363,11 +401,11 @@ class TestA4Budgets(LaneFixture):
         work_key = self._accept(7)
         # 50 active minutes on the first session is >80% (warn) and the
         # second session pushes past 60 (exhausted at next checkpoint).
-        usage = WorkerResult(verdict="completed", active_seconds=3000,
-                             usage={"tokens": 10})
+        def usage(ctx):
+            return fixing(ctx, active_seconds=3000, usage={"tokens": 10})
         worker = ScriptedWorker(script={
             "implementation": usage,
-            "review": WorkerResult(verdict="changes-requested")})
+            "review": changes_requested()})
         # review verdict changes-requested → fix attempt; fix also 50m →
         # cumulative 100m > 60m cap → next checkpoint exhausts.
         self._lane(worker=worker).tick()

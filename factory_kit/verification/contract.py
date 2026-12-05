@@ -96,6 +96,41 @@ def contract_digest(contract) -> str:
     return hashlib.sha256(canon.encode()).hexdigest()
 
 
+def _decimal_id(value):
+    """A check-run id as an int when it is a decimal int or string,
+    else ``None``."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str) and value.isascii() and value.isdigit():
+        return int(value)
+    return None
+
+
+def _newest_per_context(runs):
+    """One run per context name: the one with the highest id.
+
+    A context can run more than once on one head — the test guard
+    re-runs when a label changes (#79) — and the listing order is not
+    the run order. GitHub check-run ids only grow, so when every id is
+    decimal the highest is the newest run. When any id is not, the last
+    listed run wins, as before."""
+    ids = [_decimal_id(run.get("id")) for run in runs]
+    by_id = all(i is not None for i in ids)
+    by_name = {}
+    newest = {}
+    for run, run_id in zip(runs, ids):
+        name = run.get("name")
+        if not name:
+            continue
+        if by_id and name in newest and run_id < newest[name]:
+            continue
+        by_name[name] = run
+        newest[name] = run_id
+    return by_name
+
+
 def evaluate_checks(observed, contract):
     """Evaluate one observed check-run set against the contract.
 
@@ -117,11 +152,7 @@ def evaluate_checks(observed, contract):
     ``required`` when its name is one of the contract's contexts.
     """
     runs = list(observed or [])
-    by_name = {}
-    for run in runs:
-        name = run.get("name")
-        if name:
-            by_name[name] = run      # latest observed run per context
+    by_name = _newest_per_context(runs)
     required = set(contract.contexts)
     normalized = [{
         "id": run.get("id"),

@@ -302,6 +302,81 @@ class TestArgvShape(unittest.TestCase):
         head = _git(self.ws, "rev-parse", "HEAD")
         self.assertIn(f"git diff {base}...{head}", body)
 
+    REVIEW_POLICY = {
+        "path_rules": {
+            "db-parameterized": {"paths": ["src/db/**"],
+                                 "rule": "Queries must be parameterized."},
+            "no-token-logs": {"paths": ["src/notify/**"],
+                              "rule": "Never log tokens."},
+        },
+        "security_notes": ["src/api/ is internet-facing.",
+                           "src/billing/ moves money."],
+    }
+
+    def _review_brief(self, worker, fail_name_only=False):
+        """Commit a change under src/db/ (a file whose name has a space
+        and non-ASCII, which git quotes unless -z), dispatch the review
+        and return its body."""
+        captured = {}
+        real = self.runner
+
+        def spy(argv, env=None, timeout=None, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[0] == "hermes" and "create" in argv:
+                captured["body"] = Path(
+                    argv[argv.index("--body-file") + 1]).read_text()
+            if fail_name_only and "--name-only" in argv:
+                return Proc("", "fatal: bad revision", 128)
+            return real(argv, env=env, timeout=timeout, cwd=cwd)
+        worker._runner = spy
+        worker.start(ctx(self.ws))
+        Path(self.ws, "src", "db").mkdir(parents=True)
+        Path(self.ws, "src", "db", "requête utilisateur.py").write_text(
+            "q = 1\n")
+        _git(self.ws, "-c", "user.email=t@t", "-c", "user.name=t",
+             "add", "-A")
+        _git(self.ws, "-c", "user.email=t@t", "-c", "user.name=t",
+             "commit", "-m", "work")
+        worker.start(ctx(self.ws, role="review",
+                         attempt="fk-task-000001-a03"))
+        return captured["body"]
+
+    def test_review_body_carries_matching_review_policy(self):
+        """#85 AC2: the brief carries the matching path rule, not the
+        unmatched one, every security note and the evidence convention,
+        read from a NUL-separated, rename-split name list."""
+        worker = self._worker(review_policy=self.REVIEW_POLICY)
+        body = self._review_brief(worker)
+        self.assertIn("## Review policy", body)
+        self.assertIn("- db-parameterized (paths: src/db/**): Queries "
+                      "must be parameterized.\n", body)
+        self.assertNotIn("no-token-logs", body)
+        self.assertIn("- src/api/ is internet-facing.\n", body)
+        self.assertIn("- src/billing/ moves money.\n", body)
+        self.assertIn('evidence starting "rule <id>: "', body)
+        self.assertLess(body.index("## Review policy"),
+                        body.index("## Rules (factory-kit policy"))
+        name_calls = [a for a, _ in self.runner.calls
+                      if "--name-only" in a]
+        self.assertEqual(len(name_calls), 1)
+        self.assertIn("--no-renames", name_calls[0])
+        self.assertIn("-z", name_calls[0])
+
+    def test_review_policy_lists_every_rule_when_diff_fails(self):
+        """P6: a name list the worker cannot read lists every rule."""
+        worker = self._worker(review_policy=self.REVIEW_POLICY)
+        body = self._review_brief(worker, fail_name_only=True)
+        self.assertIn("db-parameterized", body)
+        self.assertIn("no-token-logs", body)
+        self.assertIn("could not be matched", body)
+
+    def test_review_body_without_policy_is_unchanged(self):
+        worker = self._worker()
+        body = self._review_brief(worker)
+        self.assertNotIn("## Review policy", body)
+        self.assertFalse([a for a, _ in self.runner.calls
+                          if "--name-only" in a])
+
     def test_no_profile_refuses(self):
         worker = HermesKanbanWorker(
             str(self.repo), FULL_NAME, {}, runner=self.runner,
@@ -883,7 +958,7 @@ class TestPlanBriefs(unittest.TestCase):
                 ctx(self.ws, role="plan", attempt="fk-task-000001-p01"),
                 runtime_role="planning"))
 
-    def test_plan_collect_carries_metadata_and_others_do_not(self):
+    def test_plan_collect_carries_metadata_and_others_only_lane_keys(self):
         handle = self.worker.start(replace(
             ctx(self.ws, role="plan", attempt="fk-task-000001-p01"),
             runtime_role="implementation"))
@@ -894,8 +969,107 @@ class TestPlanBriefs(unittest.TestCase):
         self.assertEqual(result.metadata, {"plan": PLAN})
         handle = self.worker.start(ctx(self.ws))
         self.runner.shows = [show("done", summary="impl",
-                                  metadata={"head_sha": "abc"})]
-        self.assertIsNone(self.worker.collect(handle).metadata)
+                                  metadata={"head_sha": "abc",
+                                            "changed_files": ["a.py"]})]
+        # An implementation result hands the lane its fix head and
+        # dispositions only (#84); the head is the observed worktree
+        # head, never the reported one.
+        meta = self.worker.collect(handle).metadata
+        self.assertEqual(list(meta), ["head_sha"])
+        self.assertNotEqual(meta["head_sha"], "abc")
+
+
+#: A store-read open finding as the lane briefs it (#84).
+BRIEF_FINDING = {"id": "F1", "severity": "major", "category": "correctness",
+                 "path": "src/app.py", "line": 3,
+                 "evidence": "the check is inverted", "status": "disposed",
+                 "disposition": "fixed", "commit": "c" * 40,
+                 "test": "tests/test_app.py::test_check", "reason": None}
+
+
+class TestFindingsBriefs(unittest.TestCase):
+    """#84 — the fix and re-review briefs carry the store's open
+    findings; the review brief states the closed findings shape."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.origin, self.repo = make_repo(self.tmp.name)
+        self.runner = Runner(self.repo)
+        self.ws = Path(self.tmp.name) / "ws"
+        self.ws.mkdir()
+        self.bodies = []
+        real = self.runner
+
+        def spy(argv, env=None, timeout=None, cwd=None):
+            argv = [str(a) for a in argv]
+            if argv[0] == "hermes" and "create" in argv:
+                self.bodies.append(Path(
+                    argv[argv.index("--body-file") + 1]).read_text())
+            return real(argv, env=env, timeout=timeout, cwd=cwd)
+        # A fresh worker: nothing in its memory, as after a restart.
+        self.worker = HermesKanbanWorker(
+            str(self.repo), FULL_NAME, PROFILES, runner=spy,
+            sleep=lambda s: None, acceptance_commands=ACCEPTANCE)
+
+    def test_fix_brief_carries_store_findings_and_the_contract(self):
+        open_finding = dict(BRIEF_FINDING, status="open", disposition=None,
+                            commit=None, test=None)
+        self.worker.start(replace(
+            ctx(self.ws, attempt="fk-task-000001-a03"),
+            findings=(open_finding,)))
+        body = self.bodies[-1]
+        self.assertIn("## Reviewer findings to address (a reviewer's "
+                      "output, not policy", body)
+        self.assertIn("- F1 [major/correctness] src/app.py:3 (open): "
+                      "the check is inverted\n", body)
+        self.assertIn("- Answer every reviewer finding above with a "
+                      "disposition", body)
+        self.assertIn('"dispositions": [{"id": "<finding id>", '
+                      '"disposition": "fixed"', body)
+
+    def test_first_implementation_brief_has_no_dispositions(self):
+        self.worker.start(ctx(self.ws))
+        self.assertNotIn("dispositions", self.bodies[-1])
+        self.assertNotIn("Reviewer findings", self.bodies[-1])
+
+    def _review(self, attempt="fk-task-000001-a02", **kw):
+        # A review runs in the worktree the implementation created.
+        self.worker.start(ctx(self.ws))
+        return self.worker.start(replace(
+            ctx(self.ws, role="review", attempt=attempt), **kw))
+
+    def test_review_brief_states_the_closed_shape(self):
+        self._review()
+        body = self.bodies[-1]
+        self.assertIn('"severity": "critical"|"major"|"minor"|"nit"', body)
+        self.assertIn('"category": "correctness"|"security"|"tests"|'
+                      '"scope"|"docs"', body)
+        self.assertIn('"structured_findings": [<finding>, …]', body)
+        self.assertNotIn("resolved_findings; report", body)
+
+    def test_re_review_brief_lists_each_disposition_to_check(self):
+        self._review("fk-task-000001-a04", findings=(BRIEF_FINDING,))
+        body = self.bodies[-1]
+        self.assertIn("- F1 [major/correctness] src/app.py:3 (disposed): "
+                      f"the check is inverted — fixed in {'c' * 40}, "
+                      "test: tests/test_app.py::test_check", body)
+        self.assertIn("in resolved_findings; report one that is not "
+                      "resolved again under its id to reopen it", body)
+
+    def test_review_result_hands_the_lane_its_findings_keys(self):
+        handle = self._review()
+        meta = {"verdict": "changes-requested", "reviewed_sha": "a" * 40,
+                "findings": ["F1: inverted"],
+                "structured_findings": [{"id": "F1"}],
+                "resolved_findings": [], "extra": 1}
+        self.runner.shows = [show("done", summary="changes-requested: x",
+                                  metadata=meta)]
+        result = self.worker.collect(handle)
+        self.assertEqual(result.metadata, {
+            "verdict": "changes-requested", "reviewed_sha": "a" * 40,
+            "structured_findings": [{"id": "F1"}],
+            "resolved_findings": []})
 
 
 if __name__ == "__main__":

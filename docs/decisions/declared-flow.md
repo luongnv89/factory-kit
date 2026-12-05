@@ -105,7 +105,10 @@ flow:
   stored for the issue's current title and body, and denies it
   `permission-prose` until then. The #104 hold then keeps the work back
   until an operator runs `triage-confirm`. With triage disabled, intake
-  denies every hit as before.
+  denies every hit as before, and the reconcile poll raises an
+  `intake-permission-prose` operator alert naming the issue and the rule
+  (#69). The descriptive-word rules `bypass` and `disable-gates` ignore
+  fenced code blocks and blockquotes; the grant rules do not.
 
 - **Operator flow override (#92).** The only way off the declared flow
   for one task is `run override --skip triage[,plan]`
@@ -202,7 +205,9 @@ own, and a deleted file counts under its old path. Each file no entry
 covers adds the finding `out-of-plan: <path>` to the review record.
 These findings come before the reviewer's, so a long reviewer list
 cannot push them out, and both share the 20-finding, 300-character
-caps. They are reported only and hold or park nothing. Whether they
+caps. Each is also recorded as a structured finding (#84), category
+`scope`, severity `minor`, at the reviewed head, so the approval request
+lists it. They are reported only and hold or park nothing. Whether they
 gate the merge is policy for #85 or for a gate (#89). With the stage
 disabled, no live plan (including one an edit or a steer invalidated),
 or a diff the driver cannot read, the findings are the reviewer's only.
@@ -375,8 +380,9 @@ Gate request ids start `gate-`.
 ### Glob syntax
 
 `factory_kit.policy.globs` is the kit's one path matcher; #85's
-`review.path_rules` is meant to reuse it. Paths are repo-relative POSIX
-paths, as `git diff --name-only` prints them.
+`review.path_rules` reuses it (`factory_kit.policy.review_rules`), so a
+review rule's `paths` take the same syntax as a gate's. Paths are
+repo-relative POSIX paths, as `git diff --name-only` prints them.
 
 - `**` as a whole segment matches zero or more directories:
   `**/schema*` matches `schema.py` and `a/b/schema.py`, `a/**/b`
@@ -440,6 +446,10 @@ flow:
       before: merge
       require: [luongnv89]
 ```
+
+#79 later added `factory_kit/verification/**` and `.github/workflows/**`
+to these paths, so changes to the verification gate, the test guard
+included, and to CI wait for the same approval.
 
 - **One gate, before `merge`.** A change under the approval, merge or
   intake packages, or to the manifest schema, waits for `luongnv89` to

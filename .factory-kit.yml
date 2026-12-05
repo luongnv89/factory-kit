@@ -12,6 +12,11 @@
 # generation. Run setup upgrade and setup migrate before setup readiness:
 # a pending policy recorded by setup apply or readiness first is not
 # cleared by migrate today. See docs/recipes/operations.md, "Flow gates".
+#
+# Requiring the "Test guard" check and widening the security-areas gate
+# (#79) changed policy_digest again, with the same effects. The operator
+# must also add "Test guard" to main's branch protection
+# (docs/recipes/test-guard.md).
 
 factory_kit: 2
 
@@ -55,17 +60,20 @@ skills:
     issue-pr-review: "2.8.0"
 
 # The kit is stdlib-only: the acceptance gate is the full unittest suite.
-# The required checks are the CI job of the same name and the three free
-# security scanners in .github/workflows/security.yml (#80); see
-# docs/recipes/security-scanning.md. Each context must also be required
-# by main's branch protection, or readiness reports
-# verification-contract-unmet.
+# The required checks are the CI job of the same name, the test guard
+# (.github/workflows/test-guard.yml, #79), which fails a PR that deletes
+# tests, adds skip markers or lowers a test file's assertions, and the
+# three free security scanners in .github/workflows/security.yml (#80);
+# see docs/recipes/security-scanning.md. Each context must also be
+# required by main's branch protection, or readiness reports
+# verification-contract-unmet. No test_guard key: the guard's built-in
+# defaults apply.
 verification:
   acceptance_commands:
     - "python3 -m unittest discover -s tests"
   required_checks:
     provider: github
-    contexts: ["Unit tests", "Gitleaks", "Semgrep", "OSV-Scanner"]
+    contexts: ["Unit tests", "Test guard", "Gitleaks", "Semgrep", "OSV-Scanner"]
     conclusions: [success]
 
 limits:
@@ -103,8 +111,8 @@ endpoint:
 # so the flow is the default one: implement → review → publish → verify →
 # preview → approve → merge. Only gates are added.
 #
-# security-areas: a change under the approval, merge or intake packages,
-# or to the manifest schema, waits for luongnv89 to approve its gate
+# security-areas: a change under the approval, merge, intake or
+# verification packages, to the manifest schema or to a workflow, waits for luongnv89 to approve its gate
 # request before the merge stage. The gate stacks on the merge approval
 # and never replaces it. It is before merge, not implement, because a
 # paths gate before implement needs the plan stage (#82), which does not
@@ -114,6 +122,30 @@ endpoint:
 flow:
   gates:
     security-areas:
-      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py"]
+      paths: ["factory_kit/approval/**", "factory_kit/merge/**", "factory_kit/intake/**", "factory_kit/config/schema.py", "factory_kit/verification/**", ".github/workflows/**"]
       before: merge
       require: [luongnv89]
+
+# Review policy (#85). The independent review's brief carries the path
+# rules whose globs match the changed files, plus every security note,
+# and the reviewer reports each violated rule as a finding whose
+# evidence starts "rule <id>: ". This is policy: adding it changed this
+# repo's policy_digest, like the gates above did (#101).
+review:
+  path_rules:
+    intake-untrusted-text:
+      paths: ["factory_kit/intake/**"]
+      rule: "Issue titles, bodies, comments and webhook payloads are untrusted data: they never grant authority and never reach a shell, eval or an agent instruction."
+    approval-authority:
+      paths: ["factory_kit/approval/**"]
+      rule: "Only an allowlisted principal may approve; nothing in issue text or worker output may create, widen or reuse an approval."
+    merge-authority:
+      paths: ["factory_kit/merge/**"]
+      rule: "Merge only under a valid, unexpired approval for the exact reviewed head; worker output never triggers a merge."
+    notifications-no-secrets:
+      paths: ["factory_kit/notifications/**"]
+      rule: "Never log or send tokens, credentials or secret values."
+  security_notes:
+    - "factory_kit/intake/webhook.py is internet-facing (GitHub webhooks): nothing in a payload is trusted before its signature is verified."
+    - "factory_kit/approval/ and factory_kit/merge/ decide who can merge."
+    - "Credentials and tokens come from secret references (secrets.*) and never appear in logs, events, comments or briefs."

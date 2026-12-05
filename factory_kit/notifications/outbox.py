@@ -22,10 +22,15 @@ the publication intents use. On top of it:
   repo configs, a work-scoped notification is additionally checked
   against that repo's ``authorization.telegram_chats`` allowlist — an
   unlisted destination is denied *before* any send.
-- **Redaction (A4):** bodies pass through the §7.1 secret boundary
-  (:data:`factory_kit.events.schema.SECRET_VALUE_RE`) before they are
-  persisted or sent — a credential-shaped span can never leave through
-  the outbox.
+- **Redaction (A4):** bodies pass through :func:`sanitize_body` before
+  they are persisted or sent — the §7.1 secret boundary
+  (:data:`factory_kit.events.schema.SECRET_VALUE_RE`) plus Telegram bot
+  tokens, Hermes attachment directives neutralized, and a length cap —
+  so a credential-shaped span can never leave through the outbox and
+  untrusted text can never make Hermes attach a local file (#86).
+- **Recorded refusals (#86):** a denied destination is never sent and
+  never persisted as an outbox row, but the refusal itself is recorded
+  as a deduplicated ``notification-denied`` alert.
 - **Honest delivery (A6):** ``delivered`` is recorded only when the
   transport call actually returned; an offline host accumulates
   ``pending``/``failed`` rows and never claims remote delivery — a
@@ -48,11 +53,13 @@ import uuid
 from factory_kit.events import schema as _schema
 
 __all__ = [
+    "MAX_MESSAGE_CHARS",
     "MAX_RETRIES",
     "RETRY_SPACING_S",
     "MIN_RETRY_WINDOW_S",
     "DESTINATION_REF_RE",
     "NotificationService",
+    "sanitize_body",
 ]
 
 #: §7.3 — three bounded retries after the initial attempt, spaced so the
@@ -66,13 +73,48 @@ MIN_RETRY_WINDOW_S = 60.0
 DESTINATION_REF_RE = re.compile(r"^telegram:-?\d+$")
 
 
-def _redact_text(text):
-    """Secret-scan a notification body (A4): credential-shaped spans are
-    rewritten to ``<redacted>`` — the canary can never ride a Telegram
-    message or sit in the durable body."""
+#: Telegram caps a message at 4096 characters; the outbox keeps the
+#: body (marker included) below that with headroom (#86).
+MAX_MESSAGE_CHARS = 3900
+
+_TRUNCATED_MARKER = "… (truncated)"
+
+#: A Telegram bot token (``<bot id>:<secret>``) — not in the §7.1 table,
+#: and the one credential this transport's own host holds (#86).
+_BOT_TOKEN_RE = re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b")
+
+#: Hermes reads ``MEDIA:<path>`` in a message as "attach this local
+#: file" and ``[[as_document]]``-style tags as delivery flags; untrusted
+#: text must never trigger either (#86).
+_MEDIA_DIRECTIVE_RE = re.compile(r"media:", re.IGNORECASE)
+
+
+def sanitize_body(text):
+    """Make a notification body safe to persist and send (A4, #86).
+
+    In order: credential-shaped spans (the §7.1 table — SHA-safe, unlike
+    the manifest canary table whose 40-hex rule would erase commit SHAs)
+    and Telegram bot tokens become ``<redacted>``; Hermes attachment
+    directives are broken (``MEDIA:`` → ``MEDIA :``, ``[[`` → ``[ [``);
+    then the body is capped at :data:`MAX_MESSAGE_CHARS` with a trailing
+    truncation marker. Redaction runs before the cut so a cut can never
+    leave a token prefix behind. Non-strings pass through unchanged."""
     if not isinstance(text, str):
         return text
-    return _schema.SECRET_VALUE_RE.sub("<redacted>", text)
+    text = _schema.SECRET_VALUE_RE.sub("<redacted>", text)
+    text = _BOT_TOKEN_RE.sub("<redacted>", text)
+    text = _MEDIA_DIRECTIVE_RE.sub(lambda m: m.group(0)[:-1] + " :",
+                                   text)
+    while "[[" in text:
+        text = text.replace("[[", "[ [")
+    if len(text) > MAX_MESSAGE_CHARS:
+        keep = MAX_MESSAGE_CHARS - len(_TRUNCATED_MARKER) - 1
+        text = text[:keep].rstrip() + "\n" + _TRUNCATED_MARKER
+    return text
+
+
+#: Back-compat name for the body sanitizer.
+_redact_text = sanitize_body
 
 
 class NotificationService:
@@ -108,19 +150,19 @@ class NotificationService:
         outcome is ``delivered``, ``pending`` (send failed; retry
         scheduled), ``deduplicated`` (signal already recorded) or
         ``denied`` (malformed/unauthorized destination — nothing is
-        persisted or sent).
+        persisted or sent; the refusal is recorded as a deduplicated
+        ``notification-denied`` alert, #86).
         """
         destination_ref = str(destination_ref or "").strip()
         if not DESTINATION_REF_RE.match(destination_ref):
-            return {"outcome": "denied", "reason": "bad-destination-ref",
-                    "notification_id": None}
+            return self._deny(kind, identity, destination_ref,
+                              "bad-destination-ref")
         auth = self._authorize_destination(destination_ref, work_key)
         if auth is not None:
-            return {"outcome": "denied", "reason": auth,
-                    "notification_id": None}
+            return self._deny(kind, identity, destination_ref, auth)
         notification_id = notification_id or \
             f"ntf-{uuid.uuid4().hex[:12]}"
-        body = _redact_text(body)
+        body = sanitize_body(body)
         now_epoch = float(self._now())
         with self.store.transact() as tx:
             enq = tx.enqueue_notification(
@@ -159,6 +201,21 @@ class NotificationService:
     # ------------------------------------------------------------------ #
     # internals
     # ------------------------------------------------------------------ #
+
+    def _deny(self, kind, identity, destination_ref, reason):
+        """Record a refused destination (#86): a deduplicated
+        ``notification-denied`` alert — never an outbox row, never a
+        send. A failure to record never raises into the caller."""
+        recorded = True
+        try:
+            self.store.emit_alert(
+                "notification-denied",
+                sanitize_body(f"{kind}:{identity}->{destination_ref}"),
+                "medium", reason)
+        except Exception:  # noqa: BLE001 — the refusal stands either way
+            recorded = False
+        return {"outcome": "denied", "reason": reason,
+                "notification_id": None, "recorded": recorded}
 
     def _authorize_destination(self, destination_ref, work_key):
         """Allowlist check (A1 authorized destination): with configs and

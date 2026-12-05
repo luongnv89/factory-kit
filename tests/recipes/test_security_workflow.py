@@ -82,7 +82,8 @@ class TestContexts(unittest.TestCase):
     def test_repo_manifest_requires_every_scanner_context(self):
         raw = yamlmini.load_file(ROOT / ".factory-kit.yml")
         checks = raw["verification"]["required_checks"]
-        self.assertEqual(checks["contexts"], ["Unit tests"] + CONTEXTS)
+        self.assertEqual(checks["contexts"],
+                         ["Unit tests", "Test guard"] + CONTEXTS)
         self.assertEqual(checks["conclusions"], ["success"])
         # And the manifest is still valid policy.
         schema.load_manifest_file(ROOT / ".factory-kit.yml")

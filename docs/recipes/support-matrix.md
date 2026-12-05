@@ -28,6 +28,7 @@ means the test suite covers it, but no live run has used it yet.
 | Optional model | `dspark / montimage-dgx-spark` — only when the endpoint probes reachable; unreachable → `model-unavailable` blocker | `model-unavailable` fixture | suite |
 | Skills (pinned) | `issue-resolver: 0.20.0`, `issue-pr-review: 2.8.0` — what the operator host runs and the dogfood manifest pins. Readiness compares each manifest pin with the host; the suite fixtures and `docs/examples/reference.factory-kit.yml` still use `0.19.0` as fixture values | `skill-version-mismatch` blocker; [dogfood manifest](https://github.com/luongnv89/factory-kit-website/blob/6103c5b025c0/.factory-kit.yml) | yes |
 | Repository identity | Node ID keyed (fixture `R_TEST0001`; selected repo `R_kgDOQncOdA`) | manifest `identity.repo_id` | yes (`R_kgDOU9xrUg`) |
+| Test guard (#79) | Required check `Test guard`: `python3 -m factory_kit.verification.testguard` from `.github/workflows/test-guard.yml` fails a PR that deletes tests or their support files, adds skip/focus markers or lowers a test file's assertion or test count. Recipe: [test-guard.md](test-guard.md) | `tests/verification/test_testguard.py`; `tests/recipes/test_test_guard_recipe.py` | no — added after the dogfood run |
 | GitHub permissions | scoped assignee `gh` login (`repo`, `read:org`, `gist`, `admin:public_key` at probe time); base protection enforcing required checks `Code Quality & Build` + `Security Scan` | `base-unprotected`, `verification-contract-unmet` fixtures | yes |
 | Preview provider — `github-pages` | GitHub Pages sub-path previews: `previews/<preview_id>/` on `gh-pages`, built on the operator host from the exact verified head; ≤24 h TTL, cleanup ≤60 min. Recipe: [github-pages-preview.md](github-pages-preview.md) | `tests/preview/test_pages_port.py`; `pages-not-configured` blocker | **yes** — 8 previews published, smoked and removed |
 | Preview provider — `vercel` | Vercel preview, unlisted, ≤24 h TTL, cleanup ≤60 min. `VercelCliPreview` was rewritten for Vercel CLI 55 in [#66](https://github.com/luongnv89/factory-kit/pull/66) | `tests/preview/test_vercel_port.py`; `vercel-project-unlinked` blocker; `docs/decisions/tested-recipe-selection.md` Q10 | **no** — the rewrite has not run live; the last live Vercel deploy was the 2026-10-05 spike, before it |
@@ -110,7 +111,8 @@ What this run did **not** exercise live:
 - **Target-project CI remains authoritative**: the default plan
   inventories existing workflows, checksums them into `preserved[]`, and
   proposes zero edits; required checks (`Code Quality & Build`,
-  `Security Scan`) are enforced by base protection, not by the kit.
+  `Security Scan`, and the [test guard](test-guard.md)'s `Test guard`)
+  are enforced by base protection, not by the kit.
 - **Compatibility/version evidence** captured for the record:
   `docs/measurements/v1-targets.md`, `docs/evidence/fault-matrix.md`,
   `tests/fixtures/readiness/*.json` (six named probe fixtures),

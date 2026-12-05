@@ -124,6 +124,29 @@ def check_triage_labels(add, remove, allowed, *, opt_in=OPT_IN_LABEL):
     return out[0], out[1]
 
 
+def _check_claim_label(label):
+    """Refuse a claim label write that is no label name, or that names
+    the opt-in label (:class:`LabelRefused`)."""
+    if not isinstance(label, str) or not label.strip():
+        raise LabelRefused("label must be a non-empty name")
+    if label.strip().casefold() == OPT_IN_LABEL.casefold():
+        raise LabelRefused("the opt-in label is never a claim label write")
+
+
+def _label_list(labels):
+    """Label names from an issue's ``labels`` field (``{"name": …}``
+    rows or plain names); a :class:`RemoteError` when it is not one."""
+    if not isinstance(labels, list):
+        raise RemoteError("issue labels unreadable")
+    names = []
+    for label in labels:
+        name = label.get("name") if isinstance(label, dict) else label
+        if not isinstance(name, str):
+            raise RemoteError("issue labels unreadable")
+        names.append(name)
+    return names
+
+
 def _first_line(body):
     """A comment's first line, tolerant of the CRLF a web-UI edit leaves
     behind, so an edited kit comment is still found by its marker."""
@@ -243,6 +266,21 @@ class RemotePort:
         opt-in label is refused whatever ``allowed`` holds
         (:func:`check_triage_labels`, :class:`LabelRefused`). Removing a
         label the issue does not carry is not an error."""
+        raise NotImplementedError
+
+    def read_issue_labels(self, issue) -> list:
+        """The label names ``issue`` carries now (#83). An answer that
+        cannot be read is a :class:`RemoteError`, never an empty list —
+        the lane must not mistake an unreadable issue for an unclaimed
+        one."""
+        raise NotImplementedError
+
+    def write_claim_label(self, issue, label, *, add) -> dict:
+        """Add (``add=True``) or remove the claim label on ``issue``
+        (#83). Only the publication broker calls this, under a recorded
+        claim intent. Adding a label the issue carries and removing one
+        it does not carry are not errors. The opt-in label is refused
+        (:class:`LabelRefused`): removing it would revoke the issue."""
         raise NotImplementedError
 
     def read_file_at(self, full_name, path, revision) -> bytes:
@@ -552,6 +590,29 @@ class GhCliRemote(RemotePort):
                     raise
         return {"added": list(add), "removed": list(remove)}
 
+    def read_issue_labels(self, issue) -> list:
+        out = self._run([self.gh_bin, "issue", "view", str(int(issue)),
+                         "--repo", self._identity["full_name"],
+                         "--json", "labels"])
+        return _label_list(out.get("labels"))
+
+    def write_claim_label(self, issue, label, *, add) -> dict:
+        _check_claim_label(label)
+        full = self._identity["full_name"]
+        if add:
+            self._run([self.gh_bin, "api", "-X", "POST",
+                       f"repos/{full}/issues/{int(issue)}/labels",
+                       "-f", f"labels[]={label}"])
+            return {"added": label}
+        name = urllib.parse.quote(label, safe="")
+        try:
+            self._run([self.gh_bin, "api", "-X", "DELETE",
+                       f"repos/{full}/issues/{int(issue)}/labels/{name}"])
+        except RemoteError as exc:
+            if "404" not in str(exc):
+                raise
+        return {"removed": label}
+
     def read_file_at(self, full_name, path, revision) -> bytes:
         out = self._run([self.gh_bin, "api",
                          f"repos/{full_name}/contents/"
@@ -632,7 +693,8 @@ class ScriptedRemote(RemotePort):
         self.protection = {"protected": True, "strict": True,
                            "enforce_admins": True,
                            "required_checks": ["Code Quality & Build",
-                                               "Security Scan"]}
+                                               "Security Scan",
+                                               "Test guard"]}
         self.capabilities = {"allow_auto_merge": False,
                              "allow_squash_merge": True,
                              "allow_merge_commit": False,
@@ -813,6 +875,28 @@ class ScriptedRemote(RemotePort):
             return {"added": list(add), "removed": list(remove)}
         return self._call("label-write", apply, issue=issue,
                           add=tuple(add), remove=tuple(remove))
+
+    def read_issue_labels(self, issue) -> list:
+        def apply(**kw):
+            return list(self.issue_labels.get(int(issue), []))
+        return self._call("label-read", apply, issue=int(issue))
+
+    def write_claim_label(self, issue, label, *, add) -> dict:
+        _check_claim_label(label)
+        issue = int(issue)
+
+        def apply(**kw):
+            current = self.issue_labels.setdefault(issue, [])
+            key = label.casefold()
+            present = any(c.casefold() == key for c in current)
+            if add and not present:
+                current.append(label)
+            if not add:
+                current[:] = [c for c in current if c.casefold() != key]
+            return {"added" if add else "removed": label}
+        return self._call("claim-label-add" if add else
+                          "claim-label-remove", apply, issue=issue,
+                          label=label)
 
     def read_file_at(self, full_name, path, revision) -> bytes:
         def apply(**kw):

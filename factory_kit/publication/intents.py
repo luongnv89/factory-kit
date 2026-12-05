@@ -37,6 +37,15 @@ through :class:`PublicationBroker`, which:
   records the denial without re-quarantining — the fence is already
   the stronger record.
 
+The broker also carries the lane's issue claim (#83): the
+``claim-label-add``/``claim-label-remove`` operations put the configured
+claim label (``endpoint.claim.label``, ``agent:working`` by default) on
+an issue at dispatch and take it off once no live work holds the issue.
+They are kit bookkeeping, not publication: a claim intent never parks or
+quarantines work, never links a PR, and a failure only marks the intent
+``failed`` and raises a deduplicated low alert. A claim belongs to the
+issue, so ownership is read across every work key of that issue.
+
 Workers and descendants receive no broker handle, no controller token
 and no unrestricted remote credential — the worker port contract
 (policy §4.1, §5.2) keeps them candidate-producers; the mutation
@@ -59,7 +68,11 @@ from factory_kit.publication.remote import (
 )
 
 __all__ = [
+    "CLAIM_MARKER",
+    "CLAIM_OPERATIONS",
     "OPERATION_BRANCH_PUBLISH",
+    "OPERATION_CLAIM_ADD",
+    "OPERATION_CLAIM_REMOVE",
     "OPERATION_PR_PUBLISH",
     "PublicationBroker",
     "verify_request",
@@ -72,7 +85,26 @@ __all__ = [
 OPERATION_BRANCH_PUBLISH = "branch-publish"
 OPERATION_PR_PUBLISH = "pr-publish"
 
-_OPERATIONS = {OPERATION_BRANCH_PUBLISH, OPERATION_PR_PUBLISH}
+#: The issue claim operations (#83); their target is the label name.
+OPERATION_CLAIM_ADD = "claim-label-add"
+OPERATION_CLAIM_REMOVE = "claim-label-remove"
+CLAIM_OPERATIONS = (OPERATION_CLAIM_ADD, OPERATION_CLAIM_REMOVE)
+
+_OPERATIONS = {OPERATION_BRANCH_PUBLISH, OPERATION_PR_PUBLISH,
+               *CLAIM_OPERATIONS}
+
+#: The actor a claim intent records: the kit itself, not a worker or an
+#: opted-in actor publishing on the issue's behalf.
+CLAIM_ACTOR = "factory-kit"
+
+#: The first line of the one claim status comment (#83).
+CLAIM_MARKER = "<!-- factory-kit:claim v1 -->"
+
+#: Work states that still hold an issue's claim.
+_LIVE_WORK_STATES = ("pending", "active")
+
+#: Claim intent states that mean the kit set (or may have set) the label.
+_CLAIM_HELD = ("recorded", "applied", "linked")
 
 #: Authorization denials that are *violations* — an unauthorized
 #: mutation attempt rather than an ordinary fence/race. Violations
@@ -124,7 +156,10 @@ def verify_request(request):
         return {"ok": False, "reason": "unknown-operation"}
     if not target:
         return {"ok": False, "reason": "no-target"}
-    if not _shape(_TARGET_RE, target) or ".." in target or \
+    if operation in CLAIM_OPERATIONS:
+        if not _shape(schema.CLAIM_LABEL_RE, target):
+            return {"ok": False, "reason": "bad-target"}
+    elif not _shape(_TARGET_RE, target) or ".." in target or \
             "//" in target or target.endswith(("/", ".")):
         return {"ok": False, "reason": "bad-target"}
     if not repo_id or not full_name:
@@ -306,6 +341,8 @@ class PublicationBroker:
           violation — the fence is already the record).
         """
         work = ctx["work"]
+        if req["operation"] == OPERATION_CLAIM_REMOVE:
+            return self._authorize_release(work, req)
         fence = self.store.fence_state(work["work_key"])
         if fence is not None and fence["fenced"]:
             # The fence is the strongest signal: once the generation is
@@ -324,6 +361,10 @@ class PublicationBroker:
         if req["operation"] not in _OPERATIONS or \
                 req["operation"] in \
                 self.effective.get("endpoint", {}).get("disabled", ()):
+            return {"ok": False, "reason": "operation-not-granted"}
+        if req["operation"] == OPERATION_CLAIM_ADD and req["target"] != \
+                schema.claim_settings(self.effective)["label"]:
+            # The only label a claim may add is the configured one.
             return {"ok": False, "reason": "operation-not-granted"}
         if work.get("state") in ("parked", "quarantined", "blocked",
                                  "canceled", "completed"):
@@ -349,10 +390,35 @@ class PublicationBroker:
                 schema.policy_digest(self.effective) != \
                 bound["policy_digest"]:
             return {"ok": False, "reason": "stale-config"}
-        if not schema.is_execution_authorized(
-                self.effective, github_actor=req["actor_ref"]):
+        # A claim add is the kit's own bookkeeping, recorded under
+        # CLAIM_ACTOR: no opted-in actor asks for it.
+        if req["operation"] != OPERATION_CLAIM_ADD and \
+                not schema.is_execution_authorized(
+                    self.effective, github_actor=req["actor_ref"]):
             return {"ok": False, "reason": "actor-revoked"}
         return {"ok": True, "bound": bound, "record": record}
+
+    def _authorize_release(self, work, req):
+        """The release permit (#83): a claim remove must run after the
+        work parked, was canceled or fenced, or merged, and after a retry
+        moved the active generation on — so those checks do not apply.
+        It is granted only for the label this work's own add intent put
+        on the issue: the kit never removes a label it did not set."""
+        repo_id = req["repository"]["repo_id"]
+        if self.registration.get(repo_id) is None:
+            return {"ok": False, "reason": "unregistered-authority"}
+        if repo_id != work.get("repo_id") or \
+                schema.authority_key({"repo_id": repo_id}) != \
+                work.get("authority_key"):
+            return {"ok": False, "reason": "wrong-repository"}
+        if req["operation"] in \
+                self.effective.get("endpoint", {}).get("disabled", ()):
+            return {"ok": False, "reason": "operation-not-granted"}
+        add = self.store.find_intent(work["work_key"], OPERATION_CLAIM_ADD,
+                                     req["target"])
+        if add is None or add["state"] not in _CLAIM_HELD:
+            return {"ok": False, "reason": "claim-not-owned"}
+        return {"ok": True}
 
     # ------------------------------------------------------------------ #
     # the public surface
@@ -482,7 +548,8 @@ class PublicationBroker:
         expired = False
         with self.store.transact() as tx:
             fence = tx.fence_state(work_key)
-            if fence is not None and fence["fenced"]:
+            if fence is not None and fence["fenced"] and \
+                    req["operation"] != OPERATION_CLAIM_REMOVE:
                 tx.update_intent(intent_id, state="denied",
                                  reason="fenced")
                 return {"outcome": "denied", "reason": "fenced",
@@ -504,6 +571,8 @@ class PublicationBroker:
                         work_key=work_key, detail="expired-claim")
             return {"outcome": "denied", "reason": "expired-claim",
                     "intent_id": intent_id}
+        if req["operation"] in CLAIM_OPERATIONS:
+            return self._claim_effect(intent_id, work_key, req)
 
         # 4 — pre-effect read-back: the remote may already hold what
         #     this identity's operation would create (a prior lost
@@ -779,11 +848,12 @@ class PublicationBroker:
         remote is queried for what the recorded identity *would* have
         created; whatever exists is linked, whatever is ambiguous
         parks. Blind republish is impossible: no path here sends an
-        effect (A3)."""
+        effect (A3). Claim intents are left to :meth:`reconcile_claims`,
+        which never parks work."""
         outcomes = []
         for intent in self.store.pending_intents():
             work_key = intent["work_key"]
-            if work_key is None:
+            if work_key is None or intent["operation"] in CLAIM_OPERATIONS:
                 continue
             if intent["operation"] == OPERATION_PR_PUBLISH:
                 prs = self.remote.find_pull_requests(
@@ -833,6 +903,268 @@ class PublicationBroker:
         return outcomes
 
     # ------------------------------------------------------------------ #
+    # the issue claim (#83)
+    # ------------------------------------------------------------------ #
+
+    def claim_check(self, work):
+        """Whether ``work``'s issue may be dispatched under the claim
+        label: ``clear`` (no label), ``owned`` (the kit's own claim
+        on this issue, from any of its work keys), ``foreign`` (someone
+        else set it) or ``unknown`` (the labels could not be read)."""
+        label = schema.claim_settings(self.effective)["label"]
+        try:
+            labels = self.remote.read_issue_labels(work["issue"])
+        except RemoteError:
+            return "unknown"
+        if label.casefold() not in {str(n).casefold() for n in labels}:
+            return "clear"
+        return "owned" if self._claim_owned(work["issue"], label) \
+            else "foreign"
+
+    def claim_dispatched(self, work_key):
+        """Claim the issue of just-dispatched work: the add intent, then
+        the status comment when it is on. A remote failure never raises
+        here — :meth:`reconcile_claims` retries a failed add."""
+        settings = schema.claim_settings(self.effective)
+        out = self.publish(work_key, self._claim_request(
+            work_key, OPERATION_CLAIM_ADD, settings["label"]))
+        if out.get("outcome") in ("applied", "converged") and \
+                settings["status_comment"]:
+            self._claim_status(work_key)
+        return out
+
+    def reconcile_claims(self):
+        """The level-triggered claim pass, on the recovery cadence.
+
+        1. Claim intents a crash left ``recorded``/``applied`` are
+           settled by reading the label: there means linked, absent means
+           ``failed`` (``not-applied``), which step 2 sends again.
+        2. Per issue and label: while live (pending or active) work holds
+           the claim, a failed add of the configured label is published
+           again and the status comment is refreshed; once none does,
+           every add still outstanding (linked, no linked remove) is
+           released. A label that cannot be read is left for the next
+           pass."""
+        settings = schema.claim_settings(self.effective)
+        report = {"reconciled": [], "added": [], "released": [],
+                  "unreadable": []}
+        for row in self._claim_rows():
+            if row["state"] not in ("recorded", "applied"):
+                continue
+            adding = row["operation"] == OPERATION_CLAIM_ADD
+            try:
+                present = self._label_present(row["issue"], row["target"])
+            except RemoteError:
+                report["unreadable"].append(row["issue"])
+                continue
+            if present == adding:
+                out = self._link_claim(row["intent_id"], row["work_key"],
+                                       row, row["issue"], recovered=True)
+            else:
+                out = self._fail_claim(row["intent_id"], row["work_key"],
+                                       "not-applied",
+                                       "claim effect absent on recovery")
+            report["reconciled"].append(out)
+
+        groups = {}
+        for row in self._claim_rows():
+            groups.setdefault((row["issue"], row["target"].casefold()),
+                              []).append(row)
+        for (issue, _key), rows in sorted(groups.items()):
+            adds = [r for r in rows if r["operation"] == OPERATION_CLAIM_ADD]
+            released = {r["work_key"] for r in rows
+                        if r["operation"] == OPERATION_CLAIM_REMOVE
+                        and r["state"] == "linked"}
+            live = [r for r in adds if r["work_state"] in _LIVE_WORK_STATES]
+            if live:
+                for row in live:
+                    if row["state"] in ("failed", "denied") and \
+                            row["target"] == settings["label"]:
+                        if row["reason"] == "claimed-elsewhere":
+                            # Retry only once the other agent's label
+                            # is gone; until then each pass would
+                            # re-open and fail the same intent.
+                            try:
+                                if self._label_present(row["issue"],
+                                                       row["target"]):
+                                    continue
+                            except RemoteError:
+                                report["unreadable"].append(row["issue"])
+                                continue
+                        report["added"].append(self.publish(
+                            row["work_key"], self._claim_request(
+                                row["work_key"], OPERATION_CLAIM_ADD,
+                                row["target"])))
+                held = [r for r in live if
+                        (self.store.find_intent(r["work_key"],
+                                                OPERATION_CLAIM_ADD,
+                                                r["target"]) or {})
+                        .get("state") == "linked"]
+                if held and settings["status_comment"]:
+                    self._claim_status(held[-1]["work_key"])
+                continue
+            outstanding = [r for r in adds if r["state"] == "linked"
+                           and r["work_key"] not in released]
+            outs = [self.publish(r["work_key"], self._claim_request(
+                r["work_key"], OPERATION_CLAIM_REMOVE, r["target"]))
+                for r in outstanding]
+            report["released"].extend(outs)
+            if outs and settings["status_comment"] and all(
+                    o.get("outcome") in ("applied", "converged")
+                    for o in outs):
+                self._claim_status(outstanding[-1]["work_key"])
+        return report
+
+    def _claim_rows(self):
+        return self.store.issue_intent_rows(
+            CLAIM_OPERATIONS,
+            repo_id=(self.effective.get("identity") or {}).get("repo_id"))
+
+    def _claim_owned(self, issue, label, exclude=None):
+        """Whether the store holds the kit's claim of ``label`` on
+        ``issue`` through any work key: an add recorded, applied (the
+        crash window) or linked, whose own remove is not linked.
+        ``exclude`` leaves one intent out — the add asking."""
+        key = label.casefold()
+        rows = [r for r in self._claim_rows()
+                if r["issue"] == int(issue) and r["target"].casefold() == key
+                and r["intent_id"] != exclude]
+        released = {r["work_key"] for r in rows
+                    if r["operation"] == OPERATION_CLAIM_REMOVE
+                    and r["state"] == "linked"}
+        return any(r["operation"] == OPERATION_CLAIM_ADD
+                   and r["state"] in _CLAIM_HELD
+                   and r["work_key"] not in released for r in rows)
+
+    def _claim_request(self, work_key, operation, label):
+        work = self.store.get_work(work_key) or {}
+        ident = self.effective.get("identity") or {}
+        return {"operation": operation, "target": label,
+                "repository": {
+                    "repo_id": work.get("repo_id"),
+                    "full_name": f"{ident.get('owner')}/{ident.get('name')}"},
+                "actor_ref": CLAIM_ACTOR}
+
+    def _label_present(self, issue, label):
+        key = label.casefold()
+        return any(str(n).casefold() == key
+                   for n in self.remote.read_issue_labels(issue))
+
+    def _claim_effect(self, intent_id, work_key, req):
+        """Steps 4–7 for a claim intent: read the label first (already
+        in the wanted state converges without a write), write it, then
+        read it back. A refused write or a wrong read-back marks the
+        intent failed; an unreadable read-back after the write leaves it
+        ``applied`` for :meth:`reconcile_claims`."""
+        adding = req["operation"] == OPERATION_CLAIM_ADD
+        issue = self.store.get_work(work_key)["issue"]
+        try:
+            present = self._label_present(issue, req["target"])
+        except RemoteError as exc:
+            return self._fail_claim(intent_id, work_key, "label-unreadable",
+                                    str(exc))
+        if present == adding:
+            if adding and not self._claim_owned(issue, req["target"],
+                                                exclude=intent_id):
+                # Another agent set the label after the dispatch read:
+                # adopting it would let the release remove its claim.
+                return self._fail_claim(intent_id, work_key,
+                                        "claimed-elsewhere",
+                                        f"label {req['target']!r} set by "
+                                        "another agent")
+            return self._link_claim(intent_id, work_key, req, issue,
+                                    converged=True)
+        try:
+            self.remote.write_claim_label(issue, req["target"], add=adding)
+        except RemoteAmbiguity:
+            pass                # the effect may have landed: read it back
+        except RemoteError as exc:
+            return self._fail_claim(intent_id, work_key, "remote-error",
+                                    str(exc))
+        try:
+            present = self._label_present(issue, req["target"])
+        except RemoteError:
+            return {"outcome": "pending", "reason": "readback-unavailable",
+                    "intent_id": intent_id}
+        if present != adding:
+            return self._fail_claim(
+                intent_id, work_key, "readback-mismatch",
+                f"label {req['target']!r} "
+                f"{'absent' if adding else 'still present'} after write")
+        return self._link_claim(intent_id, work_key, req, issue)
+
+    def _link_claim(self, intent_id, work_key, req, issue, *,
+                    converged=False, recovered=False):
+        """Link a claim intent. Unlike :meth:`_link` it never touches
+        the work row: a claim is not a PR."""
+        remote_ref = f"#{issue}:{req['target']}"
+        with self.store.transact() as tx:
+            tx.update_intent(intent_id, state="linked",
+                             remote_ref=remote_ref,
+                             detail=json.dumps(
+                                 {"converged": converged,
+                                  "recovered": recovered},
+                                 sort_keys=True))
+            tx.record_event(
+                "claim_label_linked", work_key=work_key,
+                detail=json.dumps({"intent_id": intent_id,
+                                   "operation": req["operation"],
+                                   "label": req["target"],
+                                   "issue": issue}, sort_keys=True))
+        return {"outcome": "applied", "intent_id": intent_id,
+                "remote_ref": remote_ref}
+
+    def _fail_claim(self, intent_id, work_key, reason, detail):
+        """Mark a claim intent failed with a deduplicated low alert. The
+        work is never parked for it: the label only mirrors the store."""
+        with self.store.transact() as tx:
+            tx.update_intent(intent_id, state="failed", reason=reason,
+                             detail=str(detail)[:400])
+        self._alert("claim-label", severity="low", work_key=work_key,
+                    detail=reason)
+        return {"outcome": "denied", "reason": reason,
+                "intent_id": intent_id}
+
+    def _claim_status(self, work_key):
+        """Upsert the issue's one claim status comment: generation, stage,
+        branch and PR from the store. A failure raises a deduplicated low
+        alert; the claim itself does not depend on the comment."""
+        work = self.store.get_work(work_key) or {}
+        label = schema.claim_settings(self.effective)["label"]
+        branch = [i["target"] for i in self.store.intent_rows(work_key)
+                  if i["operation"] == OPERATION_BRANCH_PUBLISH
+                  and i["state"] == "linked"]
+        state = work.get("state")
+        if state in _LIVE_WORK_STATES:
+            queued = self.store.queue_entry(work_key) or {}
+            stage = queued.get("state") or state
+            head = (f"factory-kit is working on this issue and holds the "
+                    f"`{label}` label. Other agents: please leave it "
+                    f"until the label is gone.")
+        else:
+            stage = f"{state}: {work.get('parked_reason')}" \
+                if work.get("parked_reason") else str(state)
+            head = (f"factory-kit has released this issue and removed the "
+                    f"`{label}` label.")
+        branch_text = f"`{branch[-1]}`" if branch else "none yet"
+        pr_text = f"#{work['linked_pr']}" if work.get("linked_pr") \
+            else "none yet"
+        body = "\n".join([
+            CLAIM_MARKER, head, "",
+            f"- Generation: {work.get('generation')}",
+            f"- Stage: {stage}",
+            f"- Branch: {branch_text}",
+            f"- Pull request: {pr_text}",
+        ])
+        try:
+            return self.remote.upsert_issue_comment(work["issue"],
+                                                    CLAIM_MARKER, body)
+        except RemoteError as exc:
+            self._alert("claim-status", severity="low", work_key=work_key,
+                        detail=str(exc)[:200])
+            return None
+
+    # ------------------------------------------------------------------ #
     # mutation audit (A6 fixture path)
     # ------------------------------------------------------------------ #
 
@@ -851,6 +1183,14 @@ class PublicationBroker:
                 ctx=ctx, state_reason=check["reason"],
                 violation=check["reason"] in
                 ("unknown-operation", "no-repository"))
+        if check["value"]["operation"] in CLAIM_OPERATIONS:
+            # Claim intents are the kit's own bookkeeping, built only by
+            # the broker's claim methods: requested here they are an
+            # action outside the grant.
+            ctx = self._work_context(work_key) if work_key else None
+            return self._deny(request=check["value"], ctx=ctx,
+                              state_reason="operation-not-granted",
+                              violation=True)
         if not work_key:
             return self._deny(request=check["value"], ctx=None,
                               state_reason="no-work")
