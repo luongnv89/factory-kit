@@ -52,7 +52,8 @@ GATE-M01–M08 traced to reproducible evidence — and the owner acceptance
 record in `docs/decisions/v1.0-acceptance.md`. The audit reports
 **NO-GO pending owner decision**: GATE-M02 stays closed on the
 outstanding live endpoint legs (`base-unprotected` — verified live —
-`telegram-adapter-live`, `vercel-linkage`, `kanban-live-write`) and Q9
+`vercel-linkage`, `kanban-live-write`; `telegram-adapter-live` cleared
+2026-12-05, `docs/evidence/telegram-live-leg.md`) and Q9
 acceptance is still pending; no gate was waived for schedule. The
 external-pilot consent and workload-trust admission gate (issue #28 /
 Task 4.4) ships in `factory_kit.privacy`: the durable obligations

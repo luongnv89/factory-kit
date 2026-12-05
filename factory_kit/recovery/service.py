@@ -58,6 +58,7 @@ import uuid
 from factory_kit.execution.limits import HEARTBEAT_TIMEOUT_S, TERMINAL_WORK_STATES
 from factory_kit.intake.reconcile import reconcile_observations
 from factory_kit.intake.service import IntakeUnavailable
+from factory_kit.notifications import format as _ntf_format
 from factory_kit.publication.intents import CLAIM_OPERATIONS
 from factory_kit.publication.remote import RemoteError
 
@@ -176,7 +177,8 @@ class RecoveryService:
         so only the freshly-emitted row reaches the channel. With a
         ``notifier`` wired, the channel is the durable outbox itself:
         the pending row + bounded retries survive process restarts
-        (Task 3.4 / A1)."""
+        (Task 3.4 / A1), and every allowlisted chat gets one copy
+        (#86)."""
         result = self.store.emit_alert(kind, identity, severity, detail)
         if result["outcome"] != "emitted":
             return result
@@ -185,12 +187,13 @@ class RecoveryService:
             try:
                 work = self.store.get_work(work_key) \
                     if work_key else None
-                destination = self._notification_destination(work)
-                if destination is not None:
-                    notifier.notify(
-                        kind, identity, severity,
-                        destination_ref=destination,
-                        body=detail, work_key=work_key)
+                effective = self.configs.get(work["repo_id"]) \
+                    if work else None
+                if effective is not None:
+                    self._count_fan_out(_ntf_format.fan_out(
+                        notifier, effective, kind=kind, key=identity,
+                        severity=severity, body=detail,
+                        work_key=work_key))
             except Exception:
                 # The alert row already committed — an outbox fault
                 # stays a local failure count, never a rollback.
@@ -215,11 +218,33 @@ class RecoveryService:
             self._notify_failures += 1
         return result
 
+    def _count_fan_out(self, results):
+        """A per-chat outbox fault (``error``) is a local failure
+        count, like a whole-outbox fault."""
+        self._notify_failures += sum(
+            1 for r in results or [] if r.get("outcome") == "error")
+
+    def _notify_park(self, work_key, reason, detail, severity):
+        """The one park message per allowlisted chat — reason plus the
+        next action (#86). Best-effort: a fault is counted, never
+        raised into the committed park."""
+        work = self.store.get_work(work_key)
+        effective = self.configs.get(work["repo_id"]) if work else None
+        if effective is None:
+            return
+        try:
+            self._count_fan_out(_ntf_format.push_park(
+                self._notifier, self.store, effective,
+                work_key=work_key, reason=reason, detail=detail,
+                severity=severity))
+        except Exception:
+            self._notify_failures += 1
+
     def _notification_destination(self, work):
-        """The authorized destination reference for the work's repo —
-        the first allowlisted ``telegram_chats`` entry (CFG02 restricted
-        form). ``None`` when no destination is configured: nothing is
-        enqueued rather than inventing a destination."""
+        """The first allowlisted destination reference for the work's
+        repo (CFG02 restricted form) — kept for callers that need one;
+        the operator channel itself fans out to every allowlisted chat
+        (#86). ``None`` when no destination is configured."""
         effective = self.configs.get(work["repo_id"]) if work else None
         chats = ((effective or {}).get("authorization") or {}).get(
             "telegram_chats") or []
@@ -242,15 +267,24 @@ class RecoveryService:
     def _park(self, work_key, reason, *, source, detail=None,
               alert_kind="recovery-parked", severity="medium"):
         """One durable park: state + queue visibility + event + alert,
-        then the §7.1 recovery outcome row."""
+        then the §7.1 recovery outcome row. With a ``notifier`` wired
+        the operator gets exactly one park message per allowlisted chat
+        carrying the reason and next action (#86) — the alert row still
+        commits (deduplicated as before), but no generic copy is sent
+        beside it."""
         with self.store.transact() as tx:
             tx.set_work_state(work_key, "parked", reason=reason)
             tx.enqueue_work(work_key, tx.next_seq(), state="parked",
                             reason=reason)
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
-        self._notify(alert_kind, work_key, severity, detail or reason,
-                     work_key=work_key)
+        if self._notifier is None:
+            self._notify(alert_kind, work_key, severity,
+                         detail or reason, work_key=work_key)
+        else:
+            self.store.emit_alert(alert_kind, work_key, severity,
+                                  detail or reason)
+            self._notify_park(work_key, reason, detail, severity)
         self._recovered_event(work_key, source, "parked",
                               reason=reason)
         return {"work_key": work_key, "outcome": "parked",

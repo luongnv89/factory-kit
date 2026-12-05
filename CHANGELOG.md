@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live Telegram notifications (#86): with `authorization.telegram_chats`
+  set, the driver sends notices through `hermes send`
+  (`factory_kit.notifications.telegram`), and Hermes keeps the
+  credentials. Each awaiting approval request sends one ready-to-approve
+  message per allowlisted chat, with the PR, head SHA, required checks,
+  preview, review findings, expiry and the exact approve/reject CLI
+  commands. Each park from the last 24 hours sends one message with the
+  reason and next action.
+  Delivery runs through the outbox, one row per chat, so repeats and
+  restarts never send a second copy, and every `tick` drains pending
+  retries. Bodies drop credentials and bot tokens, break Hermes `MEDIA:`
+  directives and are length-capped. A refused destination is recorded as
+  a `notification-denied` alert. Approval stays on the operator CLI. See
+  `docs/beta-testing.md`.
+
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
   gates. Without it, and for every v1 manifest, the
