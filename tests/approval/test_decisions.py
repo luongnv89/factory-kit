@@ -1180,6 +1180,20 @@ class TestOperatorChannel(ApprovalFixture):
         self.assertIn("actor-revoked",
                       [h["reason"] for h in report["invalidated"]])
 
+    def test_case_differing_login_records_allowlisted_spelling(self):
+        """A login matching ``github_actors`` only ignoring case is
+        recorded under the allowlisted spelling, so the exact-case
+        lapse recheck keeps the grant instead of voiding it as
+        ``actor-revoked`` (#125)."""
+        work_key = self._ready()
+        req = self._request(work_key)["request_id"]
+        out = self._op(req, login="LUONGNV89", verified="LuongNV89")
+        self.assertEqual(out["outcome"], "approved")
+        rows = self.store.approval_decision_rows(req)
+        self.assertEqual(rows[0]["actor_ref"], "github:luongnv89")
+        spent = self.approval.consume(req)
+        self.assertEqual(spent["outcome"], "consumed", spent)
+
 
 class TestOperatorChannelDisabled(ApprovalFixture):
     """The default channel list is ``["telegram"]`` — an operator

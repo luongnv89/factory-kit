@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Globs over repo-relative POSIX paths: the kit's one path matcher.
 
-Issue #98 (part 1 of #89). ``flow.gates.<id>.paths`` uses it, and #85's
-``review.path_rules`` is meant to reuse it rather than grow a second
-matcher. Everything here is a pure function: no I/O, no clock, no
-environment, stdlib only.
+Issue #98 (part 1 of #89). ``flow.gates.<id>.paths`` uses it, and so
+does #85's ``review.path_rules`` (:mod:`factory_kit.policy.review_rules`)
+rather than grow a second matcher. Everything here is a pure function:
+no I/O, no clock, no environment, stdlib only.
 
 :mod:`fnmatch` is deliberately not used. Its ``*`` crosses ``/``
 (``fnmatch("a/b/c.py", "a/*")`` is true) and :func:`fnmatch.fnmatch`

@@ -106,5 +106,52 @@ class ConflictTests(unittest.TestCase):
             self.assertIn("owned", conflict["message"])
 
 
+class ReviewPolicyOwnershipTests(unittest.TestCase):
+    """#85 — ``review.path_rules`` and ``review.security_notes`` are
+    the factory's inside IDD's ``review`` namespace; every other
+    ``review.*`` key stays IDD's."""
+
+    REVIEW = {"path_rules": {"db": {"paths": ["src/db/**"],
+                                    "rule": "Parameterize queries."}},
+              "security_notes": ["webhooks are internet-facing"]}
+
+    def _manifest(self, review):
+        manifest = yamlmini.load_file(MANIFEST)
+        manifest["review"] = review
+        return manifest
+
+    def _conflicts(self, manifest, gitissue):
+        with self.assertRaises(precedence.PrecedenceError) as ctx:
+            precedence.check(manifest, gitissue)
+        return {(c["key"], c["owner"]) for c in ctx.exception.conflicts}
+
+    def test_manifest_review_policy_beside_idd_review_keys(self):
+        report = precedence.check(
+            self._manifest(dict(self.REVIEW)),
+            {"review": {"confidence_threshold": 80}})
+        self.assertIn("review.path_rules", report["factory_owned"])
+        self.assertIn("review.security_notes", report["factory_owned"])
+        self.assertIn("review", report["idd_owned"])
+
+    def test_gitissue_review_policy_is_factory_owned(self):
+        self.assertEqual(
+            self._conflicts(yamlmini.load_file(MANIFEST), {"review": {
+                "path_rules": {"db": {"paths": ["a/**"], "rule": "r"}},
+                "security_notes": ["n"]}}),
+            {("review.path_rules.db.paths", "factory"),
+             ("review.path_rules.db.rule", "factory"),
+             ("review.security_notes", "factory")})
+
+    def test_manifest_other_review_key_is_idd_owned(self):
+        review = dict(self.REVIEW, confidence_threshold=80)
+        self.assertEqual(
+            self._conflicts(self._manifest(review), {}),
+            {("review.confidence_threshold", "idd")})
+
+    def test_manifest_review_not_a_mapping_is_idd_owned(self):
+        self.assertEqual(self._conflicts(self._manifest("strict"), {}),
+                         {("review", "idd")})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

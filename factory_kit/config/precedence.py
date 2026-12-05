@@ -12,13 +12,19 @@ the executable half of that contract:
   owns (per IDD's config-schema: ``platform``, ``issue``, ``resolve``,
   ``review``, ``projects``, ``security``, ``agents``, ``triage``,
   ``autopilot``).
+- ``FACTORY_OWNED_SUBKEYS``: the only keys the kit owns inside an
+  IDD-owned namespace — ``review.path_rules`` and
+  ``review.security_notes`` (#85), the manifest's review policy. Every
+  other ``review.*`` key stays IDD's.
 
 ``check`` fails — never merges — when either file reaches across the line:
 
 - a factory manifest key in the IDD-owned namespace is rejected as
-  IDD-owned (the manifest cannot override IDD behaviour);
-- a ``.gitissue.yml`` key whose first segment is factory-owned is rejected
-  as factory-owned (factory settings do not belong there — and the factory
+  IDD-owned (the manifest cannot override IDD behaviour), unless it is a
+  ``FACTORY_OWNED_SUBKEYS`` key;
+- a ``.gitissue.yml`` key whose first segment is factory-owned, or that
+  sits under a ``FACTORY_OWNED_SUBKEYS`` key, is rejected as
+  factory-owned (factory settings do not belong there — and the factory
   will not silently pick one of two competing values).
 
 The report returned by ``check``/``mapping_report`` explains *why* in
@@ -31,6 +37,7 @@ from . import yamlmini
 
 __all__ = [
     "FACTORY_OWNED",
+    "FACTORY_OWNED_SUBKEYS",
     "IDD_OWNED",
     "PrecedenceError",
     "check",
@@ -67,6 +74,13 @@ IDD_OWNED = (
     "triage",
     "autopilot",
 )
+
+#: Keys the factory owns inside an IDD-owned namespace (#85): the
+#: manifest's review policy for the independent review. Only these
+#: sub-keys cross the line; any other key under the namespace is IDD's.
+FACTORY_OWNED_SUBKEYS = {
+    "review": ("path_rules", "security_notes"),
+}
 
 #: Concepts both files talk about but where ownership is explicit rather
 #: than shared: each row documents which file is authoritative and why, so
@@ -121,19 +135,27 @@ def check(manifest: dict, gitissue: dict) -> dict:
     gitissue_flat = yamlmini.flatten(gitissue or {})
 
     for key in manifest:
-        if key in IDD_OWNED:
+        if key not in IDD_OWNED:
+            continue
+        allowed = FACTORY_OWNED_SUBKEYS.get(key)
+        if allowed is None or not isinstance(manifest[key], dict):
+            idd_keys = [key]
+        else:
+            idd_keys = [f"{key}.{sub}" for sub in manifest[key]
+                        if sub not in allowed]
+        for dotted in idd_keys:
             conflicts.append({
-                "key": key,
+                "key": dotted,
                 "owner": "idd",
                 "found_in": ".factory-kit.yml",
                 "message":
-                    f"'{key}' is IDD-owned (.gitissue.yml) — the factory "
-                    "manifest must not set or override it",
+                    f"'{dotted}' is IDD-owned (.gitissue.yml) — the "
+                    "factory manifest must not set or override it",
             })
 
     for dotted in gitissue_flat:
         head = dotted.split(".", 1)[0]
-        if head in FACTORY_OWNED:
+        if head in FACTORY_OWNED or _factory_subkey(dotted):
             conflicts.append({
                 "key": dotted,
                 "owner": "factory",
@@ -149,13 +171,30 @@ def check(manifest: dict, gitissue: dict) -> dict:
     return mapping_report(manifest, gitissue_flat)
 
 
+def _factory_subkey(dotted):
+    """Whether ``dotted`` is, or sits under, a factory-owned sub-key of
+    an IDD namespace (``review.path_rules.<id>.paths`` included)."""
+    head, _, rest = dotted.partition(".")
+    sub = rest.split(".", 1)[0]
+    return sub in FACTORY_OWNED_SUBKEYS.get(head, ())
+
+
 def mapping_report(manifest: dict, gitissue_flat: dict) -> dict:
     """The explicit mapping A6 requires: which file owns what."""
+    manifest = manifest or {}
+    factory_owned = {
+        key: "owned by .factory-kit.yml (schema v1)"
+        for key in sorted(FACTORY_OWNED) if key in manifest
+    }
+    for key, subs in sorted(FACTORY_OWNED_SUBKEYS.items()):
+        node = manifest.get(key)
+        for sub in subs:
+            if isinstance(node, dict) and sub in node:
+                factory_owned[f"{key}.{sub}"] = (
+                    "owned by .factory-kit.yml — the factory's review "
+                    "policy inside IDD's review namespace")
     return {
-        "factory_owned": {
-            key: "owned by .factory-kit.yml (schema v1)"
-            for key in sorted(FACTORY_OWNED) if key in (manifest or {})
-        },
+        "factory_owned": factory_owned,
         "idd_owned": {
             key: "owned by IDD (.gitissue.yml) — left untouched"
             for key in sorted({d.split(".", 1)[0] for d in gitissue_flat})

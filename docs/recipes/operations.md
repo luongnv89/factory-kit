@@ -48,9 +48,15 @@ bodies, signatures or secrets.
 | `parked: revoked-registration` | Registration-side revocation (policy/ownership change) | Re-register or remove |
 | `parked: ambiguous-outcome` | Pending remote intent, no matching remote object — cannot prove what happened | Operator inspects remote, then re-recovers |
 | `parked: duplicate-remote-pr` | More than one remote object claims the identity | Operator resolves the duplicates |
+| `parked: attempts-exhausted` | `limits.implementation_attempts` is spent; the queue detail lists the open review findings (id, severity, `path:line`) (#84) | Operator reads the findings, then authorizes a retry or removes |
+| `parked: open-blocking-findings` | A critical or major review finding is still open: the review approved without resolving it, or the approval request was denied (#84) | Operator reads the findings in the queue detail, then authorizes a retry or removes |
+| `parked: review-findings-invalid:<reason>` | A changes-requested review gave no valid `structured_findings`, or resolved an id that is not open (#84) | Operator retries; the reviewer must use the closed findings shape |
+| `parked: review-head-mismatch` | The review did not read the head it must bind (the fix head in the lane, the workspace head in the driver) | Operator retries |
 | `quarantined` | Fenced attempt whose descendant termination is uncertain | Explicit operator `resolved` before replacement eligibility |
 | `upgrading` / `parked` (migration) | Reviewed upgrade in flight / migration parked on a named conflict — dispatch denied throughout | `repair` restores the validated checkpoint; `rollback` restores the previous digests; see `upgrade-repair.md` |
 | `deferred: task-binding-unpublished` | Hermes kanban association still down | Next recovery pass retries the same reserved task ID |
+| `parked: claimed-elsewhere` | The issue carries the claim label and the store holds no claim of it: another agent took the issue (#83) | Settle it with the other agent; once its label is gone, authorize a retry |
+| `pending`, queue reason `claim-unknown` | The issue's labels could not be read before dispatch, so the claim is unknown (#83) | None needed: the next tick reads them again; nothing dispatches or parks meanwhile |
 | Readiness blockers | `missing-executable`, `unsupported-version`, `model-auth-failed`, `model-unavailable`, `skill-version-mismatch`, `conflicting-task-owner`, `base-unprotected`, `verification-contract-unmet`, `cancellation-inadequate`, `missing-transport`, `unsupported-interface`, `unsupported-runtime`, `unsupported-host`, `missing-worker-profile`, `worker-skill-unloadable`, `pages-not-configured`, `vercel-project-unlinked` | Fix the named prerequisite; readiness re-runs |
 
 ## Limits and retention (manifest defaults, all enforced by tests)
@@ -58,7 +64,7 @@ bodies, signatures or secrets.
 | Bound | Value | Enforcer |
 |---|---|---|
 | Active tasks | 1 | single execution lane (`lane_state`, at-most-one active attempt) |
-| Implementation attempts | 2 (initial + one fix) | attempt ledger |
+| Implementation attempts | 2 (initial + one fix); `limits.implementation_attempts` (1–5) bounds every fix round | attempt ledger |
 | Active worker execution | 60 min per task | attempt liveness/usage records |
 | Wall-clock task age | 24 h | work lifecycle sweep |
 | Observation freshness | 15 min | evidence currency checks |
@@ -254,6 +260,54 @@ python3 -m factory_kit.run triage-confirm --repo /path/to/project \
 - The lane reads the stored verdict. Between an issue edit and its
   re-triage (a pass works at most five issues), the previous verdict
   and its re-confirmation still apply.
+
+## Issue claim label — `agent:working` (#83)
+
+The lane mirrors its claim on the GitHub issue, so other agents and
+people on the same host can see that the factory has taken it. The
+convention, for any agent to honour: **an issue that carries the claim
+label is being worked on — leave it until the label is gone.**
+
+- **At dispatch.** Before a first dispatch, and before any gate, the
+  lane reads the issue's labels. With the label absent it dispatches and
+  adds the label through the publication broker (a `claim-label-add`
+  intent recorded under actor `factory-kit`), then posts one status
+  comment whose first line is `<!-- factory-kit:claim v1 -->`: the
+  generation, the stage (the queue state), and the branch and PR once
+  they exist. A failed label write does not stop the attempt; the claim
+  pass adds it again.
+- **Another agent's claim.** When the label is on the issue and the
+  store holds no claim of it for that issue, the work parks
+  `claimed-elsewhere`: no attempt starts, the lane is not acquired and
+  no gate request is made. Ownership is per issue, so the label an
+  earlier generation of the same issue set is the kit's own, not another
+  agent's. The kit never removes a label it did not set: a label another
+  agent adds after the dispatch read is not adopted (the add fails
+  `claimed-elsewhere` and is tried again once that label is gone).
+- **Unreadable labels** fail closed: the work stays `pending` with the
+  queue reason `claim-unknown`, neither dispatched nor parked, and the
+  next tick reads them again.
+- **Release.** The claim pass runs in every recovery pass
+  (`RecoveryService.recover` and `reconcile_once`). Once no pending or
+  active work of the issue holds the claim (the work parked, was
+  canceled, quarantined or blocked, or merged), it removes the label (a
+  `claim-label-remove` intent) and edits the status comment to say the
+  issue is released. Up to one reconcile interval passes between the
+  park and the removal. A crash between a label write and its record is
+  settled on the next pass by reading the label.
+- **Failures** mark the claim intent `failed` and raise one
+  deduplicated low alert (`claim-label`, or `claim-status` for the
+  comment). They never park work.
+- **Configuration.** `endpoint.claim.label` (default `agent:working`,
+  at most 50 characters, never the opt-in label or a triage label) and
+  `endpoint.claim.status_comment` (default `true`; `false` posts no
+  comment). Left out, the effective config and its digests are
+  unchanged. The claim label is a kit label, so adding or removing it
+  never retires a plan.
+
+Tests: `tests/recovery/test_claim_label.py` (dispatch, park, cancel,
+merge, foreign claim, crash and restart faults) and
+`tests/publication/test_intents.py` (`TestClaimLabelOperations`).
 
 ## Operator flow override — skip triage or plan for one task (#92)
 
@@ -454,6 +508,7 @@ does.
 | Duplicate PRs on the remote | `duplicate-remote-pr` alert | parked; resolve remote, re-recover |
 | Telegram silent | `notification_outbox` pending rows | outbox is durable; delivery retries are bounded |
 | Approval never consumed | `approval_requests.state` + `reason` | expired/invalidated rows stay auditable |
+| Work parked `claimed-elsewhere` | the issue's labels: another agent's claim label (`agent:working` by default) is on it | the kit leaves the label alone; once the other agent removes it, authorize a retry |
 | Work stays `pending` with queue reason `triage-needs-human` | the issue's triage verdict is `needs-human` | `triage-confirm --issue N` by an authorized login; the next tick dispatches |
 | Work sits in `awaiting-gate` | `status` → held work and its `gate-…` request ids | approve or reject each request; the merge approval follows |
 | Work shows `awaiting plan approval` | the plan comment on the issue and the `plan-approval` request id in `status` | approve or reject the request; an issue edit asks again for the new plan |

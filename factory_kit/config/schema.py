@@ -35,6 +35,8 @@ from factory_kit.policy import globs as _globs
 from . import flow as _flow
 from . import flow_extends as _extends
 from . import yamlmini
+from ..policy import globs as _globs
+from ..triage import questions as _tq
 
 __all__ = [
     "ConfigError",
@@ -48,6 +50,9 @@ __all__ = [
     "preview_required",
     "SUPPORTED_MERGE_METHODS",
     "APPROVAL_CHANNELS",
+    "DEFAULT_CLAIM",
+    "CLAIM_LABEL_RE",
+    "claim_settings",
     "REQUIRED_ROLES",
     "OPTIONAL_ROLES",
     "REQUIRED_DISABLED",
@@ -232,6 +237,7 @@ _TOP_LEVEL_KEYS = {
     "secrets",
     "endpoint",
     "flow",
+    "review",
 }
 _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
@@ -245,7 +251,8 @@ _GROUP_KEYS = {
     "verification": {"acceptance_commands", "required_checks", "test_guard"},
     "limits": set(DEFAULT_LIMITS),
     "evidence": set(DEFAULT_EVIDENCE) | {"export", "tombstones"},
-    "endpoint": {"preview", "merge", "disabled"},
+    "endpoint": {"preview", "merge", "disabled", "claim"},
+    "review": {"path_rules", "security_notes"},
 }
 _SUB_KEYS = {
     "runtime.roles": {"model", "profile"},
@@ -266,6 +273,8 @@ _SUB_KEYS = {
         "method", "approval_expiry_minutes", "max_smoke_age_minutes",
         "approval_channels",
     },
+    "endpoint.claim": {"label", "status_comment"},
+    "review.path_rules.<id>": {"paths", "rule"},
 }
 
 #: The approval decision channels a manifest may enable (Task 3.2 +
@@ -274,6 +283,14 @@ _SUB_KEYS = {
 #: deciding from the local driver CLI. The effective set is inside the
 #: policy digest, so enabling a channel rekeys every contract.
 APPROVAL_CHANNELS = ("telegram", "operator-cli")
+
+#: The issue claim (#83): the label the lane puts on an issue while it
+#: works on it, and whether it keeps one status comment there. The label
+#: lands in ``gh`` argv and a URL path, so its shape is a GitHub label
+#: name (at most 50 characters) of plain characters only.
+DEFAULT_CLAIM = {"label": "agent:working", "status_comment": True}
+CLAIM_LABEL_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9:._/ -]{0,48}[A-Za-z0-9:._/-])?")
 
 _REVISION_RE = re.compile(
     r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$")
@@ -649,6 +666,54 @@ def _v_secrets(problems, node):
                  f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}")
 
 
+def _v_review(problems, node):
+    """The optional ``review`` group (#85): repo-reviewed rules for the
+    independent review. ``path_rules`` is an id-keyed map because
+    yamlmini has no lists of mappings; each rule names the globs it
+    applies to (the :mod:`factory_kit.policy.globs` syntax flow gates
+    use) and its text. ``security_notes`` is a list of strings. An
+    empty map or list is valid and declares nothing."""
+    node = _require_map(problems, node, "review")
+    if node is None:
+        return
+    _check_unknown(problems, node, "review", _GROUP_KEYS["review"])
+    if "path_rules" in node:
+        rules = node["path_rules"]
+        if not isinstance(rules, dict):
+            _err(problems, "review.path_rules",
+                 "must be a mapping of rule id to {paths, rule}")
+            rules = {}
+        for rule_id, spec in rules.items():
+            path = f"review.path_rules.{rule_id}"
+            if not _flow._RULE_ID_RE.match(str(rule_id)):
+                _err(problems, path,
+                     "rule id must be lowercase letters, digits, '-' or "
+                     "'_'")
+            if _require_map(problems, spec, path) is None:
+                continue
+            _check_unknown(problems, spec, path,
+                           _SUB_KEYS["review.path_rules.<id>"])
+            for key in ("paths", "rule"):
+                if key not in spec:
+                    _err(problems, f"{path}.{key}", "required")
+            globs = None
+            if "paths" in spec:
+                globs = _require_list(problems, spec["paths"],
+                                      f"{path}.paths")
+            for i, pattern in enumerate(globs or ()):
+                problem = _globs.lint_glob(pattern)
+                if problem is not None:
+                    _err(problems, f"{path}.paths[{i}]",
+                         f"invalid glob {pattern!r}: {problem}")
+            if "rule" in spec:
+                _require_str(problems, spec["rule"], f"{path}.rule")
+    if "security_notes" in node:
+        for i, note in enumerate(_require_list(
+                problems, node["security_notes"], "review.security_notes",
+                allow_empty=True) or ()):
+            _require_str(problems, note, f"review.security_notes[{i}]")
+
+
 def _v_endpoint(problems, node):
     node = _require_map(problems, node, "endpoint")
     if node is None:
@@ -773,6 +838,22 @@ def _v_endpoint(problems, node):
                          f"endpoint.merge.approval_channels[{i}]",
                          f"unsupported channel {item!r} — supported: "
                          f"{', '.join(APPROVAL_CHANNELS)}")
+    claim = node.get("claim")
+    if claim is not None:
+        claim = _require_map(problems, claim, "endpoint.claim")
+    if claim is not None:
+        _check_unknown(problems, claim, "endpoint.claim",
+                       _SUB_KEYS["endpoint.claim"])
+        label = claim.get("label", DEFAULT_CLAIM["label"])
+        if not isinstance(label, str) or \
+                CLAIM_LABEL_RE.fullmatch(label) is None:
+            _err(problems, "endpoint.claim.label",
+                 "must be a label name of at most 50 characters: "
+                 "letters, digits, ':', '.', '_', '/', '-' and inner "
+                 "spaces, starting with a letter or digit")
+        if type(claim.get("status_comment", True)) is not bool:
+            _err(problems, "endpoint.claim.status_comment",
+                 "must be true or false")
     disabled = node.get("disabled", list(REQUIRED_DISABLED))
     disabled = _require_list(problems, disabled, "endpoint.disabled",
                              allow_empty=True)
@@ -851,6 +932,8 @@ def validate(raw, *, flow_base=None):
                 _err(problems, group, "required configuration group")
                 continue
         validator(problems, node)
+    if raw.get("review") is not None:
+        _v_review(problems, raw["review"])
     flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
         raise ConfigError(problems)
@@ -876,6 +959,10 @@ def validate(raw, *, flow_base=None):
     }
     if provenance is not None:
         effective["flow"]["extends"] = dict(provenance)
+    review = _eff_review(raw.get("review"))
+    if review:
+        effective["review"] = review
+    _v_claim_label(effective)
     return effective
 
 
@@ -891,6 +978,38 @@ def _eff_verification(node):
         out["test_guard"] = {key: list(value) for key, value
                              in node["test_guard"].items()}
     return out
+
+
+def _v_claim_label(effective):
+    """The claim label must be no label another rule reads (#83): not
+    the opt-in label (removing the claim would revoke the issue) and not
+    a triage label (triage would rewrite it). Compared casefolded, as
+    GitHub compares label names."""
+    label = claim_settings(effective)["label"]
+    key = label.strip().casefold()
+    problems = []
+    if key == _tq.OPT_IN_LABEL.casefold():
+        _err(problems, "endpoint.claim.label",
+             f"must not be the opt-in label {_tq.OPT_IN_LABEL!r}")
+    triage = ((effective.get("flow") or {}).get("stages") or {}) \
+        .get("triage") or {}
+    labels = {**_tq.DEFAULT_LABELS, **(triage.get("labels") or {})}
+    for verdict, name in sorted(labels.items()):
+        if str(name).strip().casefold() == key:
+            _err(problems, "endpoint.claim.label",
+                 f"must not be the triage label for {verdict!r} "
+                 f"({name!r})")
+    if problems:
+        raise ConfigError(problems)
+
+
+def claim_settings(effective):
+    """The effective ``endpoint.claim`` settings (#83) with the
+    defaults filled in — the group is in the effective config only when
+    the manifest declares it."""
+    declared = ((effective or {}).get("endpoint") or {}).get("claim") \
+        or {}
+    return {**DEFAULT_CLAIM, **declared}
 
 
 def _v_flow(problems, raw, version, flow_base):
@@ -1020,6 +1139,21 @@ def _eff_evidence(node):
     return eff
 
 
+def _eff_review(node):
+    """The declared ``review`` keys only — no defaults, so a manifest
+    without them keeps its digests, and one with them puts its review
+    policy inside both (it is repo-reviewed policy)."""
+    out = {}
+    for key, value in (node or {}).items():
+        if key == "path_rules":
+            out[key] = {rule_id: {"paths": list(spec["paths"]),
+                                  "rule": spec["rule"]}
+                        for rule_id, spec in value.items()}
+        else:
+            out[key] = list(value)
+    return out
+
+
 def _eff_preview(preview):
     if preview["provider"] == PREVIEW_PROVIDER_NONE:
         return {"provider": PREVIEW_PROVIDER_NONE}
@@ -1071,6 +1205,11 @@ def _eff_endpoint(node):
         "disabled": sorted(
             set(node.get("disabled", REQUIRED_DISABLED)) |
             set(REQUIRED_DISABLED)),
+        # Set only when the manifest names it (the approval_channels
+        # rule): an unconditional key would rekey every manifest
+        # written before the claim existed.
+        **({"claim": {**DEFAULT_CLAIM, **node["claim"]}}
+           if node.get("claim") is not None else {}),
     }
 
 
@@ -1153,7 +1292,8 @@ def policy_digest(effective) -> str:
     Display fields (``identity.owner``/``identity.name``) are excluded so a
     repository rename never reparks work; every policy-relevant byte —
     authorization, runtime, skills, verification, limits, evidence,
-    secrets, endpoint and a non-default flow — is inside.
+    secrets, endpoint, a non-default flow and a declared review policy
+    — is inside.
     """
     surface = {k: v for k, v in _digest_surface(effective).items()
                if k != "identity"}

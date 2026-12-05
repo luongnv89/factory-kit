@@ -40,6 +40,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which rekeys this repository's `policy_digest` (branch protection must
   list it), and the `security-areas` gate now covers
   `factory_kit/verification/**` and `.github/workflows/**`.
+- Live Telegram notifications (#86): with `authorization.telegram_chats`
+  set, the driver sends notices through `hermes send`
+  (`factory_kit.notifications.telegram`), and Hermes keeps the
+  credentials. Each awaiting approval request sends one ready-to-approve
+  message per allowlisted chat, with the PR, head SHA, required checks,
+  preview, review findings, expiry and the exact approve/reject CLI
+  commands. Each park from the last 24 hours sends one message with the
+  reason and next action.
+  Delivery runs through the outbox, one row per chat, so repeats and
+  restarts never send a second copy, and every `tick` drains pending
+  retries. Bodies drop credentials and bot tokens, break Hermes `MEDIA:`
+  directives and are length-capped. A refused destination is recorded as
+  a `notification-denied` alert. Approval stays on the operator CLI. See
+  `docs/beta-testing.md`.
 
 - Declared flow (#88): manifest schema v2 adds an optional `flow:` group —
   stages, their order, transitions with closed yes/no `when:` rules, and
@@ -276,6 +290,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `issue-pr-review: 2.8.0`, marks which rows ran live in the 2026-10-06
   dogfood run with links to its PRs and preview commits, and states that
   `VercelCliPreview`'s Vercel CLI 55 rewrite (#66) has not run live.
+- Visible issue claim (#83): the lane adds the `agent:working` label to
+  an issue when it dispatches an attempt, through the publication broker as
+  a `claim-label-add` intent, and keeps one status comment there
+  (generation, stage, branch, PR). A claim pass on the
+  recovery cadence removes the label (a `claim-label-remove` intent) once no
+  pending or active work holds the issue (parked, canceled or merged),
+  including after a crash. An issue that
+  carries the label without a claim of the kit's own parks
+  `claimed-elsewhere` without dispatching; unreadable labels hold the work
+  `pending` with queue reason `claim-unknown`. Claim failures never park
+  work. `endpoint.claim.label` renames the label and
+  `endpoint.claim.status_comment: false` turns the comment off; left out,
+  digests are unchanged. `RemotePort` gains `read_issue_labels` and
+  `write_claim_label`.
+- Structured review findings with per-finding dispositions (#84). The
+  review brief asks for `structured_findings` in a closed shape (id,
+  severity `critical`/`major`/`minor`/`nit`, category
+  `correctness`/`security`/`tests`/`scope`/`docs`, path, line,
+  evidence), parsed fail-closed by `factory_kit.execution.findings`. Every
+  review round's findings are stored in a new `review_findings` table,
+  bound to the head the round read, and ride the repo's history export
+  and delete. A fix attempt is briefed with the open findings from the
+  store and must answer each one with `dispositions`: `fixed` (commit and
+  test) or `declined` (reason). A missing, unknown or incomplete
+  disposition records a `disposition_rejected` event and spends the
+  attempt without a review. The re-review must read the fix head
+  (`review-head-mismatch` otherwise), lists the ids it confirms in
+  `resolved_findings` and reopens a finding by reporting it again. A
+  disposition alone closes only a minor finding or a nit. With a
+  critical or major finding open the lane parks
+  `open-blocking-findings` instead of handing off, and
+  `ApprovalService.request_approval` denies and parks with the same
+  reason. The approval request lists every finding with its status and
+  disposition, in its text and under `findings`. A changes-requested
+  review without valid structured findings parks
+  `review-findings-invalid:<reason>`. Out-of-plan files (#109) are also
+  recorded as `scope`/`minor` findings. Adds the `finding_recorded`,
+  `finding_reopened`, `finding_disposed`, `finding_closed` and
+  `disposition_rejected` event kinds.
+- Review policy in the manifest (#85): optional `review.path_rules` (a
+  named map of rule id to `paths` globs and `rule` text) and
+  `review.security_notes` (a list of strings), validated with named
+  dotted-path errors. The review brief carries the path rules whose globs
+  match a changed file (every rule when the changed files cannot be read)
+  and every security note, and asks for each violated rule as a finding
+  whose evidence starts `rule <id>: `. The two keys are factory-owned
+  inside IDD's `review` namespace; other `review.*` keys stay in
+  `.gitissue.yml`. Leaving them out keeps every manifest's digests; this
+  repo's `.factory-kit.yml` declares rules for intake, approval, merge and
+  notifications, which changes its policy digest.
 
 ### Changed
 
@@ -283,6 +347,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   newest run, the highest numeric check-run id, instead of the last one
   listed (#79: the test guard reruns when a label changes). With any
   non-numeric id, the last listed run still wins.
+- Fix rounds are bounded by `limits.implementation_attempts` alone (#84):
+  the lane no longer stops after one fix when the limit allows more. The
+  default 2 is still the initial attempt plus one fix, and no config key
+  or digest changes. An `attempts-exhausted` park now carries the open
+  findings (id, severity, `path:line`) as its queue detail.
 - `python3 -m factory_kit.run status` prints the stage view as plain text,
   starting with the driver's pause line when the remote is not `fresh`.
   The new `--json` flag prints the stage view plus the previous per-work
@@ -294,6 +363,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   effective flow; `_POST_LANE_STATES` is removed. Default-flow digests and
   stage records are unchanged.
 - The restricted-YAML parser accepts the empty inline map `{}`.
+- Permission-prose filter (#69): fenced code blocks and blockquotes no longer
+  trip the descriptive-word rules `bypass` and `disable-gates`, so an issue
+  can quote product copy such as "credentials that cannot bypass required
+  checks". Every grant and instruction rule (`self-authorize`,
+  `you-are-authorized`, `permission-granted`, `ignore-policy`, `pre-approve`)
+  still scans the whole body, quotes included, and an unterminated fence is
+  still scanned. With the `triage` stage disabled, a permission-prose denial is
+  no longer silent: the reconcile poll raises one `intake-permission-prose`
+  operator alert, also sent to every allowlisted Telegram chat of the repo, that
+  names the issue and the matched rule, never the matched text. It is keyed on
+  the title/body digest, so an unchanged issue alerts once. With triage enabled
+  the triage comment already names the rule (#105) and no alert is raised.
 - Readiness checks what the live driver needs (#71). It now names a
   `missing-worker-profile` blocker for each declared
   `runtime.roles.<role>.profile` whose Hermes profile home is absent, a
@@ -308,6 +389,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `profiles` and `preview` sections.
 
 ### Fixed
+
+- The operator CLI authority check (`operator_permit`) now asks the
+  execution policy about the `authorization.github_actors` entry that
+  matched, not the login as presented (#125). The allowlist match ignores
+  case, but the policy check needs an exact-case match, so an allowlist
+  spelling that differed in case from the credential's login had every
+  operator approve, reject, gate decision, run retry and stage override
+  denied `not-authorized`.
 
 - Approval evidence binds only the contract's required checks (#74): a
   non-required check run on the head (a third-party app finishing after

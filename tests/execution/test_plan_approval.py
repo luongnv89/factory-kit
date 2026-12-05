@@ -37,7 +37,8 @@ from factory_kit.execution import WorkerResult  # noqa: E402
 from factory_kit.policy.gates import GateFacts  # noqa: E402
 
 from tests.execution.test_lane import (  # noqa: E402
-    BODY, MANIFEST, READY, VERSIONS, PlanLaneFixture, plan_metadata)
+    BODY, MANIFEST, READY, VERSIONS, PlanLaneFixture, changes_requested,
+    fixing, plan_metadata, resolving_review)
 
 GATE = "plan-approval"
 EDITED = BODY + "- [ ] A2. it also works offline\n"
@@ -267,11 +268,11 @@ class TestPlanApproval(PlanApprovalFixture):
                             "- [ ] A1. it works better"),
                         actor_ref="telegram:1", seq=tx.next_seq(),
                         received_at="2026-10-05T00:00:00Z")
-            return WorkerResult(verdict="completed")
+            return fixing(ctx)
 
         self.worker.script.update({
             "implementation": implementation,
-            "review": WorkerResult(verdict="changes-requested")})
+            "review": changes_requested()})
         lane.tick()
         self.assertEqual(self.store.get_steer("steer-108")["state"],
                          "applied")
@@ -295,7 +296,7 @@ class TestPlanApproval(PlanApprovalFixture):
         self.assertEqual(
             len(self._attempts(work_key, "implementation")), 1)
 
-        self.worker.script["review"] = WorkerResult(verdict="completed")
+        self.worker.script["review"] = resolving_review()
         self._decide(lane, rows[1]["request_id"])
         lane.tick()
         self.assertEqual(self._roles(),
@@ -309,9 +310,9 @@ class TestPlanApproval(PlanApprovalFixture):
         lane = self._plan_lane()
         request = self._held_after_plan(lane, work_key)
         self._decide(lane, request["request_id"])
-        self.worker.script["review"] = [
-            WorkerResult(verdict="changes-requested"),
-            WorkerResult(verdict="completed")]
+        self.worker.script["implementation"] = fixing
+        self.worker.script["review"] = [changes_requested(),
+                                        resolving_review()]
         lane.tick()
         self.assertEqual(self._roles(),
                          ["plan", "implementation", "review",

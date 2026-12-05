@@ -36,6 +36,7 @@ in-flight one.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -49,9 +50,11 @@ from factory_kit.config import schema
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
+from factory_kit.execution import findings as _findings
 from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
+from factory_kit.notifications import format as _ntf_format
 from factory_kit.notifications.outbox import NotificationService
 from factory_kit.policy import gates as _policy_gates
 from factory_kit.preview import PreviewService
@@ -158,12 +161,18 @@ def compose(*, store, registrations, effective, worker, remote,
     and reads the issue's plan binding through ``issue_source``, with
     the intake's own :meth:`IntakeService.plan_binding` — the same kit
     labels — so the binding a plan is recorded under is the one intake
-    later compares an observation against."""
+    later compares an observation against.
+
+    The lane claims each issue it dispatches (#83) through the broker,
+    and the claim label is a kit label too."""
     now = now or time.time
     cfgs = {effective["identity"]["repo_id"]: effective}
     stage = triage_stage(effective)
     kit_labels = tuple(stage["labels"].values()) \
         if stage.get("enabled") is True else ()
+    # The claim label (#83) is the kit's too: adding it at dispatch must
+    # not retire the plan as issue-edited.
+    kit_labels += (schema.claim_settings(effective)["label"],)
     intake = intake_service.IntakeService(
         store, registrations, cfgs, signing_secret=signing_secret,
         opt_in_label=opt_in_label, factory_actors=(),
@@ -190,6 +199,7 @@ def compose(*, store, registrations, effective, worker, remote,
         store, transport or _null_transport, configs=cfgs, now=now)
     broker = PublicationBroker(store, remote, registrations, effective,
                                clock=now, alert_sink=alert_sink)
+    lane.claims = broker
     triage = TriageService(
         store, registrations, cfgs, remote=remote,
         engine=triage_engine if triage_engine is not None else
@@ -273,8 +283,16 @@ class Driver:
         """One bounded pass: sweep durable fences/expiry, run the
         recovery cadence, drive every in-flight post-lane work, then —
         only when nothing is in flight — dispatch at most one lane
-        item and immediately drive the work it reviewed."""
-        report = {"recovery": None, "lane": None,
+        item and immediately drive the work it reviewed. Every pass —
+        the paused-on-a-stale-remote one included — ends with the park
+        notification sweep (#86)."""
+        report = self._pass()
+        report["parks"] = self._notify_parks(report=report)
+        return report
+
+    def _pass(self):
+        """The body of :meth:`tick` before the park sweep."""
+        report = {"recovery": None, "lane": None, "notifications": [],
                   "stages": {}, "errors": []}
         self.services.lane.sweep()
         self.services.approval.sweep()
@@ -282,6 +300,20 @@ class Driver:
         if gates is not None:
             gates.sweep()
         self.services.preview.sweep()
+        # The restart-safe outbox drain (#86): pending rows left by a
+        # crash or a transport outage retry here, on their durable
+        # schedule — never from memory.
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is not None:
+            try:
+                report["notifications"] = notifier.flush()
+            except Exception as exc:
+                report["errors"].append(
+                    {"stage": "notifications",
+                     "error": type(exc).__name__,
+                     "detail": _err_tail(exc)})
+                self._log(f"notification drain failed: "
+                          f"{type(exc).__name__}: {_err_tail(exc)}")
         try:
             report["recovery"] = self.services.recovery.tick()
         except Exception as exc:
@@ -680,14 +712,20 @@ class Driver:
             return False
         # Out-of-plan files (#109) go first so the reviewer's own list
         # cannot push them past the cap; both share the 20 x 300 caps.
+        out_of_plan = self._out_of_plan_paths(ctx["work"],
+                                              ctx["workspace"], head)
         findings = [str(f)[:300] for f in (
-            self._out_of_plan_findings(ctx["work"], ctx["workspace"],
-                                       head)
+            [_plan.OUT_OF_PLAN_FINDING.format(path=path)
+             for path in out_of_plan]
             + list(metadata.get("findings") or []))][:20]
         artifacts = []
         if info.get("kanban_task_id"):
             artifacts.append({"kind": "kanban-task",
                               "ref": info["kanban_task_id"]})
+        # Written before the review record: once that commits the stage
+        # reads as current and never comes back for these (idempotent).
+        self._record_out_of_plan(ctx["work"], row["attempt_id"], head,
+                                 out_of_plan)
         out = self.services.verifier.record_review(
             work_key, attempt_id=row["attempt_id"],
             session_id=row["session_id"], sha=head,
@@ -707,9 +745,31 @@ class Driver:
                   f"(verdict {verdict})")
         return True
 
-    def _out_of_plan_findings(self, work, workspace, head):
-        """One ``out-of-plan: <path>`` finding per file changed at
-        ``head`` that no entry of the live plan matches (#109). None
+    def _record_out_of_plan(self, work, attempt_id, head, paths):
+        """The out-of-plan files as structured findings (#84): category
+        ``scope``, severity ``minor`` — reported to the operator, never
+        a block. The id derives from the path, so a replay writes
+        nothing twice. The path comes from git, not a reviewer: it is
+        bounded and stripped of control characters, never parsed."""
+        if not paths:
+            return
+        rows = []
+        for path in paths[:_findings.MAX_FINDINGS]:
+            digest = hashlib.sha256(path.encode("utf-8")).hexdigest()
+            rows.append({
+                "id": f"oop-{digest[:12]}", "severity": "minor",
+                "category": "scope",
+                "path": _plan._CONTROL_RE.sub("?", path)[
+                    :_plan.MAX_PATH_CHARS],
+                "line": None,
+                "evidence": "changed file outside the plan's file list"})
+        self.store.record_scope_findings(
+            work["work_key"], generation=work["generation"],
+            attempt_id=attempt_id, head_sha=head, findings=rows)
+
+    def _out_of_plan_paths(self, work, workspace, head):
+        """Each file changed at ``head`` that no entry of the live plan
+        matches (#109); each is an ``out-of-plan: <path>`` finding. None
         when the flow has no plan stage, the work has no live plan for
         its generation, or the diff cannot be read: the review record
         is then exactly the reviewer's. Reported only, never a hold."""
@@ -727,8 +787,7 @@ class Driver:
             paths = _plan.out_of_plan(listing[0], live.get("files") or ())
         except (TypeError, ValueError):
             return []
-        return [_plan.OUT_OF_PLAN_FINDING.format(path=path)
-                for path in paths]
+        return paths
 
     def _stage_publish(self, ctx, stages):
         """(c) — publish branch + PR through the serialized broker."""
@@ -827,7 +886,7 @@ class Driver:
         live = approval_status.get("live_request")
         if live is None or live["state"] not in ("awaiting",
                                                  "approved"):
-            req = self.services.approval.request_approval(work_key)
+            req = self._request_approval(work_key)
             stages.append({"stage": "approval",
                            "outcome": req.get("outcome"),
                            "request_id": req.get("request_id")})
@@ -859,8 +918,7 @@ class Driver:
                                "outcome": re.get("outcome"),
                                "reason": re.get("reason")})
                 if re.get("outcome") == "verified":
-                    req = self.services.approval.request_approval(
-                        work_key)
+                    req = self._request_approval(work_key)
                     stages.append({"stage": "approval",
                                    "outcome": req.get("outcome"),
                                    "request_id":
@@ -872,6 +930,12 @@ class Driver:
                                   f"expiring — re-smoked the preview "
                                   f"and requested a fresh approval")
                         self._present_approval(work, req)
+            # Every awaiting tick, not only a fresh mint (#86): a crash
+            # between the request commit and the send still yields the
+            # message — the outbox rows make it once per chat.
+            current = self.store.live_approval_request(work_key)
+            if current is not None and current["state"] == "awaiting":
+                self._notify_approval(work, current["request_id"])
             return False
         ctx["live"] = live
         return True
@@ -910,7 +974,7 @@ class Driver:
                            "outcome": re.get("outcome"),
                            "reason": re.get("reason")})
             if re.get("outcome") == "verified":
-                req = self.services.approval.request_approval(work_key)
+                req = self._request_approval(work_key)
                 stages.append({"stage": "approval",
                                "outcome": req.get("outcome"),
                                "request_id": req.get("request_id"),
@@ -924,6 +988,16 @@ class Driver:
             self._log(f"{work_key}: merge outcome parked — "
                       f"{out.get('reason')}")
         return False
+
+    def _request_approval(self, work_key):
+        """``ApprovalService.request_approval`` plus the park message
+        when the approval service parked the work itself on open
+        blocking findings (#84, #86)."""
+        req = self.services.approval.request_approval(work_key)
+        if req.get("outcome") == "denied" and \
+                req.get("reason") == "open-blocking-findings":
+            self._notify_parks([work_key])
+        return req
 
     def _bound_by_live_request(self, work_key, head):
         """Whether a live awaiting/approved approval request binds
@@ -1115,6 +1189,184 @@ class Driver:
                   f"--repo {self.repo} --request {req['request_id']}")
         self._log(f"  reject:  python3 -m factory_kit.run reject "
                   f"--repo {self.repo} --request {req['request_id']}")
+        self._notify_approval(work, req["request_id"])
+
+    def _notify_approval(self, work, request_id):
+        """One ready-to-approve message per allowlisted chat for an
+        awaiting request (#86). Skips before any remote read when every
+        chat already has its outbox row; every failure is logged and
+        never breaks the stage."""
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is None or not request_id:
+            return None
+        key = dict(kind="approval-requested", key=request_id,
+                   severity="info")
+        try:
+            if _ntf_format.already_sent(self.store, self.effective,
+                                        **key):
+                return None
+            row = self.store.get_approval_request(request_id)
+            if row is None or row.get("state") != "awaiting":
+                return None
+            body = self._approval_body(work, row)
+            return _ntf_format.fan_out(notifier, self.effective,
+                                       body=body,
+                                       work_key=work["work_key"], **key)
+        except Exception as exc:
+            self._log(f"{work.get('work_key')}: approval notification "
+                      f"failed: {type(exc).__name__}: {_err_tail(exc)}")
+            return None
+
+    def _approval_body(self, work, row):
+        """The approval message from the committed request row."""
+        work_key = work["work_key"]
+        issue = work.get("issue")
+        presentation = self.services.approval._presentation(row, work)
+        try:
+            title = (self._issue_info(issue) or {}).get("title")
+        except Exception:
+            title = None
+        summary = []
+        if title:
+            summary.append(f"Resolves #{issue}: {title}")
+        records = self.store.attempt_record_rows(work_key)
+        workspace = records[-1].get("workspace") if records else None
+        if row.get("base_sha") and row.get("head_sha"):
+            stat = self._git(workspace, "diff", "--shortstat",
+                             f"{row['base_sha']}...{row['head_sha']}")
+            if stat:
+                summary.append(f"Diff: {stat}")
+        evidence = self.store.latest_evidence(work_key) or {}
+        checks = evidence.get("checks")
+        if isinstance(checks, str):
+            try:
+                checks = json.loads(checks)
+            except ValueError:
+                checks = None
+        checks = binding_checks(checks) if isinstance(checks, list) \
+            else []
+        review = self.store.latest_review(work_key) or {}
+        findings = [f for f in presentation.get("findings") or []
+                    if f.get("status") == "open"]
+        expires = presentation.get("expires_epoch")
+        expires_in = round((float(expires) - self._now()) / 60.0) \
+            if expires is not None else None
+        request_id = row["request_id"]
+        return _ntf_format.approval_message(
+            repository=presentation.get("repository"),
+            pr_number=row.get("pr_number"), pr_url=row.get("pr_url"),
+            pr_title=f"{title} (#{issue})" if title
+            else f"issue #{issue}",
+            summary_lines=summary, head_sha=row.get("head_sha"),
+            checks=checks, preview_url=presentation.get("preview_url"),
+            review_verdict=review.get("verdict") or "unknown",
+            findings=findings,
+            expires_iso=presentation.get("expires_iso"),
+            expires_in_min=expires_in,
+            approve_command=f"python3 -m factory_kit.run approve "
+                            f"--repo {self.repo} --request {request_id}",
+            reject_command=f"python3 -m factory_kit.run reject "
+                           f"--repo {self.repo} --request {request_id}")
+
+    def _notify_parks(self, work_keys=None, *, report=None):
+        """The one park-notification path (#86): every parked work of
+        this repo — whichever service parked it (lane, approval, gates,
+        preview, verification, steering, intake, recovery or the driver
+        itself) — gets one message per allowlisted chat for its current
+        park, carrying the durable reason and the next action. The
+        outbox key names the park's durable sequence, so a park already
+        sent (by an earlier sweep, a restarted driver or the recovery
+        service) is skipped before any message is built, and a later
+        re-park is a new message. The full sweep skips a park older than
+        :data:`~factory_kit.notifications.format.PARK_NOTICE_WINDOW_S`
+        on the injected clock, so allowlisting a chat never pages every
+        historical park; ``work_keys`` narrows the sweep to the parks a
+        stage just committed, which are fresh by construction and skip
+        that check. Returns the work keys it notified; a failure is
+        logged (and reported), never raised."""
+        notifier = getattr(self.services, "notifier", None)
+        if notifier is None or self.effective is None:
+            return []
+        notified = []
+        try:
+            repo_id = (self.effective.get("identity") or {}).get(
+                "repo_id")
+            wanted = set(work_keys) if work_keys is not None else None
+            parked = [w for w in self.store.work_rows()
+                      if w.get("state") == "parked"
+                      and (wanted is None or w["work_key"] in wanted)
+                      and (repo_id is None
+                           or w.get("repo_id") == repo_id)]
+            if not parked:
+                return []
+            # One read of the park events per sweep, indexed by work:
+            # the latest work_parked event of each.
+            latest = {}
+            for e in self.store.event_rows("work_parked"):
+                wk = e.get("work_key")
+                if wk and (wk not in latest
+                           or e["seq"] > latest[wk]["seq"]):
+                    latest[wk] = e
+            now = float(self._now())
+        except Exception as exc:
+            self._park_notify_failed(None, exc, report)
+            return []
+        for work in parked:
+            work_key = work["work_key"]
+            try:
+                event = latest.get(work_key)
+                queued = self.store.queue_entry(work_key) or {}
+                seq = event["seq"] if event else \
+                    queued.get("enqueued_seq")
+                if wanted is None and not self._park_is_recent(
+                        work, event, queued, now):
+                    continue
+                missing = _ntf_format.park_missing_destinations(
+                    self.store, self.effective, work_key, seq)
+                if not missing:
+                    continue
+                reason, detail = self._park_facts(work, event or {},
+                                                  queued)
+                _ntf_format.push_park(
+                    notifier, self.store, self.effective,
+                    work_key=work_key, reason=reason, detail=detail,
+                    severity="medium", repo=self.repo, park_seq=seq,
+                    destinations=missing)
+                notified.append(work_key)
+            except Exception as exc:
+                self._park_notify_failed(work_key, exc, report)
+        return notified
+
+    @staticmethod
+    def _park_is_recent(work, event, queued, now):
+        """Whether the park's durable stamp — its ``work_parked`` event,
+        else the queue row's ``enqueued_at``, else the work's
+        ``updated_at`` — lies within the notice window of ``now``. An
+        absent or unreadable stamp is not recent (fails closed)."""
+        stamp = (event or {}).get("ts") if event else \
+            (queued.get("enqueued_at") or work.get("updated_at"))
+        return now - _iso_to_epoch(stamp) <= \
+            _ntf_format.PARK_NOTICE_WINDOW_S
+
+    @staticmethod
+    def _park_facts(work, event, queued):
+        """The durable reason and detail of ``work``'s current park:
+        its ``work_parked`` event, else the work and queue rows."""
+        reason = event.get("reason") or work.get("parked_reason") or \
+            queued.get("reason") or "parked"
+        detail = event.get("detail")
+        if not detail and queued.get("state") == "parked" and \
+                queued.get("reason") == reason:
+            detail = queued.get("detail")
+        return reason, detail
+
+    def _park_notify_failed(self, work_key, exc, report):
+        if report is not None:
+            report["errors"].append(
+                {"stage": "park-notifications", "work_key": work_key,
+                 "error": type(exc).__name__, "detail": _err_tail(exc)})
+        self._log(f"{work_key or 'parks'}: park notification failed: "
+                  f"{type(exc).__name__}: {_err_tail(exc)}")
 
     def _park(self, work_key, reason, detail):
         with self.store.transact() as tx:
@@ -1124,6 +1376,7 @@ class Driver:
             tx.record_event("work_parked", work_key=work_key,
                             reason=reason, detail=detail)
         self._log(f"{work_key}: parked — {reason}")
+        self._notify_parks([work_key])
 
     def _git_raw(self, cwd, *argv):
         """``_git`` that keeps the output as it is (an empty diff is

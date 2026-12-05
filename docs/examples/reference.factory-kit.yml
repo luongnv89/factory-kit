@@ -138,6 +138,43 @@ endpoint:
     approval_expiry_minutes: 60
     max_smoke_age_minutes: 10
   disabled: [production_deploy, package_publish, autonomous_merge]
+  # Issue claim (#83, docs/recipes/operations.md). Left out, the lane
+  # claims each issue it dispatches with the agent:working label and one
+  # status comment. To rename the label or turn the comment off:
+  # claim:
+  #   label: "agent:working"
+  #   status_comment: true
+
+# Review policy (#85). Optional repo rules for the independent review,
+# reviewed like the rest of this file. Both keys are optional; leaving
+# them out keeps the policy digest unchanged, and declaring them changes
+# policy_digest like any other policy edit.
+#   path_rules — a named map (yamlmini has no lists of mappings) of
+#     rule id (lowercase letters, digits, "-" or "_") to:
+#       paths — required non-empty list of globs, in the flow.gates
+#         syntax (factory_kit.policy.globs).
+#       rule — required non-empty text.
+#     The review brief lists only the rules whose globs match at least
+#     one changed file; a renamed file counts under its old and new
+#     path. When the changed files cannot be read, it lists every rule.
+#   security_notes — list of non-empty strings; the brief carries all
+#     of them.
+# The reviewer reports each violated rule as a finding under category
+# security, correctness or scope, with evidence starting "rule <id>: ".
+# These two keys are the factory's inside IDD's review namespace: any
+# other review.* key stays in .gitissue.yml.
+#
+# review:
+#   path_rules:
+#     db-parameterized:
+#       paths: ["src/db/**"]
+#       rule: "Queries must be parameterized."
+#     auth-no-token-logs:
+#       paths: ["src/lib/auth/**", "**/session*.ts"]
+#       rule: "Never log tokens or session ids."
+#   security_notes:
+#     - "src/app/api/webhooks/ is internet-facing."
+#     - "src/lib/billing/ moves money."
 
 # Declared flow (schema v2, issue #88 — docs/decisions/declared-flow.md).
 # This example is schema 1, so it runs the default flow: implement →

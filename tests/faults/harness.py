@@ -122,11 +122,31 @@ def _utcnow():
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
+class SharedLabelSource(ScriptedIssueSource):
+    """The issue source over the remote's label state (#83): an issue
+    reads its scripted labels plus every label the remote holds for it,
+    so a label the kit writes through ``ScriptedRemote`` is the label
+    the next observation sees."""
+
+    def __init__(self, remote, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.remote = remote
+
+    def _row(self, number, row):
+        out = ScriptedIssueSource._row(number, row)
+        names = {(l.get("name") if isinstance(l, dict) else l)
+                 for l in out["labels"]}
+        out["labels"] = out["labels"] + [
+            {"name": n} for n in self.remote.issue_labels.get(
+                int(number), []) if n not in names]
+        return out
+
+
 class World:
     """One independent repetition world (see module docstring)."""
 
     def __init__(self, root, *, eff_overrides=None, readings=None,
-                 now0=None, remote=None, provider=None):
+                 now0=None, remote=None, provider=None, claims=False):
         self.root = Path(root)
         self.clock = [time.time() if now0 is None else float(now0)]
         self.eff = effective(**(eff_overrides or {}))
@@ -145,7 +165,11 @@ class World:
         self.remote = remote or ScriptedRemote(self.repo_id,
                                                self.full_name)
         self.provider = provider or ScriptedPreview(now=self._now)
-        self.source = ScriptedIssueSource(self.repo_id, self.full_name)
+        self.source = SharedLabelSource(self.remote, self.repo_id,
+                                        self.full_name)
+        #: The lane's issue claim (#83) — off unless asked for, so the
+        #: matrix rows run as they always have.
+        self.claims = claims
         self.worker = ScriptedWorker()
         self.alerts = []
         self.sent = []            # delivered telegram payloads
@@ -167,9 +191,12 @@ class World:
 
     def _build_services(self):
         cfgs = {self.repo_id: self.eff}
+        kit_labels = (schema.claim_settings(self.eff)["label"],) \
+            if self.claims else ()
         self.intake = intake_service.IntakeService(
             self.store, self.registrations, cfgs,
-            signing_secret=SIGNING, opt_in_label=OPT_IN)
+            signing_secret=SIGNING, opt_in_label=OPT_IN,
+            kit_labels=kit_labels)
         self.approval = ApprovalService(
             self.store, self.registrations, cfgs, now=self._now)
         self.verifier = VerificationService(
@@ -194,6 +221,8 @@ class World:
         self.broker = PublicationBroker(
             self.store, self.remote, self.registrations, self.eff,
             clock=self._now, alert_sink=self.alerts)
+        if self.claims:
+            self.lane.claims = self.broker
         self.recovery = RecoveryService(
             self.store, self.registrations, cfgs, intake=self.intake,
             lane=self.lane, broker=self.broker,

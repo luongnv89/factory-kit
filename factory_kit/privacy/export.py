@@ -52,6 +52,13 @@ scoped by work key. They hold the bound identities, the skipped stage
 names, an enumerated reason and the operator's ``github:<login>``
 reference only, so no column of theirs is detail-class.
 
+Structured review findings (``review_findings``, #84) ride the same
+payload, scoped by work key. A finding's location path and evidence,
+and a disposition's test reference and reason, are reviewer/implementer
+free text and repository paths, so all four are detail columns; ids,
+severity, category, line, head and fix SHAs, status and disposition
+always export.
+
 No centralized telemetry or remote endpoint exists on this path — the
 export is a local JSON-serializable dict (A6).
 """
@@ -93,6 +100,8 @@ DETAIL_COLUMNS = {
     "plan_records": ("plan", "files"),
     "gate_requests": ("matched_files",),
     "gate_decisions": ("detail",),
+    "review_findings": ("path", "evidence", "disposition_test",
+                        "disposition_reason"),
 }
 
 
