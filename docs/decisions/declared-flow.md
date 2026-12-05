@@ -447,6 +447,10 @@ flow:
       require: [luongnv89]
 ```
 
+#79 later added `factory_kit/verification/**` and `.github/workflows/**`
+to these paths, so changes to the verification gate, the test guard
+included, and to CI wait for the same approval.
+
 - **One gate, before `merge`.** A change under the approval, merge or
   intake packages, or to the manifest schema, waits for `luongnv89` to
   approve one gate request. One gate keeps it to one request per change,

@@ -764,7 +764,8 @@ def fault19(w: World, ctx):
     w.remote.protection = {"protected": True, "strict": True,
                            "enforce_admins": False,
                            "required_checks": ["Code Quality & Build",
-                                               "Security Scan"]}
+                                               "Security Scan",
+                                               "Test guard"]}
     out8 = w.merge.merge(wk8)
     check("bypassable-admins-fails-gate",
           out8["outcome"] == "denied"

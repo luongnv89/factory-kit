@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from factory_kit.config import schema, yamlmini  # noqa: E402
+from factory_kit.verification import testguard  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 
@@ -62,16 +63,17 @@ class ShippedManifestTests(unittest.TestCase):
         """New optional keys must not shift existing digests — the
         shipped manifest predates ``approval_channels`` and its
         effective/policy digests are pinned to the values main
-        computed for the identical file."""
+        computed for the identical file. #79 added the "Test guard"
+        context to the file, which rekeyed both."""
         effective = schema.load_manifest_file(MANIFEST)
         self.assertEqual(
             schema.effective_digest(effective),
-            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303"
-            "433a372")
+            "8776478710e8d991df524467a2d783c3ee5a596984ba4ca5630c6204"
+            "860f5dc0")
         self.assertEqual(
             schema.policy_digest(effective),
-            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922"
-            "395ba410")
+            "ca4ecfbc3acfa7a4543198a00970f02b38b26d0cdc11fd1e0dc9bc2f"
+            "587c25c2")
 
 
 class IdentityAuthorizationTests(unittest.TestCase):
@@ -566,6 +568,140 @@ class ParserContractTests(unittest.TestCase):
         data = yamlmini.load(
             "# comment\na: 1 # trailing\nb: [x, y]\nc: 'it''s'\n")
         self.assertEqual(data, {"a": 1, "b": ["x", "y"], "c": "it's"})
+
+
+class TestGuardConfigTests(unittest.TestCase):
+    """#79 — the optional verification.test_guard group."""
+
+    def _declare(self, guard):
+        raw = load_valid()
+        raw["verification"]["test_guard"] = guard
+        return raw
+
+    def test_declared_keys_are_carried_into_the_effective_config(self):
+        guard = {"test_globs": ["checks/**/*.py"],
+                 "support_globs": ["checks/**/fixtures.py"],
+                 "skip_patterns": [r"\bpending\("],
+                 "assertion_patterns": [r"\bverify\("],
+                 "definition_patterns": [r"\bscenario\("]}
+        effective = schema.validate(self._declare(guard))
+        self.assertEqual(effective["verification"]["test_guard"], guard)
+
+    def test_every_key_is_optional(self):
+        effective = schema.validate(self._declare(
+            {"test_globs": ["checks/**/*.py"]}))
+        self.assertEqual(effective["verification"]["test_guard"],
+                         {"test_globs": ["checks/**/*.py"]})
+
+    def test_unknown_sub_key_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"globs": ["a/**"]}
+        self.assertIn("verification.test_guard.globs",
+                      paths(problems_of(mutate)))
+
+    def test_bad_regex_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "skip_patterns": ["(" + "unclosed"]}
+        problems = problems_of(mutate)
+        self.assertIn("verification.test_guard.skip_patterns[0]",
+                      paths(problems))
+        self.assertTrue(any("regular expression" in p["message"]
+                            for p in problems))
+
+    def test_bad_glob_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "test_globs": ["tests/[ab].py"]}
+        self.assertIn("verification.test_guard.test_globs[0]",
+                      paths(problems_of(mutate)))
+
+    def test_support_globs_are_linted_as_globs(self):
+        """support_globs takes the glob syntax, not regexes: a glob is
+        accepted and a character class rejected."""
+        effective = schema.validate(self._declare(
+            {"support_globs": ["**/__init__.py"]}))
+        self.assertEqual(effective["verification"]["test_guard"],
+                         {"support_globs": ["**/__init__.py"]})
+
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "support_globs": ["tests/[ab].py"]}
+        problems = problems_of(mutate)
+        self.assertIn("verification.test_guard.support_globs[0]",
+                      paths(problems))
+        self.assertFalse(any("regular expression" in p["message"]
+                             for p in problems))
+
+    def test_bad_definition_regex_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {
+                "definition_patterns": ["(" + "unclosed"]}
+        self.assertIn("verification.test_guard.definition_patterns[0]",
+                      paths(problems_of(mutate)))
+
+    def test_empty_list_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"assertion_patterns": []}
+        self.assertIn("verification.test_guard.assertion_patterns",
+                      paths(problems_of(mutate)))
+
+    def test_non_string_item_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = {"test_globs": [3]}
+        self.assertIn("verification.test_guard.test_globs[0]",
+                      paths(problems_of(mutate)))
+
+    def test_non_mapping_rejected(self):
+        def mutate(raw):
+            raw["verification"]["test_guard"] = ["tests/**"]
+        self.assertIn("verification.test_guard",
+                      paths(problems_of(mutate)))
+
+    def test_omitting_it_keeps_the_digests(self):
+        """A manifest without test_guard digests exactly as before #79:
+        these are main's values for the reference manifest, whose only
+        #79 change is the added "Test guard" context."""
+        raw = load_valid()
+        raw["verification"]["required_checks"]["contexts"] = [
+            "Code Quality & Build", "Security Scan"]
+        effective = schema.validate(raw)
+        self.assertNotIn("test_guard", effective["verification"])
+        self.assertEqual(
+            schema.effective_digest(effective),
+            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303"
+            "433a372")
+        self.assertEqual(
+            schema.policy_digest(effective),
+            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922"
+            "395ba410")
+
+    def test_declaring_it_changes_the_policy_digest(self):
+        plain = schema.load_manifest_file(MANIFEST)
+        guarded = schema.validate(self._declare(
+            {"test_globs": ["tests/**"]}))
+        self.assertNotEqual(schema.policy_digest(plain),
+                            schema.policy_digest(guarded))
+
+    def test_reference_example_validates_and_matches_the_defaults(self):
+        """The commented example in the reference manifest is valid and
+        names the guard's built-in patterns."""
+        lines = MANIFEST.read_text(encoding="utf-8").splitlines()
+        start = lines.index("#   test_guard:")
+        block = [line[len("#   "):] for line in lines[start:start + 6]]
+        guard = yamlmini.load("\n".join(block) + "\n")["test_guard"]
+        effective = schema.validate(self._declare(guard))
+        declared = effective["verification"]["test_guard"]
+        self.assertEqual(tuple(declared["skip_patterns"]),
+                         testguard.DEFAULT_SKIP_PATTERNS)
+        self.assertEqual(tuple(declared["assertion_patterns"]),
+                         testguard.DEFAULT_ASSERTION_PATTERNS)
+        self.assertEqual(tuple(declared["definition_patterns"]),
+                         testguard.DEFAULT_DEFINITION_PATTERNS)
+        self.assertEqual(tuple(declared["support_globs"]),
+                         testguard.DEFAULT_SUPPORT_GLOBS)
+        self.assertLessEqual(set(declared["test_globs"]),
+                             set(testguard.DEFAULT_TEST_GLOBS))
 
 
 class ClaimConfigTests(unittest.TestCase):

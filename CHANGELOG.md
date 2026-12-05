@@ -9,6 +9,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Test guard (#79): `python3 -m factory_kit.verification.testguard --base
+  <sha> --head <sha>` fails a pull request that deletes or renames away a
+  test file, or deletes or renames away a test support file
+  (`__init__.py`, `conftest.py`) whose directory keeps its tests
+  (`test-deleted`), adds a skip or focus marker (`skip-marker-added`),
+  or lowers a test file's assertion count (`assertions-lowered`) or
+  test definition count (`tests-lowered`; `def test_x` renamed to
+  `def _test_x` fails), naming each file and rule. Whole-line comments
+  are left out of both counts. Stdlib-only: git from the merge base
+  plus regexes. Globs and patterns come from the base
+  revision's optional `verification.test_guard` (Python and JS/TS
+  defaults when absent; omitting it keeps every manifest's digests). An
+  authorized actor's `test-change-approved` label passes the current
+  head only: it must be newer than the latest head-change run of the
+  guard workflow. The workflow runs the guard's code from a checkout of
+  the base revision (`python3 -P`, `PYTHONPATH` on `guard-base`), and
+  falls back to the head's code only on the bootstrap pull request whose
+  base has no guard. Known limits, documented in the recipe: the check
+  is matched by its `Test guard` name, so another workflow or a head
+  edit of `test-guard.yml` can publish it (mitigation: a flow gate on
+  `.github/workflows/**`, and pinning the check's source app in branch
+  protection); while the operator and the factory share one login
+  (#70), the factory can set `test-change-approved` itself; and any
+  `edited` event, a title or body edit included, after the label voids
+  the override until it is re-applied. Ships
+  `.github/workflows/test-guard.yml` and
+  `docs/recipes/test-guard.md`; the reference manifest and this
+  repository's `.factory-kit.yml` require the `Test guard` context,
+  which rekeys this repository's `policy_digest` (branch protection must
+  list it), and the `security-areas` gate now covers
+  `factory_kit/verification/**` and `.github/workflows/**`.
 - Live Telegram notifications (#86): with `authorization.telegram_chats`
   set, the driver sends notices through `hermes send`
   (`factory_kit.notifications.telegram`), and Hermes keeps the
@@ -312,6 +343,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Verification judges a context that ran more than once on one head by its
+  newest run, the highest numeric check-run id, instead of the last one
+  listed (#79: the test guard reruns when a label changes). With any
+  non-numeric id, the last listed run still wins.
 - Fix rounds are bounded by `limits.implementation_attempts` alone (#84):
   the lane no longer stops after one fix when the limit allows more. The
   default 2 is still the initial attempt plus one fix, and no config key

@@ -16,6 +16,9 @@ port:
   that can never be called ``verified`` (A3), the nonempty-contract
   block (A4), the one-fix budget rule (A5) and the timestamped,
   never-merge-authority evidence trail (A6).
+- :mod:`~factory_kit.verification.testguard` — the test guard (#79):
+  a required check that fails a pull request deleting tests, adding
+  skip/focus markers or lowering a test file's assertion count.
 """
 
 from factory_kit.verification.contract import (
@@ -28,6 +31,7 @@ from factory_kit.verification.service import (
     REVIEW_VERDICTS,
     VerificationService,
 )
+from factory_kit.verification import testguard
 
 __all__ = [
     "REVIEW_VERDICTS",
@@ -36,4 +40,5 @@ __all__ = [
     "contract_digest",
     "contract_from_effective",
     "evaluate_checks",
+    "testguard",
 ]

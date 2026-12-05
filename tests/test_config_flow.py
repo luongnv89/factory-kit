@@ -1130,17 +1130,17 @@ class TriageDigestStability(unittest.TestCase):
 
     PINNED = {
         "reference v1": (
-            "a3808f62b97d652152c437a250e8ef5f71159c3de1d4ee4244e23922395ba410",
-            "471800e23c5595c818afde9d59d627dc6800fba44ca6444430d072303433a372"),
+            "ca4ecfbc3acfa7a4543198a00970f02b38b26d0cdc11fd1e0dc9bc2f587c25c2",
+            "8776478710e8d991df524467a2d783c3ee5a596984ba4ca5630c6204860f5dc0"),
         "own v1": (
-            "4329bf4ca8b4d65831de7ef4f6810ca554ad9683a96ec79f557ebb7a03a60131",
-            "168b1c93ecdd18be214819981a7acf4a0dff907cb1060d2368aad13de6cf761e"),
+            "7d318d8356d6f186e8dc2ce8da7b84b6cfdb141ee57b25343ed11bc47b544d8e",
+            "658971aec4599763beaa0a857c5bb1ffdc293fb6d6a35b65c05175f1ed1645d2"),
         "reference v2, empty flow": (
-            "410d24e7b19386526014b5af8fa20c2dbc157cb14c75ab5358c53d8cef9562b6",
-            "9138d527f27d025c2449dd67175916fafdb20fd3d812ed5c8cb1c3854a39c090"),
+            "8233f2c55b0ff646e1fcbf04b29ba6db751e53b4fbc30c3bbeee7e97825b8226",
+            "ee8ac48d42464f40f39ba9bcdf4092ad862c7620ba0970ad25ebbc2bd0f62e1e"),
         "reference v2, one transition": (
-            "dc036ee3eb7a4ce5dda84e7367bdd219b2f38b868eb186ca4a21765e1fdbb1d4",
-            "bc29f5f242bd47284a709da73e6a203c99948b0e8eba1bb5036a4ebcfa6bde20"),
+            "6f6320d9dc88b9723c8279a3871d2aa0cd70b87354b7323d9568441f17582f29",
+            "ebc4d977183a096891db4c2770487f8bd98d80f7daae08da4e582658bb067a8e"),
     }
 
     def _manifests(self):
@@ -1305,6 +1305,8 @@ class OwnManifestGates(unittest.TestCase):
         "factory_kit/merge/**",
         "factory_kit/intake/**",
         "factory_kit/config/schema.py",
+        "factory_kit/verification/**",
+        ".github/workflows/**",
     )
 
     #: changed file -> the gates it must apply.
@@ -1314,6 +1316,9 @@ class OwnManifestGates(unittest.TestCase):
         "factory_kit/merge/service.py": ("security-areas",),
         "factory_kit/intake/webhook.py": ("security-areas",),
         "factory_kit/config/schema.py": ("security-areas",),
+        "factory_kit/verification/testguard/__init__.py":
+            ("security-areas",),
+        ".github/workflows/test-guard.yml": ("security-areas",),
         "README.md": (),
         "factory_kit/config/flow.py": (),
         "factory_kit/approvals.py": (),
@@ -1379,6 +1384,8 @@ class OwnManifestGates(unittest.TestCase):
         # A renamed package would leave its gate matching nothing.
         files = [p.relative_to(ROOT).as_posix()
                  for p in (ROOT / "factory_kit").rglob("*.py")]
+        files += [p.relative_to(ROOT).as_posix()
+                  for p in (ROOT / ".github" / "workflows").glob("*.yml")]
         for pattern in self.SENSITIVE:
             with self.subTest(pattern=pattern):
                 self.assertTrue(
@@ -1517,13 +1524,13 @@ class PlanApprovalDigest(unittest.TestCase):
     PINNED = {
         "plan on": (
             {"stages": _PLAN_IMPL},
-            "387eef34f658a633805cf0073517cfd5c938fc80e9a729bdc3fdb4f29f91bc17"),
+            "98d97fb505e8c520fe66aa8c6964d40707697e90888c6b1543bdd5ef15094986"),
         "plan on with a skill": (
             {"stages": _PLAN_ON},
-            "834bfa2c830c85f139e54cc17dc4161de3b4fbfb0fd5ef180196a9df06fefcaf"),
+            "dbb35daccf8c3f85fef292721f8fd60516c68a78e931337d335060f9af3974db"),
         "empty flow": (
             {},
-            "410d24e7b19386526014b5af8fa20c2dbc157cb14c75ab5358c53d8cef9562b6"),
+            "8233f2c55b0ff646e1fcbf04b29ba6db751e53b4fbc30c3bbeee7e97825b8226"),
     }
 
     def test_digest_pinned_when_approval_unset(self):

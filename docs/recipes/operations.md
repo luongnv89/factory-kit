@@ -103,7 +103,8 @@ A manifest can declare gates under `flow.gates` (schema 2,
 `awaiting-gate` before its stage until one login from its `require`
 list approves its request. factory-kit's own manifest gates changes under
 `factory_kit/approval/**`, `factory_kit/merge/**`,
-`factory_kit/intake/**` and `factory_kit/config/schema.py` before
+`factory_kit/intake/**`, `factory_kit/config/schema.py`,
+`factory_kit/verification/**` and `.github/workflows/**` before
 `merge`.
 
 **Find the request.** The stage view lists held work under the stage
