@@ -1,0 +1,12 @@
+# Accepted OSV-Scanner findings (#80). The recipe workflow passes this file
+# with --config, so it applies to every manifest and lockfile in the repo.
+# Change only through a reviewed PR; see docs/recipes/security-scanning.md.
+#
+# Each accepted vulnerability is one block:
+#
+#   [[IgnoredVulns]]
+#   id = "GHSA-xxxx-xxxx-xxxx"
+#   ignoreUntil = 2027-06-30
+#   reason = "Why this finding is accepted, and until when."
+#
+# factory-kit is stdlib-only, so nothing is accepted.

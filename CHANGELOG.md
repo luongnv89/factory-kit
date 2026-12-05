@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Free security scanners as required checks (#80): a copy-in workflow,
+  `.github/workflows/security.yml`, runs Gitleaks, Semgrep (OSS
+  `p/default` pack, no login) and OSV-Scanner on every pull request, each
+  as its own check context (`Gitleaks`, `Semgrep`, `OSV-Scanner`).
+  `tools/security/scan_gate.py` applies the Semgrep and OSV-Scanner
+  severity thresholds and the Semgrep baseline, failing closed. Accepted
+  findings live in `.gitleaksignore`, `.semgrep-baseline.json` and
+  `osv-scanner.toml`. This repository's `.factory-kit.yml` now requires
+  all three, which changes its `policy_digest`; the three contexts must
+  also be added to `main`'s branch protection. A new default manifest
+  template, `docs/examples/template.factory-kit.yml`, requires them for
+  new projects. See
+  `docs/recipes/security-scanning.md`.
 - Test guard (#79): `python3 -m factory_kit.verification.testguard --base
   <sha> --head <sha>` fails a pull request that deletes or renames away a
   test file, or deletes or renames away a test support file

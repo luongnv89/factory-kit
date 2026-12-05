@@ -59,17 +59,21 @@ skills:
     issue-resolver: "0.20.0"
     issue-pr-review: "2.8.0"
 
-# The kit is stdlib-only: the acceptance gate is the full unittest suite,
-# and the required checks are the CI job of the same name and the test
-# guard (.github/workflows/test-guard.yml, #79), which fails a PR that
-# deletes tests, adds skip markers or lowers a test file's assertions.
-# No test_guard key: the guard's built-in defaults apply.
+# The kit is stdlib-only: the acceptance gate is the full unittest suite.
+# The required checks are the CI job of the same name, the test guard
+# (.github/workflows/test-guard.yml, #79), which fails a PR that deletes
+# tests, adds skip markers or lowers a test file's assertions, and the
+# three free security scanners in .github/workflows/security.yml (#80);
+# see docs/recipes/security-scanning.md. Each context must also be
+# required by main's branch protection, or readiness reports
+# verification-contract-unmet. No test_guard key: the guard's built-in
+# defaults apply.
 verification:
   acceptance_commands:
     - "python3 -m unittest discover -s tests"
   required_checks:
     provider: github
-    contexts: ["Unit tests", "Test guard"]
+    contexts: ["Unit tests", "Test guard", "Gitleaks", "Semgrep", "OSV-Scanner"]
     conclusions: [success]
 
 limits:

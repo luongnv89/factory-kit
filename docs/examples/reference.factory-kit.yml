@@ -70,6 +70,13 @@ skills:
 # docs/recipes/test-guard.md): python3 -m factory_kit.verification.testguard
 # fails a pull request that deletes a test file, adds a skip or focus
 # marker, or lowers a test file's assertion count.
+#
+# The contexts below are this example's test fixture (money-mind's CI).
+# A new manifest starts from docs/examples/template.factory-kit.yml, which
+# already requires the three free security scanners from the recipe
+# workflow (docs/recipes/security-scanning.md, #80) with this line,
+# the project's own CI contexts in front:
+#   contexts: ["<your CI job>", "Gitleaks", "Semgrep", "OSV-Scanner"]
 verification:
   acceptance_commands:
     - "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"

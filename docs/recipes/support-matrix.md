@@ -39,6 +39,7 @@ means the test suite covers it, but no live run has used it yet.
 | Schema migrations | `factory_kit: 1` only — the registry has no v1→v2 transform because v2 does not exist; out-of-schema candidates are named conflicts | `factory_kit/config/migrations.py` | suite |
 | Approval channel — `operator-cli` | `endpoint.merge.approval_channels: [operator-cli]`: `python3 -m factory_kit.run approve\|reject` decides as the host's verified `gh` login. Trusts the local host — see [live-driver.md](live-driver.md#4--approvals-from-the-operator-cli) | `tests/approval/test_decisions.py`; `tests/run/test_gate_cli.py` | **yes** — every dogfood merge was approved through it |
 | Approval channel — `telegram` | The schema default when `approval_channels` is absent | `tests/approval/test_decisions.py` | suite |
+| Security scanners | Required checks `Gitleaks` (8.30.1), `Semgrep` (1.186.0, `p/default`), `OSV-Scanner` (2.7.1) from the copy-in workflow; free, no account or token beyond `GITHUB_TOKEN`. Recipe: [security-scanning.md](security-scanning.md) | `tests/security/test_scan_gate.py`; `tests/recipes/test_security_workflow.py` | suite — this repo's own PRs run it; no factory-managed target has yet |
 | Live driver | `python3 -m factory_kit.run tick\|watch\|status\|approve\|reject\|retry`. Recipe: [live-driver.md](live-driver.md) | `tests/run/` | **yes** (driver passes, approvals); the `hermes cron` cadence (#72) is suite only |
 
 ## Exercised live — dogfood run 2026-10-06
