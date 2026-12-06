@@ -194,6 +194,17 @@ class TestMessages(unittest.TestCase):
                                     "CLI; chat replies are not read.")
         self.assertNotIn("evidence text", text)
 
+    def test_approval_message_names_the_github_review_route(self):
+        """#147: the GitHub review route is offered only when the
+        channel is; the CLI lines stay as they were."""
+        offered = _approval_text(github_review=True).splitlines()
+        self.assertIn(f"Or approve the PR on GitHub at head {HEAD_SHA} "
+                      f"as an allowlisted operator.", offered)
+        self.assertEqual(offered[-1], "Approve or reject from the "
+                                      "operator CLI; chat replies are "
+                                      "not read.")
+        self.assertNotIn("on GitHub", _approval_text())
+
     def test_approval_message_without_preview_or_checks(self):
         text = _approval_text(preview_url=None, checks=[])
         self.assertIn("Preview: no preview", text)
