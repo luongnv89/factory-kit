@@ -225,6 +225,16 @@ class RemotePort:
         outcome) and ``merged_by`` (the remote-recorded actor)."""
         raise NotImplementedError
 
+    def read_pr_reviews(self, number) -> list:
+        """The submitted reviews on PR ``number`` (#147), read-only:
+        ``[{"id", "login", "state", "commit_id", "submitted_at"}]`` —
+        ``id`` the numeric review id as a string, ``state`` GitHub's
+        upper-case state (``APPROVED``, ``CHANGES_REQUESTED``,
+        ``COMMENTED``, ``DISMISSED``), ``commit_id`` the head the
+        review was submitted against. A pending (unsubmitted) review is
+        left out. An unreadable answer is a :class:`RemoteError`."""
+        raise NotImplementedError
+
     def check_runs(self, sha):
         """Authoritative check-run observation for revision ``sha``:
         ``[{"id", "name", "status", "conclusion", "app",
@@ -594,6 +604,36 @@ class GhCliRemote(RemotePort):
                 "merge_sha": merge_commit.get("oid"),
                 "merged_by": merged_by.get("login")}
 
+    def read_pr_reviews(self, number) -> list:
+        stdout = self._exec([
+            self.gh_bin, "api",
+            f"repos/{self._identity['full_name']}/pulls/{int(number)}"
+            "/reviews", "--paginate",
+            "--jq", ".[] | {id: .id, login: .user.login, state: .state,"
+                    " commit_id: .commit_id, submitted_at: .submitted_at}"
+                    " | @json"])
+        rows = []
+        for line in stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = _json.loads(line)
+            except ValueError as exc:
+                raise RemoteError("pull request reviews unparsable") \
+                    from exc
+            if not isinstance(row, dict) or \
+                    not isinstance(row.get("id"), int) or \
+                    isinstance(row.get("id"), bool):
+                raise RemoteError("pull request review without an id")
+            if not row.get("submitted_at"):
+                continue
+            rows.append({"id": str(row["id"]), "login": row.get("login"),
+                         "state": str(row.get("state") or "").upper(),
+                         "commit_id": row.get("commit_id"),
+                         "submitted_at": row.get("submitted_at")})
+        return rows
+
     def check_runs(self, sha):
         out = self._run([self.gh_bin, "api",
                          f"repos/{self._identity['full_name']}"
@@ -820,6 +860,9 @@ class ScriptedRemote(RemotePort):
     - ``checks`` maps ``{sha: [check-run dicts]}`` — the check-runs
       fixture for current-revision verification; ``pr_drafts`` holds
       PR numbers that read back as drafts.
+    - ``reviews`` maps a PR number (string) to its review dicts in
+      :meth:`RemotePort.read_pr_reviews` shape (#147); a row without
+      ``submitted_at`` is pending and reads back absent.
     """
 
     def __init__(self, repo_id, full_name, *, faults=None):
@@ -831,6 +874,7 @@ class ScriptedRemote(RemotePort):
         self.checks = {}                   # sha -> [check-run dicts]
         self.pr_drafts = set()             # PR numbers reported draft
         self.pr_states = {}                # PR number -> state override
+        self.reviews = {}                  # str(number) -> [review dicts]
         # Task 3.3 seams — the guarded merge's remote contract:
         # ``mergeable``/``merge_state`` ride ``read_pr`` for the guard's
         # mergeability check; ``auto_merge`` arms a competing-owner
@@ -961,6 +1005,12 @@ class ScriptedRemote(RemotePort):
                     "merge_sha": (merger or {}).get("sha"),
                     "merged_by": (merger or {}).get("by")}
         return self._call("pr-read", apply, number=number)
+
+    def read_pr_reviews(self, number) -> list:
+        def apply(**kw):
+            return [dict(r) for r in self.reviews.get(str(kw["number"]), [])
+                    if r.get("submitted_at")]
+        return self._call("pr-reviews", apply, number=number)
 
     def check_runs(self, sha):
         def apply(**kw):

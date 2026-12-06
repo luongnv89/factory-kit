@@ -52,6 +52,7 @@ from __future__ import annotations
 
 import hashlib
 import json as _json
+import math
 import re
 import socket
 import time
@@ -76,6 +77,27 @@ DECISION_VERDICTS = ("approve", "reject")
 #: GitHub's login shape — 1–39 chars, alnum or single interior hyphens.
 _GITHUB_LOGIN_RE = re.compile(
     r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
+
+#: The github-review channel's chat reference is this prefix plus the
+#: numeric review id (#147), so every decision a review produced is
+#: found by one lookup.
+_REVIEW_CHAT_PREFIX = "github-review:"
+_REVIEW_ID_RE = re.compile(r"^[0-9]{1,20}$")
+
+
+def _zoned_epoch(ts):
+    """An ISO-8601 timestamp with a zone (GitHub's ``…Z`` or the kit's
+    ``…+00:00``) → epoch; ``None`` for anything else. A stamp with no
+    zone is refused rather than read as host-local time."""
+    if not isinstance(ts, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(ts)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return None
+    return parsed.timestamp()
 
 
 def _sanitize_host(host):
@@ -682,10 +704,7 @@ class ApprovalService:
                     chat, verdict, received, decided_at,
                     "unknown-work", detail=detail)
             effective = self.configs.get(work["repo_id"])
-            channels = (((effective or {}).get("endpoint") or {})
-                        .get("merge") or {}).get("approval_channels",
-                                                 ["telegram"])
-            if "operator-cli" not in channels:
+            if "operator-cli" not in schema.approval_channels(effective):
                 return self._deny_tx(
                     tx, decision_id, request, work_key, None, actor,
                     chat, verdict, received, decided_at,
@@ -700,6 +719,110 @@ class ApprovalService:
                 str(a) for a in effective["authorization"]["github_actors"]
                 if str(a).lower() == login.lower())
             actor = f"github:{allowlisted}"
+            return self._decide_authorized_tx(
+                tx, decision_id, request, work, None, actor, chat,
+                verdict, received, decided_at, now, effective,
+                detail=detail)
+
+    # ------------------------------------------------------------------ #
+    # github-review channel — an approving PR review by an allowlisted
+    # operator (endpoint.merge.approval_channels entry "github-review",
+    # #147)
+    # ------------------------------------------------------------------ #
+
+    def decide_github_review(self, *, request_id, review, received_at=None,
+                             detail=None):
+        """Commit one approve decision from a GitHub PR review.
+
+        ``review`` is one :meth:`RemotePort.read_pr_reviews` row. The
+        decision is recorded as ``actor_ref="github:<login>"`` (the
+        ``github_actors`` spelling once authorized, #125) and
+        ``chat_ref="github-review:<review id>"``. A review that already
+        has a row for this request returns ``duplicate`` and writes
+        nothing, so a driver re-reading the same review every tick
+        leaves one row per request and review. Denials, in order:
+        ``malformed-review``, ``unknown-request``,
+        ``channel-not-enabled``, ``no-publication-identity``,
+        ``self-review`` (the publication login), ``forged-actor``
+        (off ``github_actors``), ``not-authorized``,
+        ``review-not-approved``, ``review-reused`` (the review
+        already granted a request — single use), ``review-wrong-head``,
+        ``review-before-request``, then the shared tail
+        (:meth:`_decide_authorized_tx`)."""
+        received = received_at or _utcnow()
+        decided_at = _utcnow()
+        now = self._now()
+        decision_id = f"dec-{uuid.uuid4().hex[:12]}"
+        review = review if isinstance(review, dict) else {}
+        review_id = str(review.get("id") or "")
+        login = str(review.get("login") or "")
+        commit = review.get("commit_id")
+        submitted = _zoned_epoch(review.get("submitted_at"))
+        id_ok = _REVIEW_ID_RE.match(review_id) is not None
+        login_ok = _GITHUB_LOGIN_RE.match(login) is not None
+        actor = f"github:{login}" if login_ok else "-"
+        chat = f"{_REVIEW_CHAT_PREFIX}{review_id}" if id_ok else "-"
+        verdict = "approve"
+
+        def deny(request, work_key, reason, **kw):
+            return self._deny_tx(tx, decision_id, request, work_key, None,
+                                 actor, chat, verdict, received,
+                                 decided_at, reason, detail=detail, **kw)
+
+        with self.store.transact() as tx:
+            request = tx.get_approval_request(request_id)
+            prior = tx.find_decisions_by_chat(chat) if id_ok else []
+            for row in prior:
+                if request is not None and \
+                        row["request_id"] == request["request_id"]:
+                    return {"outcome": "duplicate",
+                            "recorded_outcome": row["outcome"],
+                            "reason": row["reason"],
+                            "decision_id": row["decision_id"],
+                            "request_id": row["request_id"]}
+            if not (id_ok and login_ok and isinstance(commit, str)
+                    and commit and submitted is not None):
+                return deny(request,
+                            request["work_key"] if request else None,
+                            "malformed-review", presented=request_id)
+            if request is None:
+                return deny(None, None, "unknown-request",
+                            presented=request_id)
+            work_key = request["work_key"]
+            work = tx.get_work(work_key)
+            if work is None:
+                tx.invalidate_approval_tx(request, "work-missing")
+                return deny(request, work_key, "unknown-work")
+            effective = self.configs.get(work["repo_id"])
+            if "github-review" not in schema.approval_channels(effective):
+                return deny(request, work_key, "channel-not-enabled")
+            publication = schema.publication_identity(effective)
+            if publication is None:
+                return deny(request, work_key, "no-publication-identity")
+            if login.casefold() == publication["github_login"].casefold():
+                return deny(request, work_key, "self-review")
+            allowlisted = next(
+                (str(a) for a in effective.get("authorization", {})
+                 .get("github_actors", [])
+                 if str(a).casefold() == login.casefold()), None)
+            if allowlisted is None:
+                return deny(request, work_key, "forged-actor")
+            if not schema.is_execution_authorized(
+                    effective, github_actor=allowlisted):
+                return deny(request, work_key, "not-authorized")
+            actor = f"github:{allowlisted}"
+            if str(review.get("state") or "").upper() != "APPROVED":
+                return deny(request, work_key, "review-not-approved")
+            if any(row["outcome"] == "accepted" for row in prior):
+                return deny(request, work_key, "review-reused")
+            if commit != request["head_sha"]:
+                return deny(request, work_key, "review-wrong-head")
+            # GitHub stamps reviews to the second while issued_at carries
+            # milliseconds: a review inside the issuing second cannot be
+            # shown to postdate the request, so it fails closed.
+            issued = _zoned_epoch(request["issued_at"])
+            if issued is None or submitted < math.floor(issued) + 1:
+                return deny(request, work_key, "review-before-request")
             return self._decide_authorized_tx(
                 tx, decision_id, request, work, None, actor, chat,
                 verdict, received, decided_at, now, effective,
@@ -966,15 +1089,29 @@ class ApprovalService:
             actor = (decision or {}).get("actor_ref") \
                 or req.get("actor_ref")
             chat = (decision or {}).get("chat_ref")
-            if actor and actor.startswith("github:"):
+            if chat and chat.startswith(_REVIEW_CHAT_PREFIX):
+                # A github-review grant (#147) holds only while that
+                # channel is enabled, a publication identity is still
+                # declared and is not the reviewer, and the reviewer is
+                # still authorized. operator-cli is not consulted.
+                login = actor.split(":", 1)[1] \
+                    if actor and actor.startswith("github:") else None
+                publication = schema.publication_identity(effective)
+                if login is None or publication is None or \
+                        "github-review" not in \
+                        schema.approval_channels(effective) or \
+                        login.casefold() == \
+                        publication["github_login"].casefold() or \
+                        not schema.is_execution_authorized(
+                            effective, github_actor=login):
+                    return "actor-revoked"
+            elif actor and actor.startswith("github:"):
                 # An operator-CLI grant holds only while the deciding
                 # GitHub login is still authorized *and* the channel
                 # itself is still enabled — either lapsing revokes it.
                 login = actor.split(":", 1)[1]
-                channels = (((effective or {}).get("endpoint") or {})
-                            .get("merge") or {}).get(
-                                "approval_channels", ["telegram"])
-                if "operator-cli" not in channels or \
+                if "operator-cli" not in \
+                        schema.approval_channels(effective) or \
                         not schema.is_execution_authorized(
                             effective, github_actor=login):
                     return "actor-revoked"
