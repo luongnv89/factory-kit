@@ -57,6 +57,7 @@ __all__ = [
     "OPTIONAL_ROLES",
     "REQUIRED_DISABLED",
     "SECRET_REF_SCHEMES",
+    "RESERVED_TOKEN_ENV",
     "DEFAULT_LIMITS",
     "LIMIT_BOUNDS",
     "PREVIEW_VISIBILITIES",
@@ -67,6 +68,9 @@ __all__ = [
     "effective_digest",
     "policy_digest",
     "is_execution_authorized",
+    "is_publication_authorized",
+    "publication_identity",
+    "factory_actors",
     "load_manifest",
     "load_manifest_file",
     "validate",
@@ -238,6 +242,7 @@ _TOP_LEVEL_KEYS = {
     "endpoint",
     "flow",
     "review",
+    "publication",
 }
 _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
@@ -253,6 +258,7 @@ _GROUP_KEYS = {
     "evidence": set(DEFAULT_EVIDENCE) | {"export", "tombstones"},
     "endpoint": {"preview", "merge", "disabled", "claim"},
     "review": {"path_rules", "security_notes"},
+    "publication": {"github_login", "token"},
 }
 _SUB_KEYS = {
     "runtime.roles": {"model", "profile"},
@@ -294,6 +300,20 @@ CLAIM_LABEL_RE = re.compile(
 
 _REVISION_RE = re.compile(
     r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$")
+
+#: ``publication.github_login`` (#144) — a GitHub machine-account login:
+#: letters, digits and single hyphens, at most 39 characters. A GitHub
+#: App's ``<slug>[bot]`` login is refused until App installation tokens
+#: are supported behind the same seam (the broker's actor shape and the
+#: ``gh api user`` identity read both assume a user login).
+_GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+#: gh's own ambient token variables. A publication token stored under one
+#: of them would be picked up by every ``gh`` call the controller makes,
+#: the operator's identity reads included, so the two identities would
+#: collapse into one (#144).
+RESERVED_TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                      "GITHUB_ENTERPRISE_TOKEN")
 
 #: ``endpoint.preview.build.base_env`` — a shell-style env name the
 #: controller exports to the declared build commands (e.g. SITE_BASE).
@@ -642,28 +662,96 @@ def _v_evidence(problems, node):
                      "explicit registration removal (replay resistance)")
 
 
+def _v_secret_ref(problems, path, value) -> bool:
+    """One approved secret-storage reference (CFG08), shared by
+    ``secrets`` and ``publication.token``. Whether it passed."""
+    if not isinstance(value, str):
+        _err(problems, path,
+             "must be an approved secret-storage reference string "
+             f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>)")
+        return False
+    if _SECRET_REF_RE.match(value):
+        return True
+    if any(rx.search(value) for rx in SECRET_CANARY_RES):
+        _err(problems, path,
+             "literal secret rejected — store it in approved secret "
+             "storage and reference it as "
+             f"{'|'.join(SECRET_REF_SCHEMES)}:<ref>")
+    else:
+        _err(problems, path,
+             "must be an approved secret-storage reference "
+             f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}")
+    return False
+
+
 def _v_secrets(problems, node):
     node = _require_map(problems, node, "secrets")
     if node is None:
         return
     for key, value in node.items():
-        path = f"secrets.{key}"
-        if not isinstance(value, str):
-            _err(problems, path,
-                 "must be an approved secret-storage reference string "
-                 f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>)")
-            continue
-        if _SECRET_REF_RE.match(value):
-            continue
-        if any(rx.search(value) for rx in SECRET_CANARY_RES):
-            _err(problems, path,
-                 "literal secret rejected — store it in approved secret "
-                 "storage and reference it as "
-                 f"{'|'.join(SECRET_REF_SCHEMES)}:<ref>")
-        else:
-            _err(problems, path,
-                 "must be an approved secret-storage reference "
-                 f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}")
+        _v_secret_ref(problems, f"secrets.{key}", value)
+
+
+def _v_publication(problems, node):
+    """The optional ``publication`` group (#144): the factory's own
+    GitHub identity, distinct from every operator. ``github_login`` is
+    the machine account the kit publishes as; ``token`` is an approved
+    secret reference to its credential, never the credential itself."""
+    node = _require_map(problems, node, "publication")
+    if node is None:
+        return
+    _check_unknown(problems, node, "publication",
+                   _GROUP_KEYS["publication"])
+    for key in ("github_login", "token"):
+        if key not in node:
+            _err(problems, f"publication.{key}", "required")
+    if "github_login" in node:
+        login = _require_str(problems, node["github_login"],
+                             "publication.github_login")
+        if login is not None and login.endswith("[bot]"):
+            _err(problems, "publication.github_login",
+                 "a GitHub App '[bot]' login is not supported yet — "
+                 "declare a machine-account login (GitHub App "
+                 "installation tokens are a follow-up)")
+        elif login is not None and not _GITHUB_LOGIN_RE.match(login):
+            _err(problems, "publication.github_login",
+                 "must be a GitHub login (letters, digits and single "
+                 f"hyphens, at most 39 characters), got {login!r}")
+    if "token" in node and \
+            _v_secret_ref(problems, "publication.token", node["token"]):
+        scheme, _, name = node["token"].partition(":")
+        if scheme == "env" and name in RESERVED_TOKEN_ENV:
+            _err(problems, "publication.token",
+                 f"env:{name} is gh's own ambient token, which every gh "
+                 "call would pick up, the operator's included — store "
+                 "the publication token in a dedicated variable such as "
+                 "env:FACTORY_KIT_PUBLICATION_TOKEN")
+
+
+def _v_publication_distinct(problems, raw):
+    """The publication login is never an operator (#144, #146): it must
+    not match any ``authorization.github_actors`` entry, compared
+    casefolded as GitHub compares logins. An overlap would let the
+    factory's own credential pass operator checks, and would make the
+    intake loop guard drop every operator opt-in as the factory's own
+    event. Runs only when both groups are well-formed — their own
+    validators report a malformed one."""
+    pub = raw.get("publication")
+    authz = raw.get("authorization")
+    if not isinstance(pub, dict) or not isinstance(authz, dict):
+        return
+    login = pub.get("github_login")
+    actors = authz.get("github_actors", [])
+    if not isinstance(login, str) or not login.strip() or \
+            not isinstance(actors, list):
+        return
+    key = login.casefold()
+    for i, actor in enumerate(actors):
+        if isinstance(actor, str) and actor.casefold() == key:
+            _err(problems, "publication.github_login",
+                 f"must not be an operator — it matches "
+                 f"authorization.github_actors[{i}] ({actor!r}); the "
+                 "factory publishes under its own identity")
 
 
 def _v_review(problems, node):
@@ -934,6 +1022,9 @@ def validate(raw, *, flow_base=None):
         validator(problems, node)
     if raw.get("review") is not None:
         _v_review(problems, raw["review"])
+    if raw.get("publication") is not None:
+        _v_publication(problems, raw["publication"])
+        _v_publication_distinct(problems, raw)
     flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
         raise ConfigError(problems)
@@ -962,6 +1053,13 @@ def validate(raw, *, flow_base=None):
     review = _eff_review(raw.get("review"))
     if review:
         effective["review"] = review
+    # Set only when declared (the approval_channels rule): a manifest
+    # without it keeps its effective and policy digests.
+    if raw.get("publication") is not None:
+        effective["publication"] = {
+            "github_login": raw["publication"]["github_login"],
+            "token": raw["publication"]["token"],
+        }
     _v_claim_label(effective)
     return effective
 
@@ -1292,8 +1390,8 @@ def policy_digest(effective) -> str:
     Display fields (``identity.owner``/``identity.name``) are excluded so a
     repository rename never reparks work; every policy-relevant byte —
     authorization, runtime, skills, verification, limits, evidence,
-    secrets, endpoint, a non-default flow and a declared review policy
-    — is inside.
+    secrets, endpoint, a non-default flow, a declared review policy and
+    a declared publication identity — is inside.
     """
     surface = {k: v for k, v in _digest_surface(effective).items()
                if k != "identity"}
@@ -1329,3 +1427,50 @@ def is_execution_authorized(effective, *, github_actor=None,
         # no one; callers must always name a principal.
         return False
     return all(checks)
+
+
+def publication_identity(effective):
+    """The declared ``publication`` identity (#144) as
+    ``{"github_login", "token"}``, or ``None`` when the manifest
+    declares none — the operator's own credential then publishes, as
+    before."""
+    pub = (effective or {}).get("publication")
+    if not isinstance(pub, dict) or not pub.get("github_login"):
+        return None
+    return {"github_login": pub["github_login"], "token": pub.get("token")}
+
+
+def is_publication_authorized(effective, *, github_actor=None) -> bool:
+    """Deny-by-default publication check (#144), separate from
+    :func:`is_execution_authorized`, which it never widens.
+
+    True only when execution is opted into, the manifest declares a
+    publication identity, and ``github_actor`` is that login (compared
+    casefolded, as GitHub compares logins). ``github_actors`` is never
+    consulted: an operator login is not a publication identity.
+    """
+    authz = (effective or {}).get("authorization") or {}
+    if authz.get("execution_opt_in") is not True:
+        return False
+    pub = publication_identity(effective)
+    if pub is None or not isinstance(github_actor, str) or \
+            not github_actor:
+        return False
+    return github_actor.casefold() == pub["github_login"].casefold()
+
+
+def factory_actors(effective) -> tuple:
+    """The logins the intake loop guard treats as the factory's own
+    (#146): the declared publication login, or ``()`` when none is
+    declared. An operator login is never one — validation refuses the
+    overlap, and it is subtracted here as well, so an operator opt-in is
+    never dropped as a factory event."""
+    pub = publication_identity(effective)
+    if pub is None:
+        return ()
+    operators = {actor.casefold() for actor in
+                 ((effective.get("authorization") or {})
+                  .get("github_actors") or ())
+                 if isinstance(actor, str)}
+    login = pub["github_login"]
+    return () if login.casefold() in operators else (login,)

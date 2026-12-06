@@ -164,7 +164,9 @@ class IntakeService:
         self.configs = dict(configs)
         self.signing_secret = signing_secret
         self.opt_in_label = opt_in_label
-        self.factory_actors = set(factory_actors)
+        # Casefolded: GitHub logins are case-insensitive, so a sender
+        # spelled differently from the declared login is still the kit.
+        self.factory_actors = {actor.casefold() for actor in factory_actors}
         self.associator = associator or LocalTaskAssociator()
         self.publish_inline = publish_inline
         self.kit_labels = frozenset(_plan.KIT_LABELS) | {opt_in_label} \
@@ -432,7 +434,8 @@ class IntakeService:
                 self.signing_secret, env["delivery_id"], env["repo_id"],
                 env["issue"], env.get("signature")):
             return ("invalid-signature", None)
-        if env["sender"] and env["sender"] in self.factory_actors:
+        if isinstance(env["sender"], str) and \
+                env["sender"].casefold() in self.factory_actors:
             return ("factory-self-event", None)
         reg = self.registrations.get(env["repo_id"])
         if reg is None:

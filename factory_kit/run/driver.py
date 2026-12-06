@@ -147,8 +147,12 @@ def compose(*, store, registrations, effective, worker, remote,
             triage_engine=None):
     """The ``World._build_services`` composition over the supplied
     ports — the single place services wire so tests and the CLI build
-    identical objects. ``factory_actors`` is empty: operator and kit
-    share the one GitHub login in this deployment.
+    identical objects. The operator and publication identities stay
+    separate (#144, #146): ``remote`` carries the declared publication
+    identity when the manifest names one, and only that login is a
+    factory actor — the intake loop guard drops its events, while an
+    operator login never is one, so operator opt-ins still count. With no
+    publication identity declared, ``factory_actors`` stays empty.
 
     The triage pass (#103) rides the recovery service's open-issue poll
     with the engine ``flow.stages.triage.engine`` selects
@@ -175,7 +179,8 @@ def compose(*, store, registrations, effective, worker, remote,
     kit_labels += (schema.claim_settings(effective)["label"],)
     intake = intake_service.IntakeService(
         store, registrations, cfgs, signing_secret=signing_secret,
-        opt_in_label=opt_in_label, factory_actors=(),
+        opt_in_label=opt_in_label,
+        factory_actors=schema.factory_actors(effective),
         kit_labels=kit_labels)
     approval = ApprovalService(store, registrations, cfgs, now=now,
                                alert_sink=alert_sink)

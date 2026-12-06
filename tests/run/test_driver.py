@@ -21,6 +21,7 @@ import fcntl
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -1892,6 +1893,193 @@ class TestParkMessage(TelegramDriverWorld):
         self.assertEqual(len(self._messages("Parked:")),
                          2 * len(TELEGRAM_CHATS))
 
+
+
+PUBLICATION_BLOCK = ("\npublication:\n"
+                     "  github_login: factory-bot\n"
+                     "  token: \"env:FACTORY_KIT_PUBLICATION_TOKEN\"\n")
+PUBLICATION_ENV = "FACTORY_KIT_PUBLICATION_TOKEN"
+
+
+def _envelope(world, sender, delivery):
+    return {"delivery_id": delivery, "channel": "reconciliation",
+            "repo_id": world.repo_id, "repository": world.full_name,
+            "issue": 42, "action": "reconcile", "sender": sender,
+            "labels": ["factory-kit"], "issue_title": "t",
+            "issue_body": BODY, "issue_revision": "2026-10-05"}
+
+
+class PublicationDriverWorld(DriverWorld):
+    """The composed services over a manifest that declares a
+    publication identity (#144)."""
+
+    def _effective(self):
+        return schema.load_manifest(
+            MANIFEST.read_text(encoding="utf-8") + PUBLICATION_BLOCK)
+
+
+class TestPublicationFactoryActors(PublicationDriverWorld):
+    """#146: compose() fills factory_actors from the declared identity."""
+
+    def test_factory_actors_holds_the_declared_login(self):
+        """AC1: the declared login is the intake's factory actor."""
+        self.assertEqual(self.services.intake.factory_actors,
+                         {"factory-bot"})
+
+    def test_the_factorys_own_event_is_ignored(self):
+        """AC1: an event the publication identity caused opens no work,
+        whatever case GitHub reports the sender in."""
+        for i, sender in enumerate(("factory-bot", "Factory-Bot")):
+            with self.subTest(sender=sender):
+                ack = self.services.intake.deliver(
+                    _envelope(self, sender, f"d-self-{i}"))
+                self.assertEqual(ack["outcome"], "denied")
+                self.assertEqual(ack["reason"], "factory-self-event")
+        self.assertEqual(self.store.counts()["work"], 0)
+
+    def test_an_operator_opt_in_is_still_honoured(self):
+        """AC2: the operator's opt-in is accepted with an identity
+        declared."""
+        ack = self.services.intake.deliver(
+            _envelope(self, "luongnv89", "d-operator"))
+        self.assertEqual(ack["outcome"], "accepted", ack)
+
+
+class TestNoPublicationIdentity(DriverWorld):
+    """#146 AC3 and #144 AC4 over the shipped reference manifest."""
+
+    def test_factory_actors_stays_empty(self):
+        self.assertEqual(self.services.intake.factory_actors, set())
+        ack = self.services.intake.deliver(
+            _envelope(self, "luongnv89", "d-operator"))
+        self.assertEqual(ack["outcome"], "accepted", ack)
+
+    def test_an_unresolvable_identity_waits_actor_unresolved(self):
+        """#144 AC4: the publication remote's fail-closed RemoteError
+        stops publication with an actor-unresolved wait; the broker is
+        never asked."""
+        work_key = self._accept()
+
+        def unresolved():
+            raise RemoteError("publication credential unavailable: "
+                              "env:FACTORY_KIT_PUBLICATION_TOKEN: not set")
+        self.remote.actor_identity = unresolved
+        stages = []
+        work = {"work_key": work_key, "repo_id": self.repo_id,
+                "issue": 42}
+        self.assertFalse(self.driver._publish(work, "a" * 40,
+                                              "fk/issue-42-g1", stages))
+        self.assertEqual(stages, [{"stage": "publish",
+                                   "outcome": "waiting",
+                                   "reason": "actor-unresolved"}])
+        self.assertEqual(self.store.intent_rows(work_key), [])
+
+
+class TestPublicationBuild(unittest.TestCase):
+    """#144: build() keeps a token-less operator remote and gives the
+    driver a tokened publication remote; the token leaves the process
+    environment before anything is spawned."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = Path(tmp.name) / "repo"
+        repo.mkdir()
+        text = MANIFEST.read_text(encoding="utf-8")
+        text, n = re.subn(
+            r"  preview:\n(?:    .*\n)+", "  preview:\n    provider: none\n",
+            text, count=1)
+        assert n == 1, "reference manifest lost its endpoint.preview block"
+        (repo / ".factory-kit.yml").write_text(text + PUBLICATION_BLOCK)
+        state = Path(tmp.name) / "state"
+        state.mkdir()
+        self.eff = schema.load_manifest_file(repo / ".factory-kit.yml")
+        registration.RegistrationStore(
+            state / "registrations.json").register(
+                self.eff, readiness=READY, supported_versions=VERSIONS)
+        self.args = type("A", (), {
+            "repo": str(repo), "state_dir": str(state),
+            "profile": "default", "board": None, "actor": None,
+            "request": "apr-unknown", "reason": None})()
+        self.operator = mock.Mock(name="operator-remote")
+        self.operator.repository_identity.return_value = {
+            "repo_id": self.eff["identity"]["repo_id"], "full_name": "o/r"}
+        self.operator.actor_identity.return_value = {"login": "luongnv89"}
+        self.publication = mock.Mock(name="publication-remote")
+        self.publication.actor_identity.return_value = {
+            "login": "factory-bot"}
+        self.constructed = []
+
+        def construct(*a, **kw):
+            self.constructed.append(
+                (kw, PUBLICATION_ENV in os.environ))
+            # Each build constructs the operator's remote first.
+            return self.operator if len(self.constructed) % 2 == 1 \
+                else self.publication
+        for patch in (
+                mock.patch.object(run_cli, "GhCliRemote",
+                                  side_effect=construct),
+                mock.patch.object(run_cli, "_preflight_readings",
+                                  return_value=READINGS),
+                mock.patch.dict(os.environ, {PUBLICATION_ENV: "tok-x"}),
+                mock.patch.dict(run_cli._CAPTURED_ENV, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_two_remotes_and_the_token_seam_reach_the_right_places(self):
+        driver = run_cli.build(self.args, recover=False)
+        self.assertIs(driver.remote, self.publication)
+        self.assertIs(driver.operator_remote, self.operator)
+        (op_kw, _), (pub_kw, _) = self.constructed
+        self.assertNotIn("token_ref", op_kw)
+        self.assertEqual(pub_kw["publication_login"], "factory-bot")
+        self.assertEqual(pub_kw["token_ref"], f"env:{PUBLICATION_ENV}")
+        self.assertEqual(pub_kw["environ"], {PUBLICATION_ENV: "tok-x"})
+        # The repository identity is read on the operator's remote.
+        self.operator.repository_identity.assert_called_once_with()
+        self.publication.repository_identity.assert_not_called()
+
+    def test_the_token_leaves_the_environment_before_any_remote(self):
+        """B1: popped right after the manifest loads, before any remote
+        or subprocess exists."""
+        run_cli.build(self.args, recover=False)
+        self.assertEqual([inherited for _, inherited in self.constructed],
+                         [False, False])
+        self.assertNotIn(PUBLICATION_ENV, os.environ)
+        # A second build in the same process still resolves it.
+        self.constructed.clear()
+        run_cli.build(self.args, recover=False)
+        self.assertEqual(self.constructed[1][0]["environ"],
+                         {PUBLICATION_ENV: "tok-x"})
+
+    def test_operator_commands_verify_on_the_token_less_remote(self):
+        """Q3: approve/reject read the operator's login, never the
+        publication identity."""
+        with contextlib.redirect_stdout(io.StringIO()):
+            run_cli._decide(self.args, "approve")
+        self.operator.actor_identity.assert_called_once_with()
+        self.publication.actor_identity.assert_not_called()
+        driver = run_cli.build(self.args, recover=False)
+        self.assertEqual(run_cli._verified_login(driver), "luongnv89")
+
+    def test_an_unreadable_operator_login_is_none(self):
+        self.operator.actor_identity.side_effect = RemoteError("down")
+        driver = run_cli.build(self.args, recover=False)
+        self.assertIsNone(run_cli._verified_login(driver))
+        self.publication.actor_identity.assert_not_called()
+
+    def test_no_declaration_builds_one_shared_remote(self):
+        manifest = Path(self.args.repo) / ".factory-kit.yml"
+        manifest.write_text(manifest.read_text(encoding="utf-8")
+                            .replace(PUBLICATION_BLOCK, ""))
+        eff = schema.load_manifest_file(manifest)
+        registration.RegistrationStore(
+            Path(self.args.state_dir) / "registrations.json").register(
+                eff, readiness=READY, supported_versions=VERSIONS)
+        driver = run_cli.build(self.args, recover=False)
+        self.assertEqual(len(self.constructed), 1)
+        self.assertIs(driver.remote, driver.operator_remote)
+        self.assertIn(PUBLICATION_ENV, os.environ)
 
 if __name__ == "__main__":
     unittest.main()

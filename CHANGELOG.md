@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Publication identity (#144, #146): an optional `publication` manifest
+  group names the GitHub machine account the factory publishes as
+  (`github_login`). Its credential is supplied as an approved secret
+  reference (`token`; only `env:` resolves today, and gh's own
+  `GH_TOKEN`/`GITHUB_TOKEN` names are refused). The login must not match
+  any `authorization.github_actors` entry. A manifest without the group
+  keeps its digests. When the group is declared:
+  - `factory-run` sends every kit write through a remote that runs under
+    that token alone, and operator commands still verify the operator's
+    own gh login.
+  - The broker authorizes kit writes with the new
+    `is_publication_authorized` check instead of the operator allowlist.
+  - An unresolvable or mismatched identity fails closed: the driver waits
+    with `actor-unresolved`.
+  - The login becomes the intake loop guard's `factory_actors`, compared
+    case-insensitively.
+
+  Preview writes still use the operator's or provider's credentials, and
+  GitHub App `[bot]` logins are not supported yet. See
+  `docs/decisions/credential-mechanism.md`.
 - Free security scanners as required checks (#80): a copy-in workflow,
   `.github/workflows/security.yml`, runs Gitleaks, Semgrep (OSS
   `p/default` pack, no login) and OSV-Scanner on every pull request, each

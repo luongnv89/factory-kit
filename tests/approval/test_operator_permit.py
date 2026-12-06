@@ -60,5 +60,20 @@ class OperatorPermitCase(unittest.TestCase):
                          "forged-actor")
 
 
+
+class PublicationIdentityPermitCase(unittest.TestCase):
+    """#144: the declared publication login never passes the operator
+    rule — operator_permit keys on github_actors, which validation keeps
+    it off."""
+
+    def test_the_publication_login_is_never_an_operator(self):
+        eff = effective("LuongNV89")
+        eff["publication"] = {"github_login": "factory-bot",
+                              "token": "env:FACTORY_KIT_PUBLICATION_TOKEN"}
+        self.assertEqual(
+            operator_permit(eff, "factory-bot", "factory-bot"),
+            "forged-actor")
+        self.assertIsNone(operator_permit(eff, "luongnv89", "luongnv89"))
+
 if __name__ == "__main__":
     unittest.main()
