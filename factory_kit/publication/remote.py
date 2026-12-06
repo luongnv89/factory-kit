@@ -643,6 +643,32 @@ class GhCliRemote(RemotePort):
                 "allow_rebase_merge":
                     bool(out.get("allow_rebase_merge"))}
 
+    def repository_permissions(self):
+        out = self._run([self.gh_bin, "api",
+                         f"repos/{self._identity['full_name']}"])
+        perms = out.get("permissions") if isinstance(out, dict) else None
+        if not isinstance(perms, dict):
+            raise RemoteError(
+                f"repos/{self._identity['full_name']} returned no "
+                "permissions for this credential")
+        return {key: bool(perms.get(key))
+                for key in ("admin", "maintain", "push", "triage", "pull")}
+
+    def token_scopes(self):
+        """The OAuth scopes GitHub reports for the credential (the
+        ``X-OAuth-Scopes`` header of ``gh api user``), sorted, or
+        ``None`` when the header is absent: a fine-grained token has no
+        scopes, only per-repository grants. Only the header block is
+        read, so a response body can never pose as a header."""
+        stdout = self._exec([self.gh_bin, "api", "--include", "user"])
+        head = re.split(r"\r?\n\r?\n", stdout, maxsplit=1)[0]
+        for line in head.splitlines()[1:]:
+            name, sep, value = line.partition(":")
+            if sep and name.strip().lower() == "x-oauth-scopes":
+                return sorted(s.strip() for s in value.split(",")
+                              if s.strip())
+        return None
+
     def actor_identity(self):
         """The credential's login as GitHub reports it. On a tokened
         remote (#144) it fails closed — :class:`RemoteError`, never the
