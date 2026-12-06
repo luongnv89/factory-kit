@@ -49,6 +49,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -57,8 +58,10 @@ from factory_kit.config import flow_extends, yamlmini
 from factory_kit.config.paths import profile_state_dir
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (ConfigError, FlowBaseError,
-                                       load_manifest_file)
+                                       load_manifest_file,
+                                       publication_identity)
 from factory_kit.durable.store import IntakeStore
+from factory_kit.publication.credentials import env_ref_name
 from factory_kit.publication.remote import GhCliRemote, RemoteError
 
 from . import apply as apply_mod
@@ -241,6 +244,19 @@ def cmd_apply(args):
     return 0 if not result["effective_diff"] else 1
 
 
+def _capture_publication_env(publication):
+    """Move the publication token's ``env:`` variable out of
+    ``os.environ`` into a private mapping before readiness collects, so
+    no probe it spawns (Hermes, Vercel, the operator's gh) inherits the
+    token; only the publication probe reads it from the mapping. The
+    run CLI does the same before it starts any subprocess."""
+    captured = {}
+    name = env_ref_name((publication or {}).get("token"))
+    if name is not None and name in os.environ:
+        captured[name] = os.environ.pop(name)
+    return captured
+
+
 def cmd_readiness(args):
     state_dir = _state_dir(args)
     failure = _fetch_flow_base(args.repo, _manifest_path(args), state_dir)
@@ -273,12 +289,16 @@ def cmd_readiness(args):
     registration_store = RegistrationStore(_registrations_path(args))
     collector = None
     if readings is None:
+        publication_environ = _capture_publication_env(
+            publication_identity(effective))
+
         def collector():
             return readiness_mod.collect_readings(
                 repo=args.repo_name,
                 hermes_bin=args.hermes_bin,
                 hermes_home=args.hermes_home,
-                effective=effective, repo_root=args.repo)
+                effective=effective, repo_root=args.repo,
+                publication_environ=publication_environ)
     report = readiness_mod.run_setup_checked(
         project_id=effective["identity"]["repo_id"],
         effective=effective,
