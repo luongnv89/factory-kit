@@ -194,6 +194,76 @@ class TestReadFileAt(unittest.TestCase):
                          ["file-read", "file-read"])
 
 
+class TestReadPrReviews(unittest.TestCase):
+    """#147 — the PR reviews the github-review approval channel reads,
+    paginated through the runner seam; no network."""
+
+    ROWS = [
+        {"id": 901, "login": "luongnv89", "state": "APPROVED",
+         "commit_id": SHA, "submitted_at": "2026-12-06T10:00:05Z"},
+        {"id": 902, "login": "Mallory-X", "state": "changes_requested",
+         "commit_id": SHA, "submitted_at": "2026-12-06T10:01:00Z"},
+        {"id": 903, "login": "luongnv89", "state": "PENDING",
+         "commit_id": SHA, "submitted_at": None},
+    ]
+
+    def _runner(self, stdout, returncode=0, stderr=""):
+        calls = []
+
+        def run(argv, cwd=None, timeout=None):
+            calls.append([str(a) for a in argv])
+            return Proc(stdout, stderr, returncode)
+        run.calls = calls
+        return run
+
+    def test_reads_paginated_reviews_and_drops_pending(self):
+        runner = self._runner("".join(json.dumps(r) + "\n"
+                                      for r in self.ROWS))
+        reviews = GhCliRemote(REPO_ID, REPO, runner=runner) \
+            .read_pr_reviews("17")
+        self.assertEqual(reviews, [
+            {"id": "901", "login": "luongnv89", "state": "APPROVED",
+             "commit_id": SHA, "submitted_at": "2026-12-06T10:00:05Z"},
+            {"id": "902", "login": "Mallory-X",
+             "state": "CHANGES_REQUESTED", "commit_id": SHA,
+             "submitted_at": "2026-12-06T10:01:00Z"}])
+        argv = runner.calls[0]
+        self.assertEqual(argv[:3], ["gh", "api",
+                                    f"repos/{REPO}/pulls/17/reviews"])
+        self.assertIn("--paginate", argv)
+        jq = argv[argv.index("--jq") + 1]
+        for field in (".id", ".user.login", ".state", ".commit_id",
+                      ".submitted_at"):
+            self.assertIn(field, jq)
+
+    def test_an_unreadable_answer_is_a_remote_error(self):
+        for label, runner in (
+                ("gh failed", self._runner("", 1, "HTTP 502")),
+                ("not json", self._runner("not json\n")),
+                ("no id", self._runner(json.dumps(
+                    {"login": "luongnv89", "state": "APPROVED"}) + "\n"))):
+            with self.subTest(label):
+                with self.assertRaises(RemoteError):
+                    GhCliRemote(REPO_ID, REPO, runner=runner) \
+                        .read_pr_reviews(17)
+
+    def test_scripted_remote_serves_its_reviews_map(self):
+        remote = ScriptedRemote(REPO_ID, REPO)
+        remote.reviews["17"] = [
+            {"id": "901", "login": "luongnv89", "state": "APPROVED",
+             "commit_id": SHA, "submitted_at": "2026-12-06T10:00:05Z"},
+            {"id": "903", "login": "luongnv89", "state": "PENDING",
+             "commit_id": SHA, "submitted_at": None}]
+        self.assertEqual([r["id"] for r in remote.read_pr_reviews(17)],
+                         ["901"])
+        self.assertEqual(remote.read_pr_reviews(18), [])
+        remote.faults["pr-reviews"] = "raise"
+        with self.assertRaises(RemoteError):
+            remote.read_pr_reviews(17)
+        self.assertEqual([c["op"] for c in remote.calls],
+                         ["pr-reviews"] * 3)
+
+
 MARKER = "<!-- factory-kit:triage v1 -->"
 BODY = MARKER + "\n### factory-kit triage\n"
 

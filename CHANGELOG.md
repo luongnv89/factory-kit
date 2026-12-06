@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- GitHub PR review approval channel (#147): `github-review` in
+  `endpoint.merge.approval_channels`, accepted only beside a declared
+  `publication` identity. While a request is awaiting, the driver reads
+  the PR's reviews. An approving review by an allowlisted operator on
+  the request's head, submitted after the request was issued, approves
+  it once. The approval lapse recheck now tells this channel apart from
+  `operator-cli`. See `docs/recipes/live-driver.md`.
 - Publication identity (#144, #146): an optional `publication` manifest
   group names the GitHub machine account the factory publishes as
   (`github_login`). Its credential is supplied as an approved secret

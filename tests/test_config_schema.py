@@ -1097,6 +1097,38 @@ class PublicationIdentityTests(unittest.TestCase):
         self.assertEqual(
             schema.factory_actors(schema.load_manifest_file(MANIFEST)), ())
 
+    def test_github_review_channel_needs_a_publication_identity(self):
+        """#147 AC3: the channel validates only beside a declared
+        publication identity; the error names the channel entry."""
+        raw = load_valid()
+        raw["endpoint"]["merge"]["approval_channels"] = [
+            "operator-cli", "github-review"]
+        with self.assertRaises(schema.ConfigError) as ctx:
+            schema.validate(raw)
+        problems = ctx.exception.problems
+        self.assertEqual(paths(problems),
+                         {"endpoint.merge.approval_channels[1]"})
+        self.assertIn("publication", problems[0]["message"])
+
+        declared = publication_raw()
+        declared["endpoint"]["merge"]["approval_channels"] = [
+            "github-review"]
+        effective = schema.validate(declared)
+        self.assertEqual(
+            effective["endpoint"]["merge"]["approval_channels"],
+            ["github-review"])
+
+    def test_adding_the_channel_keeps_unlisted_manifests_digests(self):
+        """#147: a manifest that does not list the new channel keeps its
+        digests byte for byte."""
+        self.assertIn("github-review", schema.APPROVAL_CHANNELS)
+        self.assertEqual(schema.APPROVAL_CHANNELS[:1], ("telegram",))
+        effective = schema.load_manifest_file(MANIFEST)
+        self.assertEqual(schema.effective_digest(effective),
+                         REFERENCE_EFFECTIVE_DIGEST)
+        self.assertEqual(schema.policy_digest(effective),
+                         REFERENCE_POLICY_DIGEST)
+
     def test_factory_actors_never_returns_an_operator(self):
         """The backstop behind validation: an effective config that
         somehow pairs an operator login with the group yields nothing."""

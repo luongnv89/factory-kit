@@ -150,8 +150,11 @@ def _finding_line(f):
 def approval_message(*, repository, pr_number, pr_url, pr_title,
                      summary_lines, head_sha, checks, preview_url,
                      review_verdict, findings, expires_iso,
-                     expires_in_min, approve_command, reject_command):
-    """The one ready-to-approve message for an approval request."""
+                     expires_in_min, approve_command, reject_command,
+                     github_review=False):
+    """The one ready-to-approve message for an approval request.
+    ``github_review`` adds the GitHub PR review route when that
+    approval channel is offered (#147)."""
     findings = list(findings or [])
     lines = [
         f"Ready to approve: {_one_line(repository, 100)} PR "
@@ -175,6 +178,10 @@ def approval_message(*, repository, pr_number, pr_url, pr_title,
     lines.append(expiry)
     lines.append(f"Approve: {_one_line(approve_command, 400)}")
     lines.append(f"Reject: {_one_line(reject_command, 400)}")
+    if github_review:
+        lines.append(f"Or approve the PR on GitHub at head "
+                     f"{_one_line(head_sha, 64)} as an allowlisted "
+                     f"operator.")
     lines.append("Approve or reject from the operator CLI; chat replies "
                  "are not read.")
     return sanitize_body("\n".join(lines))

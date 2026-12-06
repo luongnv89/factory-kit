@@ -124,6 +124,34 @@ def _err_tail(exc):
     return text[:200]
 
 
+def _standing_approvals(reviews):
+    """Each reviewer's standing approval on a PR, oldest first (#147).
+    A reviewer's latest review counts, by submission time then id, so a
+    later changes-requested or dismissed review withdraws an earlier
+    approval. A ``COMMENTED`` review is skipped: on GitHub it leaves
+    the reviewer's verdict as it was. Rows with no numeric id, login or
+    commit are dropped; the approval service records any other
+    malformed review once per request."""
+    latest = {}
+    for review in reviews or ():
+        if not isinstance(review, dict) or \
+                not str(review.get("id") or "").isdigit() or \
+                not review.get("login") or not review.get("commit_id"):
+            continue
+        if str(review.get("state") or "").upper() == "COMMENTED":
+            continue
+        at = _iso_to_epoch(review.get("submitted_at"))
+        if at == float("-inf"):
+            continue
+        key = str(review["login"]).casefold()
+        rank = (at, int(review["id"]))
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (rank, review)
+    return [review for rank, review in sorted(latest.values(),
+                                              key=lambda e: e[0])
+            if str(review.get("state") or "").upper() == "APPROVED"]
+
+
 
 def _plan_binding_reader(issue_source, intake):
     """The lane's ``plan_binding`` seam (#107): observe the issue and
@@ -935,15 +963,59 @@ class Driver:
                                   f"expiring — re-smoked the preview "
                                   f"and requested a fresh approval")
                         self._present_approval(work, req)
+            current = self.store.live_approval_request(work_key)
+            if current is not None and current["state"] == "awaiting" \
+                    and self._github_review_offered():
+                approved = self._approve_from_reviews(work, current,
+                                                      stages)
+                if approved is not None:
+                    ctx["live"] = approved
+                    return True
             # Every awaiting tick, not only a fresh mint (#86): a crash
             # between the request commit and the send still yields the
             # message — the outbox rows make it once per chat.
-            current = self.store.live_approval_request(work_key)
             if current is not None and current["state"] == "awaiting":
                 self._notify_approval(work, current["request_id"])
             return False
         ctx["live"] = live
         return True
+
+    def _github_review_offered(self):
+        """The github-review approval channel (#147) is offered only when
+        the manifest enables it and declares a publication identity —
+        otherwise no PR review is ever read."""
+        return "github-review" in schema.approval_channels(
+            self.effective) and \
+            schema.publication_identity(self.effective) is not None
+
+    def _approve_from_reviews(self, work, request, stages):
+        """Hand each standing approving review on the request's PR to
+        the approval service (#147); the first one it accepts approves
+        the request. Returns the approved request row, or ``None``.
+        Any failure, a GitHub read included, decides nothing this tick:
+        it is logged and the request keeps awaiting."""
+        work_key = work["work_key"]
+        try:
+            reviews = self.remote.read_pr_reviews(request["pr_number"])
+            for review in _standing_approvals(reviews):
+                out = self.services.approval.decide_github_review(
+                    request_id=request["request_id"], review=review)
+                if out.get("outcome") == "approved":
+                    stages.append({"stage": "approval",
+                                   "outcome": "approved",
+                                   "channel": "github-review",
+                                   "request_id": request["request_id"]})
+                    self._log(f"{work_key}: approved by GitHub review "
+                              f"{review['id']} from {review['login']}")
+                    return self.store.get_approval_request(
+                        request["request_id"])
+                if out.get("outcome") == "denied":
+                    self._log(f"{work_key}: GitHub review {review['id']} "
+                              f"denied {out.get('reason')}")
+        except Exception as exc:
+            self._log(f"{work_key}: GitHub reviews not read "
+                      f"({type(exc).__name__}: {_err_tail(exc)})")
+        return None
 
     def _stage_merge(self, ctx, stages):
         """(g) — the guarded merge owner; a smoke-age denial re-smokes
@@ -1194,6 +1266,10 @@ class Driver:
                   f"--repo {self.repo} --request {req['request_id']}")
         self._log(f"  reject:  python3 -m factory_kit.run reject "
                   f"--repo {self.repo} --request {req['request_id']}")
+        if self._github_review_offered():
+            head = presentation.get("head_sha") or "the verified head"
+            self._log(f"  or approve the PR on GitHub at head {head} as "
+                      f"an allowlisted operator")
         self._notify_approval(work, req["request_id"])
 
     def _notify_approval(self, work, request_id):
@@ -1271,7 +1347,8 @@ class Driver:
             approve_command=f"python3 -m factory_kit.run approve "
                             f"--repo {self.repo} --request {request_id}",
             reject_command=f"python3 -m factory_kit.run reject "
-                           f"--repo {self.repo} --request {request_id}")
+                           f"--repo {self.repo} --request {request_id}",
+            github_review=self._github_review_offered())
 
     def _notify_parks(self, work_keys=None, *, report=None):
         """The one park-notification path (#86): every parked work of

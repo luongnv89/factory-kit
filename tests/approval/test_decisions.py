@@ -34,6 +34,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -1208,6 +1209,278 @@ class TestOperatorChannelDisabled(ApprovalFixture):
             host="operator-box")
         self.assertEqual(out["outcome"], "denied")
         self.assertEqual(out["reason"], "channel-not-enabled")
+
+
+# ---------------------------------------------------------------------------
+# github-review channel — an approving PR review by an allowlisted
+# operator (endpoint.merge.approval_channels entry "github-review", #147)
+# ---------------------------------------------------------------------------
+
+#: The publication identity the channel needs (#144) — never an operator.
+PUBLICATION = {"github_login": "factory-bot",
+               "token": "env:FACTORY_KIT_PUBLICATION_TOKEN"}
+#: A fixed issuance stamp with milliseconds, as the store writes it, so
+#: the same-second rule is exercised on both sides deterministically.
+ISSUED_AT = "2026-12-06T10:00:00.250+00:00"
+
+
+def review_effective(channels, publication=True):
+    eff = effective()
+    eff["endpoint"]["merge"]["approval_channels"] = list(channels)
+    if publication:
+        eff["publication"] = dict(PUBLICATION)
+    return eff
+
+
+class GithubReviewFixture(ApprovalFixture):
+    CHANNELS = ["github-review"]
+    PUBLICATION = True
+
+    def _effective(self):
+        return review_effective(self.CHANNELS, self.PUBLICATION)
+
+    def _request_at(self, work_key, issued=ISSUED_AT):
+        with mock.patch("factory_kit.approval.service._utcnow",
+                        return_value=issued):
+            out = self._request(work_key)
+        self.assertEqual(out["outcome"], "requested", out)
+        self.assertEqual(
+            self.store.get_approval_request(out["request_id"])
+            ["issued_at"], issued)
+        return out["request_id"]
+
+    @staticmethod
+    def _review(review_id="901", login="luongnv89", state="APPROVED",
+                commit=HEAD_A, at="2026-12-06T10:00:05Z"):
+        return {"id": review_id, "login": login, "state": state,
+                "commit_id": commit, "submitted_at": at}
+
+    def _decide(self, request_id, **kw):
+        return self.approval.decide_github_review(
+            request_id=request_id, review=self._review(**kw))
+
+    def _granted(self):
+        work_key = self._ready()
+        req = self._request_at(work_key)
+        self.assertEqual(self._decide(req)["outcome"], "approved")
+        return req
+
+    def _assert_revoked(self, req):
+        report = self.approval.sweep()
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "invalidated")
+        self.assertEqual([h["reason"] for h in report["invalidated"]],
+                         ["actor-revoked"])
+
+
+class TestGithubReviewChannel(GithubReviewFixture):
+    """``decide_github_review``: authority proven by an approving review
+    on the request's head, submitted after issuance, used once."""
+
+    def test_approving_review_on_current_head_grants(self):
+        """AC1: an allowlisted operator's approving review on the
+        current head satisfies the request."""
+        work_key = self._ready()
+        req = self._request_at(work_key)
+        out = self._decide(req)
+        self.assertEqual(out["outcome"], "approved", out)
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "approved")
+        rows = self.store.approval_decision_rows(req)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["actor_ref"], "github:luongnv89")
+        self.assertEqual(rows[0]["chat_ref"], "github-review:901")
+        self.assertEqual(rows[0]["outcome"], "accepted")
+        self.assertEqual(self.approval.consume(req)["outcome"],
+                         "consumed")
+
+    def test_case_differing_login_records_allowlisted_spelling(self):
+        work_key = self._ready()
+        req = self._request_at(work_key)
+        self.assertEqual(self._decide(req, login="LuongNV89")["outcome"],
+                         "approved")
+        rows = self.store.approval_decision_rows(req)
+        self.assertEqual(rows[0]["actor_ref"], "github:luongnv89")
+        self.assertIn(req, self.approval.sweep()["kept"])
+
+    def test_review_before_or_in_the_issuing_second_is_rejected(self):
+        """AC2: a review submitted before the request was issued — or in
+        its issuing second, which GitHub's second precision cannot
+        order — grants nothing; the next second does."""
+        work_key = self._ready()
+        req = self._request_at(work_key)
+        for review_id, at in (("801", "2026-12-06T09:59:59Z"),
+                              ("802", "2026-12-06T10:00:00Z")):
+            with self.subTest(at=at):
+                out = self._decide(req, review_id=review_id, at=at)
+                self.assertEqual(out["outcome"], "denied")
+                self.assertEqual(out["reason"], "review-before-request")
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "awaiting")
+        out = self._decide(req, review_id="803",
+                           at="2026-12-06T10:00:01Z")
+        self.assertEqual(out["outcome"], "approved", out)
+
+    def test_reused_review_is_rejected_on_another_request(self):
+        """AC2: one review grants one request — the same review id
+        presented to a second request on the same head is refused."""
+        first = self._request_at(self._ready(issue=42))
+        second = self._request_at(self._ready(issue=43))
+        self.assertEqual(self._decide(first)["outcome"], "approved")
+        out = self._decide(second)
+        self.assertEqual(out["outcome"], "denied")
+        self.assertEqual(out["reason"], "review-reused")
+        self.assertEqual(
+            self.store.get_approval_request(second)["state"], "awaiting")
+        self.assertEqual(
+            self._decide(second, review_id="902")["outcome"], "approved")
+
+    def test_review_on_another_head_is_rejected(self):
+        req = self._request_at(self._ready())
+        out = self._decide(req, commit=HEAD_B)
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "review-wrong-head"))
+
+    def test_reviewer_off_the_allowlist_is_rejected(self):
+        req = self._request_at(self._ready())
+        out = self._decide(req, login="mallory")
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "forged-actor"))
+        self.assertEqual(
+            self.store.approval_decision_rows(req)[0]["actor_ref"],
+            "github:mallory")
+
+    def test_publication_login_review_is_self_review(self):
+        req = self._request_at(self._ready())
+        for i, login in enumerate(("factory-bot", "Factory-Bot")):
+            with self.subTest(login=login):
+                out = self._decide(req, review_id=f"70{i}", login=login)
+                self.assertEqual((out["outcome"], out.get("reason")),
+                                 ("denied", "self-review"))
+
+    def test_a_review_that_is_not_an_approval_grants_nothing(self):
+        req = self._request_at(self._ready())
+        for i, state in enumerate(("CHANGES_REQUESTED", "COMMENTED",
+                                   "DISMISSED")):
+            with self.subTest(state=state):
+                out = self._decide(req, review_id=f"60{i}", state=state)
+                self.assertEqual((out["outcome"], out.get("reason")),
+                                 ("denied", "review-not-approved"))
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "awaiting")
+
+    def test_a_malformed_review_is_rejected(self):
+        req = self._request_at(self._ready())
+        for label, kw in (("no id", {"review_id": ""}),
+                          ("id not numeric", {"review_id": "9x"}),
+                          ("bad login", {"login": "bad login"}),
+                          ("no commit", {"review_id": "401",
+                                         "commit": None}),
+                          ("no zone", {"review_id": "402",
+                                       "at": "2026-12-06T10:00:05"}),
+                          ("not a time", {"review_id": "403",
+                                          "at": "soon"})):
+            with self.subTest(label):
+                out = self._decide(req, **kw)
+                self.assertEqual((out["outcome"], out.get("reason")),
+                                 ("denied", "malformed-review"))
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "awaiting")
+
+    def test_a_malformed_review_read_again_writes_one_row(self):
+        req = self._request_at(self._ready())
+        bot = {"review_id": "502", "login": "github-actions[bot]"}
+        self.assertEqual(self._decide(req, **bot)["reason"],
+                         "malformed-review")
+        self.assertEqual(self._decide(req, **bot)["outcome"], "duplicate")
+        rows = [r for r in self.store.approval_decision_rows(req)
+                if r["chat_ref"] == "github-review:502"]
+        self.assertEqual([(r["reason"], r["actor_ref"]) for r in rows],
+                         [("malformed-review", "-")])
+
+    def test_unknown_request_is_rejected(self):
+        out = self._decide("apr-000000000000")
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "unknown-request"))
+
+    def test_a_stale_review_read_again_writes_one_row(self):
+        """The driver re-reads reviews every tick: the same review on
+        the same request is recorded once, then reported duplicate."""
+        req = self._request_at(self._ready())
+        stale = {"review_id": "501", "at": "2026-12-06T09:00:00Z"}
+        first = self._decide(req, **stale)
+        self.assertEqual(first["reason"], "review-before-request")
+        for _ in range(2):
+            again = self._decide(req, **stale)
+            self.assertEqual(again["outcome"], "duplicate")
+            self.assertEqual(again["reason"], "review-before-request")
+        rows = [r for r in self.store.approval_decision_rows(req)
+                if r["chat_ref"] == "github-review:501"]
+        self.assertEqual(len(rows), 1)
+
+    def test_grant_survives_sweep_without_operator_cli(self):
+        """The lapse recheck is channel-aware: a github-review grant
+        does not need operator-cli in the channel set."""
+        self.assertNotIn("operator-cli",
+                         self.eff["endpoint"]["merge"]["approval_channels"])
+        req = self._granted()
+        report = self.approval.sweep()
+        self.assertIn(req, report["kept"])
+        self.assertEqual(
+            self.store.get_approval_request(req)["state"], "approved")
+
+    def test_grant_lapses_when_the_channel_is_removed(self):
+        req = self._granted()
+        self.eff["endpoint"]["merge"]["approval_channels"] = ["telegram"]
+        self._assert_revoked(req)
+
+    def test_grant_lapses_when_the_publication_identity_is_removed(self):
+        req = self._granted()
+        del self.eff["publication"]
+        self._assert_revoked(req)
+
+    def test_grant_lapses_when_the_reviewer_leaves_the_allowlist(self):
+        req = self._granted()
+        self.eff["authorization"]["github_actors"] = []
+        self._assert_revoked(req)
+
+
+class TestGithubReviewChannelNotEnabled(GithubReviewFixture):
+    CHANNELS = ["telegram", "operator-cli"]
+
+    def test_channel_not_enabled_denied(self):
+        req = self._request_at(self._ready())
+        out = self._decide(req)
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "channel-not-enabled"))
+
+
+class TestGithubReviewWithoutPublication(GithubReviewFixture):
+    """Validation refuses this manifest; the service fails closed on an
+    effective config that reaches it anyway."""
+    PUBLICATION = False
+
+    def test_no_publication_identity_denied(self):
+        req = self._request_at(self._ready())
+        out = self._decide(req)
+        self.assertEqual((out["outcome"], out.get("reason")),
+                         ("denied", "no-publication-identity"))
+
+
+class TestOperatorGrantBesideGithubReview(GithubReviewFixture):
+    """The operator-cli lapse rule is unchanged by the new channel."""
+    CHANNELS = ["operator-cli", "github-review"]
+
+    def test_operator_grant_lapses_when_operator_cli_is_removed(self):
+        req = self._request_at(self._ready())
+        out = self.approval.decide_operator(
+            request_id=req, github_login="luongnv89",
+            verified_login="luongnv89", verdict="approve",
+            host="operator-box")
+        self.assertEqual(out["outcome"], "approved")
+        self.eff["endpoint"]["merge"]["approval_channels"] = [
+            "github-review"]
+        self._assert_revoked(req)
 
 
 if __name__ == "__main__":

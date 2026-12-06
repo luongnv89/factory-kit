@@ -3796,6 +3796,15 @@ class IntakeStore:
             " ORDER BY rowid DESC LIMIT 1", (command_id,)).fetchone()
         return self._approval_decision_row(row)
 
+    def find_decisions_by_chat(self, chat_ref):
+        """Every decision row recorded under ``chat_ref``, oldest first
+        — the github-review channel's per-review lookup (#147): one
+        review id is one chat reference across every request."""
+        rows = self._q(
+            "SELECT * FROM approval_decisions WHERE chat_ref=?"
+            " ORDER BY rowid", (chat_ref,)).fetchall()
+        return [self._approval_decision_row(row) for row in rows]
+
     def approval_decision_rows(self, request_id=None, work_key=None):
         rows = self._rows("approval_decisions")
         if request_id is not None:

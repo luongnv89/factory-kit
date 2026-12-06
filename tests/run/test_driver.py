@@ -27,6 +27,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from unittest import mock
 from pathlib import Path
 
@@ -178,8 +179,8 @@ class DriverWorld(unittest.TestCase):
         self.clock = [time.time()]
         self.logs = []
         self.eff = self._effective()
-        self.eff["endpoint"]["merge"]["approval_channels"] = [
-            "telegram", "operator-cli"]
+        self.eff["endpoint"]["merge"]["approval_channels"] = list(
+            self.CHANNELS)
         self.repo_id = self.eff["identity"]["repo_id"]
         self.full_name = (f"{self.eff['identity']['owner']}/"
                           f"{self.eff['identity']['name']}")
@@ -224,6 +225,7 @@ class DriverWorld(unittest.TestCase):
                              now=self._now, log=self.logs.append)
 
     VERSIONS = VERSIONS
+    CHANNELS = ("telegram", "operator-cli")
 
     def _effective(self):
         return schema.load_manifest_file(MANIFEST)
@@ -1973,6 +1975,154 @@ class TestNoPublicationIdentity(DriverWorld):
                                    "outcome": "waiting",
                                    "reason": "actor-unresolved"}])
         self.assertEqual(self.store.intent_rows(work_key), [])
+
+
+def _review(review_id, live, *, after_s=1, login="luongnv89",
+            state="APPROVED"):
+    """A review row on the request's PR, submitted ``after_s`` whole
+    seconds past the second the request was issued in (#147)."""
+    issued = datetime.fromisoformat(live["issued_at"]).replace(
+        microsecond=0)
+    at = issued + timedelta(seconds=after_s)
+    return {"id": review_id, "login": login, "state": state,
+            "commit_id": live["head_sha"],
+            "submitted_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+class GithubReviewDriverWorld(PublicationDriverWorld):
+    """A publication identity plus the github-review channel (#147)."""
+    CHANNELS = ("operator-cli", "github-review")
+
+    def setUp(self):
+        super().setUp()
+        if schema.publication_identity(self.eff) is not None:
+            self.remote.actor_login = "factory-bot"
+
+    def _to_awaiting(self):
+        work_key = self._accept(42)
+        self.driver.tick()
+        self.remote.checks[self._head(work_key)] = list(GREEN)
+        self.driver.tick()
+        live = self.services.approval.status(work_key)["live_request"]
+        assert live is not None and live["state"] == "awaiting", live
+        return work_key, live
+
+    def _review_rows(self, live):
+        return [r for r in self.store.approval_decision_rows(
+            live["request_id"])
+            if str(r["chat_ref"]).startswith("github-review:")]
+
+    def _review_reads(self):
+        return [c for c in self.remote.calls if c["op"] == "pr-reviews"]
+
+    def _state(self, live):
+        return self.store.get_approval_request(live["request_id"])["state"]
+
+
+class TestGithubReviewApproval(GithubReviewDriverWorld):
+
+    def test_an_approving_review_approves_and_merges(self):
+        """AC1: an allowlisted operator's approving review on the
+        current head approves the request on the next tick, and the
+        merge follows in the same tick."""
+        work_key, live = self._to_awaiting()
+        self.assertTrue(any(
+            f"approve the PR on GitHub at head {live['head_sha']}" in line
+            for line in self.logs), self.logs)
+        self.remote.reviews[live["pr_number"]] = [_review("901", live)]
+        self.driver.tick()
+        rows = self._review_rows(live)
+        self.assertEqual([(r["outcome"], r["chat_ref"], r["actor_ref"])
+                          for r in rows],
+                         [("accepted", "github-review:901",
+                           "github:luongnv89")])
+        self.assertEqual(self._state(live), "consumed")
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "completed")
+
+    def test_a_later_changes_requested_review_withdraws_the_approval(self):
+        work_key, live = self._to_awaiting()
+        reads = len(self._review_reads())
+        self.remote.reviews[live["pr_number"]] = [
+            _review("901", live, after_s=1),
+            _review("902", live, after_s=2, state="CHANGES_REQUESTED")]
+        self.driver.tick()
+        self.assertEqual(len(self._review_reads()), reads + 1)
+        self.assertEqual(self._review_rows(live), [])
+        self.assertEqual(self._state(live), "awaiting")
+
+    def test_a_dismissed_approval_grants_nothing(self):
+        """GitHub turns a dismissed approval's state to DISMISSED."""
+        work_key, live = self._to_awaiting()
+        self.remote.reviews[live["pr_number"]] = [
+            _review("901", live, state="DISMISSED")]
+        self.driver.tick()
+        self.assertEqual(self._review_rows(live), [])
+        self.assertEqual(self._state(live), "awaiting")
+
+    def test_a_bot_approval_is_recorded_once(self):
+        """A reviewer login no operator can have is denied once per
+        request, not on every tick."""
+        work_key, live = self._to_awaiting()
+        self.remote.reviews[live["pr_number"]] = [
+            _review("901", live, login="github-actions[bot]")]
+        for _ in range(3):
+            self.driver.tick()
+        self.assertEqual([r["reason"] for r in self._review_rows(live)],
+                         ["malformed-review"])
+        self.assertEqual(self._state(live), "awaiting")
+
+    def test_a_later_comment_leaves_the_approval_standing(self):
+        work_key, live = self._to_awaiting()
+        self.remote.reviews[live["pr_number"]] = [
+            _review("901", live, after_s=1),
+            _review("902", live, after_s=2, state="COMMENTED")]
+        self.driver.tick()
+        self.assertEqual([r["chat_ref"] for r in self._review_rows(live)],
+                         ["github-review:901"])
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "completed")
+
+    def test_an_unreadable_review_list_decides_nothing(self):
+        work_key, live = self._to_awaiting()
+        reads = len(self._review_reads())
+        self.remote.reviews[live["pr_number"]] = [_review("901", live)]
+        self.remote.faults["pr-reviews"] = "raise"
+        self.driver.tick()
+        self.assertEqual(len(self._review_reads()), reads + 1)
+        self.assertEqual(self._review_rows(live), [])
+        self.assertEqual(self._state(live), "awaiting")
+        self.assertTrue(any("GitHub reviews not read" in line
+                            for line in self.logs), self.logs)
+
+
+class TestGithubReviewNotOffered(GithubReviewDriverWorld):
+    """AC3: with the channel off, no PR review is read or offered."""
+    CHANNELS = ("telegram", "operator-cli")
+
+    def test_no_review_read_without_the_channel(self):
+        work_key, live = self._to_awaiting()
+        self.remote.reviews[live["pr_number"]] = [_review("901", live)]
+        self.driver.tick()
+        self.assertEqual(self._review_reads(), [])
+        self.assertEqual(self._state(live), "awaiting")
+        self.assertFalse(any("on GitHub" in line for line in self.logs))
+
+
+class TestGithubReviewWithoutPublication(GithubReviewDriverWorld):
+    """AC3: the channel listed without a publication identity (which
+    validation refuses) still reads no review."""
+
+    def _effective(self):
+        return schema.load_manifest_file(MANIFEST)
+
+    def test_no_review_read_without_a_publication_identity(self):
+        work_key, live = self._to_awaiting()
+        self.remote.reviews[live["pr_number"]] = [_review("901", live)]
+        self.driver.tick()
+        self.assertEqual(self._review_reads(), [])
+        self.assertEqual(self._state(live), "awaiting")
+        self.assertFalse(any("on GitHub" in line for line in self.logs))
 
 
 class TestPublicationBuild(unittest.TestCase):
