@@ -485,6 +485,48 @@ class TestPublicationTokenSeam(unittest.TestCase):
         remote = self._remote(runner, login="Factory-Bot")
         self.assertEqual(remote.actor_identity(), {"login": "factory-bot"})
 
+    def test_repository_permissions_read_the_role_under_the_token(self):
+        role = {"admin": False, "maintain": False, "push": True,
+                "triage": True, "pull": True}
+        runner = EnvRunner({"gh api": {"permissions": role,
+                                       "full_name": REPO}})
+        self.assertEqual(self._remote(runner).repository_permissions(),
+                         role)
+        call = runner.calls[0]
+        self.assertEqual(call["argv"], ["gh", "api", f"repos/{REPO}"])
+        self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_an_answer_without_permissions_is_a_remote_error(self):
+        for answer in ({"full_name": REPO}, [], {"permissions": None}):
+            with self.subTest(answer=answer):
+                runner = EnvRunner({"gh api": answer})
+                with self.assertRaises(RemoteError):
+                    self._remote(runner).repository_permissions()
+
+    def test_token_scopes_read_the_oauth_scopes_header(self):
+        head = ("HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n"
+                "X-Oauth-Scopes: repo, workflow, read:org\r\n\r\n")
+        runner = EnvRunner({"gh api": head + '{"login": "factory-bot"}'})
+        self.assertEqual(self._remote(runner).token_scopes(),
+                         ["read:org", "repo", "workflow"])
+        call = runner.calls[0]
+        self.assertEqual(call["argv"], ["gh", "api", "--include", "user"])
+        self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_an_empty_scopes_header_is_no_scopes(self):
+        runner = EnvRunner({"gh api": "HTTP/2.0 200 OK\n"
+                                      "X-Oauth-Scopes: \n\n{}"})
+        self.assertEqual(self._remote(runner).token_scopes(), [])
+
+    def test_no_scopes_header_is_none_even_if_the_body_names_one(self):
+        body = json.dumps({"login": "factory-bot",
+                           "bio": "x\nX-OAuth-Scopes: repo"})
+        runner = EnvRunner({"gh api": "HTTP/2.0 200 OK\r\n"
+                                      "Content-Type: application/json"
+                                      "\r\n\r\n" + body + "\n"
+                                      "X-OAuth-Scopes: repo\n"})
+        self.assertIsNone(self._remote(runner).token_scopes())
+
     def _checkout(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

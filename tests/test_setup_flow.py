@@ -19,6 +19,10 @@ network) into the state directory's cache, and ``readiness`` reaches
 ready. A base it cannot verify is a named not-ready blocker, and a
 ready registration stops being ready.
 
+A declared publication identity (#145, AC1/AC2) that does not
+authenticate, or lacks push, pull-request or merge permission, is a
+named not-ready blocker through the same CLI.
+
 Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/test_setup_flow.py
 """
@@ -27,6 +31,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -217,6 +222,12 @@ BASE = b"""flow:
 """
 
 
+PUBLICATION_VAR = "FACTORY_KIT_PUBLICATION_TOKEN"
+PUBLICATION = ("publication:\n"
+               "  github_login: factory-bot\n"
+               f"  token: \"env:{PUBLICATION_VAR}\"\n")
+
+
 def extends_manifest(revision=REVISION, data=BASE, extra=""):
     """The fixture manifest at schema 2, extending the base pinned at
     ``revision`` with ``data``'s digest."""
@@ -272,11 +283,11 @@ class FlowBaseSetupTests(unittest.TestCase):
                                  *self._setup_paths())
         self.assertEqual(code, 0, err)
 
-    def _readiness(self):
+    def _readiness(self, fixture="ready"):
         code, out, err = self._cli(
             "readiness", "--repo", str(self.repo),
             "--manifest", str(self.manifest),
-            "--readings", str(READINESS_FIXTURES / "ready.json"),
+            "--readings", str(READINESS_FIXTURES / f"{fixture}.json"),
             *self._setup_paths())
         return code, json.loads(out) if out else None, err
 
@@ -362,6 +373,46 @@ class FlowBaseSetupTests(unittest.TestCase):
         code, report, _ = self._readiness()
         self._blocked(code, report, "flow-base-invalid")
         self.assertIn("mallory", report["blockers"][0]["detail"])
+
+    def _declare_publication(self):
+        self.manifest.write_text(extends_manifest(extra=PUBLICATION),
+                                 encoding="utf-8")
+        self._plan_and_apply()
+
+    def test_an_unauthenticated_publication_identity_blocks(self):
+        """#145 AC1."""
+        self._declare_publication()
+        code, report, _ = self._readiness(
+            "publication-identity-unauthenticated")
+        self._blocked(code, report, "publication-identity-unauthenticated")
+
+    def test_a_publication_identity_without_write_access_blocks(self):
+        """#145 AC2."""
+        self._declare_publication()
+        code, report, _ = self._readiness(
+            "publication-identity-insufficient-permission")
+        self._blocked(code, report,
+                      "publication-identity-insufficient-permission")
+
+    def test_live_readiness_moves_the_token_out_of_the_environment(self):
+        """#145: the probes readiness spawns never inherit the
+        publication token; only the publication reading gets it."""
+        self._declare_publication()
+        seen = {}
+
+        def collect(**kw):
+            seen.update(kw, inherited=PUBLICATION_VAR in os.environ)
+            return readings()
+        with mock.patch.dict(os.environ, {PUBLICATION_VAR: "tok-x"}), \
+                mock.patch.object(readiness, "collect_readings",
+                                  side_effect=collect):
+            code, _, err = self._cli(
+                "readiness", "--repo", str(self.repo),
+                "--manifest", str(self.manifest), *self._setup_paths())
+        self.assertEqual(code, 1, err)  # ready.json has no publication
+        self.assertFalse(seen["inherited"])
+        self.assertEqual(seen["publication_environ"],
+                         {PUBLICATION_VAR: "tok-x"})
 
     def test_without_a_registration_nothing_is_registered(self):
         self.manifest.write_text(extends_manifest(BUMPED),
