@@ -50,6 +50,7 @@ __all__ = [
     "preview_required",
     "SUPPORTED_MERGE_METHODS",
     "APPROVAL_CHANNELS",
+    "approval_channels",
     "DEFAULT_CLAIM",
     "CLAIM_LABEL_RE",
     "claim_settings",
@@ -286,9 +287,12 @@ _SUB_KEYS = {
 #: The approval decision channels a manifest may enable (Task 3.2 +
 #: operator-CLI addition). ``telegram`` is the original decision
 #: transport; ``operator-cli`` authorizes a verified GitHub actor
-#: deciding from the local driver CLI. The effective set is inside the
-#: policy digest, so enabling a channel rekeys every contract.
-APPROVAL_CHANNELS = ("telegram", "operator-cli")
+#: deciding from the local driver CLI; ``github-review`` (#147) takes an
+#: approving PR review by an allowlisted operator, and needs a declared
+#: ``publication`` identity so the reviewer is never the PR's author.
+#: The effective set is inside the policy digest, so enabling a channel
+#: rekeys every contract. The first entry is the default set.
+APPROVAL_CHANNELS = ("telegram", "operator-cli", "github-review")
 
 #: The issue claim (#83): the label the lane puts on an issue while it
 #: works on it, and whether it keeps one status comment there. The label
@@ -754,6 +758,28 @@ def _v_publication_distinct(problems, raw):
                  "factory publishes under its own identity")
 
 
+def _v_github_review_channel(problems, raw):
+    """The ``github-review`` approval channel needs a declared
+    ``publication`` identity (#147): without one the operator's own
+    credential opens the PR, and GitHub never lets an author approve
+    their own PR. Runs on the raw manifest because the rule spans two
+    groups; malformed groups are left to their own validators."""
+    if raw.get("publication") is not None:
+        return
+    endpoint = raw.get("endpoint")
+    merge = endpoint.get("merge") if isinstance(endpoint, dict) else None
+    channels = merge.get("approval_channels") \
+        if isinstance(merge, dict) else None
+    if not isinstance(channels, list):
+        return
+    for i, item in enumerate(channels):
+        if item == "github-review":
+            _err(problems, f"endpoint.merge.approval_channels[{i}]",
+                 "github-review needs a declared publication identity — "
+                 "add the publication group so the factory opens PRs as "
+                 "its own login and an operator can approve them")
+
+
 def _v_review(problems, node):
     """The optional ``review`` group (#85): repo-reviewed rules for the
     independent review. ``path_rules`` is an id-keyed map because
@@ -1025,6 +1051,7 @@ def validate(raw, *, flow_base=None):
     if raw.get("publication") is not None:
         _v_publication(problems, raw["publication"])
         _v_publication_distinct(problems, raw)
+    _v_github_review_channel(problems, raw)
     flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
         raise ConfigError(problems)
@@ -1427,6 +1454,14 @@ def is_execution_authorized(effective, *, github_actor=None,
         # no one; callers must always name a principal.
         return False
     return all(checks)
+
+
+def approval_channels(effective):
+    """The effective ``endpoint.merge.approval_channels``, or the
+    default set (``APPROVAL_CHANNELS[:1]``) when the manifest names
+    none — the key is carried only when declared."""
+    merge = ((effective or {}).get("endpoint") or {}).get("merge") or {}
+    return list(merge.get("approval_channels", APPROVAL_CHANNELS[:1]))
 
 
 def publication_identity(effective):
