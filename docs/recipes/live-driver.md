@@ -162,6 +162,54 @@ path. The same local-trust model covers `github-pages` preview builds,
 which run the repository's build commands on this host
 ([github-pages-preview.md](github-pages-preview.md#trust)).
 
+### Approving with a GitHub PR review
+
+When the manifest declares a `publication` identity, the factory opens
+PRs as its own login, so an operator can approve the PR on GitHub. List
+the channel:
+
+```yaml
+endpoint:
+  merge:
+    approval_channels: [operator-cli, github-review]
+```
+
+Validation refuses `github-review` without the `publication` group.
+While a request is awaiting, each driver pass reads the PR's reviews.
+Only each reviewer's latest review counts: a later changes-requested or
+dismissed review withdraws an approval, and a comment-only review changes
+nothing. Each standing approval goes to the approval service. An accepted
+review approves the request, and the merge runs in the same pass. A
+failed review read decides nothing for that pass. With the channel off or
+no publication identity, the driver reads no reviews.
+
+The service denies, in order:
+
+| Denial | Cause |
+|---|---|
+| `malformed-review` | the review lacks a numeric id, a valid login, a commit or a zoned timestamp |
+| `unknown-request` | the id names no request |
+| `channel-not-enabled` | `github-review` is not in `approval_channels` |
+| `no-publication-identity` | the manifest declares no `publication` group |
+| `self-review` | the reviewer is the publication login |
+| `forged-actor` | the reviewer is not in `authorization.github_actors` |
+| `not-authorized` | the execution policy does not authorize the login |
+| `review-not-approved` | the review's state is not `APPROVED` |
+| `review-reused` | the review already approved a request; a review approves one request only |
+| `review-wrong-head` | the review is on another commit than the request's head |
+| `review-before-request` | the review was submitted before the request was issued, or in the same second, since GitHub times reviews to the second |
+
+Each decision is recorded as actor `github:<login>` (the
+`authorization.github_actors` spelling) and channel
+`github-review:<review id>`. A review is recorded once per request, so
+re-reading it on later passes adds no rows. The grant does not need
+`operator-cli`. It lapses (`actor-revoked`) if the channel or the
+publication identity is removed, or the reviewer stops being authorized,
+before the merge. A review dismissed after the grant is not re-read: the
+grant stands until it lapses or expires. The request's issue time comes
+from the host clock, so clock skew against GitHub moves the
+before-request check.
+
 ## 5 — Retry parked work: `retry`
 
 ```bash
