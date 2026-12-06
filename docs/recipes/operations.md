@@ -57,7 +57,7 @@ bodies, signatures or secrets.
 | `deferred: task-binding-unpublished` | Hermes kanban association still down | Next recovery pass retries the same reserved task ID |
 | `parked: claimed-elsewhere` | The issue carries the claim label and the store holds no claim of it: another agent took the issue (#83) | Settle it with the other agent; once its label is gone, authorize a retry |
 | `pending`, queue reason `claim-unknown` | The issue's labels could not be read before dispatch, so the claim is unknown (#83) | None needed: the next tick reads them again; nothing dispatches or parks meanwhile |
-| Readiness blockers | `missing-executable`, `unsupported-version`, `model-auth-failed`, `model-unavailable`, `skill-version-mismatch`, `conflicting-task-owner`, `base-unprotected`, `verification-contract-unmet`, `cancellation-inadequate`, `missing-transport`, `unsupported-interface`, `unsupported-runtime`, `unsupported-host`, `missing-worker-profile`, `worker-skill-unloadable`, `pages-not-configured`, `vercel-project-unlinked` | Fix the named prerequisite; readiness re-runs |
+| Readiness blockers | `missing-executable`, `unsupported-version`, `model-auth-failed`, `model-unavailable`, `skill-version-mismatch`, `conflicting-task-owner`, `base-unprotected`, `verification-contract-unmet`, `cancellation-inadequate`, `missing-transport`, `unsupported-interface`, `unsupported-runtime`, `unsupported-host`, `missing-worker-profile`, `worker-skill-unloadable`, `pages-not-configured`, `vercel-project-unlinked`, `publication-identity-unauthenticated`, `publication-identity-insufficient-permission` | Fix the named prerequisite; readiness re-runs |
 
 ## Limits and retention (manifest defaults, all enforced by tests)
 

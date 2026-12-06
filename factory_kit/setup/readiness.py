@@ -41,6 +41,16 @@ A missing reading for any of these is a blocker: readiness certifies only
 what it checked. The Telegram adapter is required only when
 :func:`telegram_required` says the manifest uses Telegram; gateway
 supervision is always required.
+
+A declared ``publication`` identity (#145) is checked under its own
+token alone: it must authenticate as the declared login
+(``publication-identity-unauthenticated``) and its role must grant push,
+pull-request creation and merge into the base branch
+(``publication-identity-insufficient-permission``). A classic token must
+also carry the ``repo`` scope (``public_repo`` on a public repository),
+and a base branch that restricts pushes must list the login. Without the
+group, readiness collects, evaluates and reports exactly what it did
+before.
 """
 
 from __future__ import annotations
@@ -57,6 +67,7 @@ from pathlib import Path
 
 from factory_kit import SUPPORTED_SCHEMA_VERSIONS, VERSION
 from factory_kit.config import schema
+from factory_kit.publication.remote import GhCliRemote, RemoteError
 from .plan import AUTOMATION_FILES, canary_scan
 
 __all__ = [
@@ -148,6 +159,15 @@ BLOCKER_REMEDIATION = {
                          "for this manifest — fix the base, or pin a "
                          "revision whose roles, skills and approvers "
                          "this repo declares",
+    "publication-identity-unauthenticated":
+        "set the variable publication.token names so the token "
+        "authenticates as publication.github_login (readiness reads "
+        "`gh api user` under that token alone)",
+    "publication-identity-insufficient-permission":
+        "give publication.github_login write access to the repository, "
+        "use a token with the repo scope (public_repo on a public "
+        "repository), and list the login in the base branch's push "
+        "restrictions when it has any",
 }
 
 
@@ -241,6 +261,94 @@ def _skill_ok(pin, installed):
     if re.fullmatch(r"[0-9a-f]{40}", pin):
         return pin in installed or installed in pin
     return pin.lstrip("v") == installed.lstrip("v")
+
+
+def _evaluate_publication(reading, declared, rules, repository, nwo):
+    """The declared publication identity's verdict (#145): one blocker at
+    most, its outcome, and the report's ``permissions.publication``
+    entry (login and booleans; the token never enters it).
+
+    An identity that is not verified to authenticate as the declared
+    login is ``publication-identity-unauthenticated`` and nothing more:
+    the role of some other credential says nothing about this one."""
+    login = declared["github_login"]
+    summary = {"login": login, "authenticated": False, "push": None,
+               "pull_request": None, "merge": None}
+    if not isinstance(reading, dict):
+        problem = "not verified (no publication reading)"
+    elif reading.get("authenticated") is not True:
+        problem = (f"the token does not authenticate: "
+                   f"{reading.get('error') or 'no reason recorded'}")
+    elif not isinstance(reading.get("login"), str) or \
+            reading["login"].casefold() != login.casefold():
+        problem = (f"the token authenticates as {reading.get('login')!r}, "
+                   "not the declared login")
+    else:
+        problem = None
+    if problem:
+        blocker = _b("publication-identity-unauthenticated",
+                     f"publication identity {login}: {problem}")
+        return [blocker], _outcome("publication-identity", "blocked",
+                                   blocker["detail"]), summary
+    summary["authenticated"] = True
+
+    perms = reading.get("permissions")
+    if not isinstance(perms, dict):
+        blocker = _b(
+            "publication-identity-insufficient-permission",
+            f"publication identity {login}: its role on {nwo} could not "
+            f"be read ({reading.get('permissions_error') or 'no reading'})"
+            " — push, pull-request and merge permission unverified")
+        return [blocker], _outcome("publication-identity", "blocked",
+                                   blocker["detail"]), summary
+
+    scopes = reading.get("token_scopes")
+    if not (perms.get("push") or perms.get("maintain") or
+            perms.get("admin")):
+        write_gap = "its role grants no write access"
+    elif reading.get("token_scopes_error"):
+        write_gap = (f"token scopes unreadable "
+                     f"({reading['token_scopes_error']})")
+    elif isinstance(scopes, list) and "repo" not in scopes and not (
+            "public_repo" in scopes and repository.get("private") is False):
+        write_gap = (f"the token lacks the repo scope "
+                     f"(scopes: {', '.join(scopes) or 'none'})")
+    else:
+        write_gap = None
+
+    merge_gap = write_gap
+    restrictions = (rules or {}).get("push_restrictions")
+    if merge_gap is None:
+        if not rules or rules.get("skipped"):
+            merge_gap = "base branch protection unverified"
+        elif isinstance(restrictions, dict):
+            users = [str(u) for u in restrictions.get("users") or []]
+            if login.casefold() not in {u.casefold() for u in users}:
+                merge_gap = (
+                    f"{rules.get('default_branch') or 'the base'} "
+                    f"restricts pushes to users {users}, "
+                    f"{len(restrictions.get('teams') or [])} team(s) and "
+                    f"{len(restrictions.get('apps') or [])} app(s); "
+                    f"{login} is not a listed user")
+
+    # A same-repository pull request head is a pushed branch, so creating
+    # one needs exactly what pushing needs.
+    gaps = [(what, why) for what, why in (("push", write_gap),
+                                          ("pull-request create", write_gap),
+                                          ("merge", merge_gap)) if why]
+    summary.update(push=write_gap is None, pull_request=write_gap is None,
+                   merge=merge_gap is None)
+    if gaps:
+        detail = (f"publication identity {login} on {nwo}: " +
+                  "; ".join(f"{what} — {why}" for what, why in gaps))
+        blocker = _b("publication-identity-insufficient-permission",
+                     detail)
+        return [blocker], _outcome("publication-identity", "blocked",
+                                   detail), summary
+    return [], _outcome(
+        "publication-identity", "pass",
+        f"{login} authenticated; its role grants push, pull-request create "
+        f"and merge on {nwo}"), summary
 
 
 # ---------------------------------------------------------------------------
@@ -502,6 +610,19 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                 "verification-contract", "pass",
                 f"{len(required)} manifest context(s) covered"))
 
+    # -- publication identity (#145) ---------------------------------------------------------
+    # Checked only when declared: without the group no outcome, blocker
+    # or report field is added, so the report keeps its earlier shape.
+    publication = schema.publication_identity(effective)
+    publication_summary = None
+    if publication is not None:
+        pub_blockers, pub_outcome, publication_summary = \
+            _evaluate_publication(readings.get("publication"), publication,
+                                  rules, readings.get("repository") or {},
+                                  nwo or '<repo>')
+        blockers.extend(pub_blockers)
+        outcomes.append(pub_outcome)
+
     # -- worker profiles + the approved skills they load (#71) ---------------------------------
     # The driver refuses at start on a missing profile home; readiness
     # names it first. No profiles reading is unverified, not a pass.
@@ -685,6 +806,8 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
             (effective.get("verification") or {})
             .get("acceptance_commands") or []),
     }
+    if publication_summary is not None:
+        report["permissions"]["publication"] = publication_summary
     # A5 — the emitted report itself must never carry a token: scan its
     # serialized form and say so on the record.
     blob = json.dumps(report, ensure_ascii=True)
@@ -849,6 +972,7 @@ def _collect_repo_rules(repo):
     meta = _gh_json(["api", f"repos/{nwo}"]) or {}
     prot = _gh_json(["api", f"repos/{nwo}/branches/{base}/protection"])
     checks, strict, enforce_admins = [], None, None
+    push_restrictions = None
     if prot:
         rsc = prot.get("required_status_checks") or {}
         checks = [c if isinstance(c, str) else c.get("context", "")
@@ -858,6 +982,14 @@ def _collect_repo_rules(repo):
         strict = rsc.get("strict")
         enforce_admins = bool(
             (prot.get("enforce_admins") or {}).get("enabled"))
+        restrictions = prot.get("restrictions")
+        if isinstance(restrictions, dict):
+            push_restrictions = {
+                kind: sorted(entry.get(key) for entry in
+                             restrictions.get(kind) or []
+                             if isinstance(entry, dict) and entry.get(key))
+                for kind, key in (("users", "login"), ("teams", "slug"),
+                                  ("apps", "slug"))}
     found = []
     for path in AUTOMATION_FILES:
         result = _run(["gh", "api", f"repos/{nwo}/contents/{path}",
@@ -871,8 +1003,32 @@ def _collect_repo_rules(repo):
         "required_checks": sorted(c for c in checks if c),
         "strict_up_to_date": strict,
         "enforce_admins": enforce_admins,
+        "push_restrictions": push_restrictions,
         "automation_files": found,
     }
+
+
+def _collect_publication(remote, login):
+    """The declared publication identity read under its own token
+    (#145): the login it authenticates as, its role on the repository
+    and its OAuth scopes. A failed read is recorded, never raised; the
+    token itself is never recorded."""
+    out = {"declared_login": login}
+    try:
+        out["login"] = remote.actor_identity().get("login")
+    except RemoteError as exc:
+        out.update(authenticated=False, error=str(exc)[:200])
+        return out
+    out["authenticated"] = True
+    try:
+        out["permissions"] = remote.repository_permissions()
+    except RemoteError as exc:
+        out.update(permissions=None, permissions_error=str(exc)[:200])
+    try:
+        out["token_scopes"] = remote.token_scopes()
+    except RemoteError as exc:
+        out.update(token_scopes=None, token_scopes_error=str(exc)[:200])
+    return out
 
 
 def _collect_credentials():
@@ -1044,7 +1200,8 @@ def _collect_preview(effective, repo_root):
 
 def collect_readings(*, repo=None, hermes_bin="hermes",
                      hermes_home=None, skills_root=None,
-                     model_url=None, effective=None, repo_root=None):
+                     model_url=None, effective=None, repo_root=None,
+                     publication_environ=None):
     """Collect live readiness readings for the selected recipe.
 
     Stdlib-only subprocess calls; every collector degrades to recorded
@@ -1052,6 +1209,11 @@ def collect_readings(*, repo=None, hermes_bin="hermes",
     With ``effective``, also collects the manifest-dependent readings —
     worker profiles and the preview provider (``repo_root``: the local
     checkout holding ``.vercel/project.json``).
+
+    A declared ``publication`` identity adds a ``publication`` reading,
+    taken through a tokened remote whose ``env:`` token is read from
+    ``publication_environ`` (default ``os.environ``). Without the group
+    no such reading exists and nothing runs under any token.
     """
     hermes_home = hermes_home or str(Path.home() / ".hermes")
     repo_info = _collect_repo(repo)
@@ -1061,6 +1223,18 @@ def collect_readings(*, repo=None, hermes_bin="hermes",
             "profiles": _collect_profiles(effective, hermes_home),
             "preview": _collect_preview(effective, repo_root),
         }
+        publication = schema.publication_identity(effective)
+        if publication is not None:
+            identity = effective.get("identity") or {}
+            remote = GhCliRemote(
+                identity.get("repo_id"),
+                f"{identity.get('owner')}/{identity.get('name')}",
+                cwd=repo_root,
+                publication_login=publication["github_login"],
+                token_ref=publication["token"],
+                environ=publication_environ)
+            extra["publication"] = _collect_publication(
+                remote, publication["github_login"])
     return {
         "collector": "factory_kit.setup.readiness",
         "repository": repo_info,

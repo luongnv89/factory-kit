@@ -36,6 +36,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Preview writes still use the operator's or provider's credentials, and
   GitHub App `[bot]` logins are not supported yet. See
   `docs/decisions/credential-mechanism.md`.
+- Readiness checks the publication identity (#145): when the manifest
+  declares a `publication` group, `factory-setup readiness` reads the
+  identity under its own token and blocks with
+  `publication-identity-unauthenticated` when the token does not
+  authenticate as `github_login`. It blocks with
+  `publication-identity-insufficient-permission`, naming each of push,
+  pull-request create and merge that is missing, when the role GitHub
+  reports for the login grants no write access, a classic token lacks the
+  `repo` scope (`public_repo` on a public repository), or the base
+  branch restricts pushes to a list without the login. Before it collects
+  readings, the readiness command moves the token's variable out of its
+  environment, so no other readiness probe inherits it. The report gains
+  `permissions.publication` (login and booleans, never the token).
+  Without the group, readiness reports exactly what it did before.
 - Free security scanners as required checks (#80): a copy-in workflow,
   `.github/workflows/security.yml`, runs Gitleaks, Semgrep (OSS
   `p/default` pack, no login) and OSV-Scanner on every pull request, each

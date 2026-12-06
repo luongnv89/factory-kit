@@ -16,6 +16,10 @@ profiles, approved skills a profile cannot load, an unconfigured preview
 provider — and requires the Telegram adapter only when the manifest uses
 Telegram. Each new blocker has a recorded-readings fixture.
 
+Issue #145 checks a declared publication identity under its own token:
+it must authenticate as the declared login and hold push, pull-request
+and merge permission. Without the group the report is unchanged.
+
 Fixture ``readings`` documents reuse the spike probe's shape
 (``tests/fixtures/readiness/*.json``); the manifest comes from
 ``tests/fixtures/setup_repo.py``.
@@ -30,6 +34,7 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -531,6 +536,360 @@ class ReportContentTests(unittest.TestCase):
         blob = json.dumps(report)
         self.assertNotIn("ghp_", blob)
         self.assertNotIn("TELEGRAM_BOT_TOKEN=", blob)
+
+
+TOKEN = "tok-" + "p" * 24     # built here; never a real-looking token
+TOKEN_VAR = "FACTORY_KIT_PUBLICATION_TOKEN"
+PUBLICATION_YAML = ("publication:\n"
+                    "  github_login: factory-bot\n"
+                    f"  token: \"env:{TOKEN_VAR}\"\n")
+
+
+def with_publication(effective, login="factory-bot"):
+    eff = copy.deepcopy(effective)
+    eff["publication"] = {"github_login": login,
+                          "token": f"env:{TOKEN_VAR}"}
+    return eff
+
+
+def permitted(**overrides):
+    """A publication reading for a token that authenticates as
+    factory-bot with a write role and the repo scope."""
+    reading = {"declared_login": "factory-bot", "login": "factory-bot",
+               "authenticated": True,
+               "permissions": {"admin": False, "maintain": False,
+                               "push": True, "triage": True,
+                               "pull": True},
+               "token_scopes": ["repo", "workflow"]}
+    reading.update(overrides)
+    return reading
+
+
+def blocker(report, code):
+    return next(b for b in report["blockers"] if b["code"] == code)
+
+
+def outcome(report, name):
+    return next((o for o in report["prerequisite_outcomes"]
+                 if o["name"] == name), None)
+
+
+class PublicationIdentityTests(unittest.TestCase):
+    """#145 — a declared publication identity must authenticate as its
+    login (AC1) and hold push, PR and merge permission (AC2); without
+    the group readiness is unchanged (AC3)."""
+
+    def setUp(self):
+        self.eff = with_publication(EFFECTIVE)
+
+    def evaluate(self, reading, effective=None, **rules):
+        r = readings()
+        r["publication"] = reading
+        r["repo_rules"].update(rules)
+        return readiness.evaluate(r, effective or self.eff)
+
+    def assertOnly(self, report, code):
+        self.assertEqual(codes(report), [code])
+        self.assertEqual(report["verdict"], "not-ready")
+        self.assertEqual(report["dispatch"], "denied")
+        self.assertEqual(outcome(report, "publication-identity")["status"],
+                         "blocked")
+        self.assertEqual(blocker(report, code)["remediation"],
+                         readiness.BLOCKER_REMEDIATION[code])
+
+    def test_the_publication_yaml_validates_to_the_helper_group(self):
+        loaded = schema.load_manifest(fx.manifest_text() + PUBLICATION_YAML)
+        self.assertEqual(loaded["publication"], self.eff["publication"])
+
+    # -- AC1 ---------------------------------------------------------------
+
+    def test_unauthenticated_fixture_blocks(self):
+        report = readiness.evaluate(
+            readings("publication-identity-unauthenticated"), self.eff)
+        self.assertOnly(report, "publication-identity-unauthenticated")
+        detail = blocker(report,
+                         "publication-identity-unauthenticated")["detail"]
+        self.assertIn("factory-bot", detail)
+        self.assertIn(f"env:{TOKEN_VAR}: not set", detail)
+        self.assertEqual(report["permissions"]["publication"], {
+            "login": "factory-bot", "authenticated": False, "push": None,
+            "pull_request": None, "merge": None})
+
+    def test_missing_publication_reading_fails_closed(self):
+        report = readiness.evaluate(readings(), self.eff)
+        self.assertOnly(report, "publication-identity-unauthenticated")
+        self.assertIn("no publication reading", blocker(
+            report, "publication-identity-unauthenticated")["detail"])
+
+    def test_a_token_for_another_login_is_unauthenticated(self):
+        report = self.evaluate(permitted(login="luongnv89"))
+        self.assertOnly(report, "publication-identity-unauthenticated")
+        self.assertIn("'luongnv89'", blocker(
+            report, "publication-identity-unauthenticated")["detail"])
+
+    def test_the_login_compares_case_insensitively(self):
+        report = self.evaluate(permitted(login="Factory-Bot"))
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    # -- AC2 ---------------------------------------------------------------
+
+    def test_insufficient_permission_fixture_names_each_permission(self):
+        report = readiness.evaluate(
+            readings("publication-identity-insufficient-permission"),
+            self.eff)
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        detail = blocker(
+            report, "publication-identity-insufficient-permission")["detail"]
+        for what in ("push —", "pull-request create —", "merge —"):
+            self.assertIn(what, detail)
+        self.assertIn("no write access", detail)
+        self.assertEqual(report["permissions"]["publication"], {
+            "login": "factory-bot", "authenticated": True, "push": False,
+            "pull_request": False, "merge": False})
+
+    def test_each_write_role_grants_push_pr_and_merge(self):
+        for role in ("push", "maintain", "admin"):
+            with self.subTest(role=role):
+                perms = {"admin": False, "maintain": False, "push": False,
+                         "triage": True, "pull": True, role: True}
+                report = self.evaluate(permitted(permissions=perms))
+                self.assertEqual(report["verdict"], "ready",
+                                 report["blockers"])
+
+    def test_a_classic_token_needs_the_repo_scope(self):
+        for scopes in (["read:org"], [], ["public_repo"]):
+            with self.subTest(scopes=scopes):
+                report = self.evaluate(permitted(token_scopes=scopes))
+                self.assertOnly(
+                    report, "publication-identity-insufficient-permission")
+                self.assertIn("lacks the repo scope", blocker(
+                    report, "publication-identity-insufficient-permission"
+                )["detail"])
+
+    def test_public_repo_scope_suffices_on_a_public_repository(self):
+        r = readings()
+        r["repository"]["private"] = False
+        r["publication"] = permitted(token_scopes=["public_repo"])
+        report = readiness.evaluate(r, self.eff)
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    def test_a_fine_grained_token_has_no_scopes_to_check(self):
+        report = self.evaluate(permitted(token_scopes=None))
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    def test_unreadable_scopes_block(self):
+        report = self.evaluate(permitted(
+            token_scopes=None, token_scopes_error="gh api exited 1"))
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+
+    def test_unreadable_role_blocks(self):
+        report = self.evaluate(permitted(
+            permissions=None, permissions_error="gh api exited 1: 404"))
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        self.assertIn("404", blocker(
+            report, "publication-identity-insufficient-permission")["detail"])
+
+    def test_push_restrictions_without_the_login_block_merge_only(self):
+        report = self.evaluate(permitted(), push_restrictions={
+            "users": ["release-bot"], "teams": ["core"], "apps": []})
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        detail = blocker(
+            report, "publication-identity-insufficient-permission")["detail"]
+        self.assertIn("merge — main restricts pushes", detail)
+        self.assertNotIn("push —", detail)
+        self.assertEqual(report["permissions"]["publication"]["merge"],
+                         False)
+        self.assertEqual(report["permissions"]["publication"]["push"], True)
+
+    def test_push_restrictions_listing_the_login_pass(self):
+        report = self.evaluate(permitted(), push_restrictions={
+            "users": ["Factory-Bot"], "teams": [], "apps": []})
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    def test_unverified_protection_leaves_merge_unverified(self):
+        r = readings()
+        r["repo_rules"] = {"skipped": "repository unknown"}
+        r["publication"] = permitted()
+        report = readiness.evaluate(r, self.eff)
+        self.assertIn("publication-identity-insufficient-permission",
+                      codes(report))
+        self.assertIn("merge — base branch protection unverified", blocker(
+            report, "publication-identity-insufficient-permission")["detail"])
+
+    def test_a_permitted_identity_is_ready(self):
+        report = self.evaluate(permitted())
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+        self.assertEqual(outcome(report, "publication-identity")["status"],
+                         "pass")
+        self.assertEqual(report["permissions"]["publication"], {
+            "login": "factory-bot", "authenticated": True, "push": True,
+            "pull_request": True, "merge": True})
+
+    # -- AC3 ---------------------------------------------------------------
+
+    def test_without_the_group_readiness_is_unchanged(self):
+        fixed = {"project_id": "R_TEST0001",
+                 "checked_at": "2026-12-06T00:00:00.000+00:00",
+                 "duration_ms": 7}
+        plain = readiness.evaluate(readings(), EFFECTIVE, **fixed)
+        stray = readings()
+        stray["publication"] = {"authenticated": False, "error": "x"}
+        self.assertEqual(readiness.evaluate(stray, EFFECTIVE, **fixed),
+                         plain)
+        self.assertEqual(sorted(plain["permissions"]),
+                         ["github", "telegram", "vercel"])
+        self.assertIsNone(outcome(plain, "publication-identity"))
+        self.assertEqual(plain["verdict"], "ready")
+
+    def test_the_report_never_carries_the_token(self):
+        runner = GhApiFake(error=(1, "bad credentials"))
+        remote = publication_remote(runner, {TOKEN_VAR: TOKEN})
+        r = readings()
+        r["publication"] = readiness._collect_publication(
+            remote, "factory-bot")
+        report = readiness.evaluate(r, self.eff)
+        self.assertEqual(report["canary_scan"], "clean")
+        self.assertNotIn(TOKEN, json.dumps(r))
+        self.assertNotIn(TOKEN, json.dumps(report))
+
+
+class GhApiFake:
+    """The tokened GhCliRemote runner seam: answers ``gh api`` by the
+    arguments after ``api`` and records each call's argv and env."""
+
+    def __init__(self, answers=None, error=(1, "HTTP 404: Not Found")):
+        self.answers = answers or {}
+        self.error = error
+        self.calls = []
+
+    def __call__(self, argv, cwd=None, timeout=None, **kw):
+        argv = [str(a) for a in argv]
+        self.calls.append({"argv": argv, "kw": kw})
+        code, out = self.answers.get(tuple(argv[2:]), self.error)
+        return subprocess.CompletedProcess(
+            argv, code, stdout=out if code == 0 else "",
+            stderr="" if code == 0 else out)
+
+
+def publication_remote(runner, environ):
+    from factory_kit.publication.remote import GhCliRemote
+    return GhCliRemote("R_TEST0001", "testowner/testrepo", runner=runner,
+                       publication_login="factory-bot",
+                       token_ref=f"env:{TOKEN_VAR}", environ=environ)
+
+
+ROLE = {"admin": False, "maintain": False, "push": True, "triage": True,
+        "pull": True}
+API_ANSWERS = {
+    ("user",): (0, json.dumps({"login": "factory-bot"})),
+    ("repos/testowner/testrepo",): (0, json.dumps({"permissions": ROLE})),
+    ("--include", "user"): (0, ("HTTP/2.0 200 OK\r\n"
+                                 "X-Oauth-Scopes: repo, workflow\r\n\r\n"
+                                 "{\"login\": \"factory-bot\"}")),
+}
+
+
+class PublicationCollectorTests(unittest.TestCase):
+    """#145 — the publication reading is taken under the publication
+    token alone, only when the group is declared, and never raises."""
+
+    def test_reads_login_role_and_scopes_under_the_token(self):
+        runner = GhApiFake(API_ANSWERS)
+        out = readiness._collect_publication(
+            publication_remote(runner, {TOKEN_VAR: TOKEN}), "factory-bot")
+        self.assertEqual(out, {"declared_login": "factory-bot",
+                               "login": "factory-bot",
+                               "authenticated": True,
+                               "permissions": ROLE,
+                               "token_scopes": ["repo", "workflow"]})
+        self.assertEqual(len(runner.calls), 3)
+        for call in runner.calls:
+            self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+            self.assertNotIn(TOKEN, " ".join(call["argv"]))
+
+    def test_an_unresolvable_token_is_unauthenticated_and_runs_nothing(self):
+        runner = GhApiFake(API_ANSWERS)
+        out = readiness._collect_publication(
+            publication_remote(runner, {}), "factory-bot")
+        self.assertFalse(out["authenticated"])
+        self.assertIn(f"env:{TOKEN_VAR}: not set", out["error"])
+        self.assertEqual(runner.calls, [])
+
+    def test_a_mismatched_login_is_unauthenticated(self):
+        answers = dict(API_ANSWERS)
+        answers[("user",)] = (0, json.dumps({"login": "luongnv89"}))
+        out = readiness._collect_publication(
+            publication_remote(GhApiFake(answers), {TOKEN_VAR: TOKEN}),
+            "factory-bot")
+        self.assertFalse(out["authenticated"])
+        self.assertIn("mismatch", out["error"])
+
+    def test_failed_role_and_scope_reads_are_recorded(self):
+        answers = {("user",): API_ANSWERS[("user",)]}
+        out = readiness._collect_publication(
+            publication_remote(GhApiFake(answers), {TOKEN_VAR: TOKEN}),
+            "factory-bot")
+        self.assertTrue(out["authenticated"])
+        self.assertIsNone(out["permissions"])
+        self.assertIn("404", out["permissions_error"])
+        self.assertIsNone(out["token_scopes"])
+        self.assertIn("404", out["token_scopes_error"])
+
+    def _collect(self, effective, **kw):
+        stubs = {name: mock.patch.object(readiness, name, return_value={})
+                 for name in ("_collect_repo", "_collect_hermes",
+                              "_collect_model", "_collect_idd",
+                              "_collect_credentials",
+                              "_collect_repo_rules", "_collect_transport",
+                              "_collect_profiles", "_collect_preview")}
+        for patcher in stubs.values():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with mock.patch.object(readiness, "GhCliRemote") as remote, \
+                mock.patch.object(readiness, "_collect_publication",
+                                  return_value={"authenticated": True}):
+            out = readiness.collect_readings(effective=effective, **kw)
+        return out, remote
+
+    def test_no_group_takes_no_publication_reading(self):
+        out, remote = self._collect(EFFECTIVE)
+        self.assertNotIn("publication", out)
+        remote.assert_not_called()
+
+    def test_a_declared_group_reads_through_a_tokened_remote(self):
+        environ = {TOKEN_VAR: TOKEN}
+        out, remote = self._collect(with_publication(EFFECTIVE),
+                                    repo_root="/repo",
+                                    publication_environ=environ)
+        self.assertEqual(out["publication"], {"authenticated": True})
+        remote.assert_called_once_with(
+            "R_TEST0001", "testowner/testrepo", cwd="/repo",
+            publication_login="factory-bot", token_ref=f"env:{TOKEN_VAR}",
+            environ=environ)
+
+    def test_repo_rules_record_push_restrictions(self):
+        prot = {"required_status_checks": {"contexts": ["CI"]},
+                "restrictions": {"users": [{"login": "release-bot"}],
+                                 "teams": [{"slug": "core"}],
+                                 "apps": [{"slug": "ci-app"}]}}
+        repo = {"name": "testowner/testrepo", "default_branch": "main"}
+
+        def gh_json(args):
+            return prot if args[-1].endswith("/protection") else {}
+        with mock.patch.object(readiness, "_gh_json", side_effect=gh_json), \
+                mock.patch.object(readiness, "_run",
+                                  return_value={"ok": False, "out": ""}):
+            rules = readiness._collect_repo_rules(repo)
+            self.assertEqual(rules["push_restrictions"], {
+                "users": ["release-bot"], "teams": ["core"],
+                "apps": ["ci-app"]})
+            del prot["restrictions"]
+            self.assertIsNone(
+                readiness._collect_repo_rules(repo)["push_restrictions"])
 
 
 class ReviewPolicyReadinessTests(unittest.TestCase):
