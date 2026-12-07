@@ -223,6 +223,29 @@ def _iso_to_epoch(ts) -> float:
         return float("-inf")
 
 
+class AlertSink:
+    """Mixin for a service that holds ``store`` and an optional
+    operator-channel sink ``_alerts`` (a callable or a list)."""
+
+    def _alert(self, kind, identity, severity, detail=None):
+        """Persist the alert row (deduplicated per
+        (kind, identity, severity)) then best-effort emit on the
+        operator channel — a lost push never loses the record."""
+        result = self.store.emit_alert(kind, identity, severity, detail)
+        sink = self._alerts
+        try:
+            payload = {"kind": kind, "identity": identity,
+                       "severity": severity, "detail": detail,
+                       "outcome": result["outcome"]}
+            if callable(sink):
+                sink(payload)
+            elif sink is not None:
+                sink.append(payload)
+        except Exception:
+            pass            # the durable row is already committed
+        return result
+
+
 def _participant_hash(participant_ref) -> str:
     """The audit-safe participant identity carried in the event trail
     (Task 4.4 / A5): recomputable from the reference by someone who

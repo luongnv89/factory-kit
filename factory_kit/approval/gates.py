@@ -74,7 +74,7 @@ from factory_kit.approval.service import (
 )
 from factory_kit.config import flow as _flow
 from factory_kit.config import schema
-from factory_kit.durable.store import _utcnow
+from factory_kit.durable.store import AlertSink, _utcnow
 from factory_kit.events import schema as _events_schema
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 from factory_kit.policy import gates as _gates
@@ -125,7 +125,7 @@ def _matched(gate, changed_files, listing_complete):
     return list(_gates.matched_files(gate, changed_files))
 
 
-class GateService:
+class GateService(AlertSink):
     """The durable one-use gate approval boundary (#99).
 
     - ``store``: :class:`IntakeStore`; every request, decision and
@@ -807,19 +807,3 @@ class GateService:
             return True
         return matched_digest is not None and \
             row["matched_digest"] == matched_digest
-
-    def _alert(self, kind, identity, severity, detail=None):
-        """Persist the deduplicated alert row, then best-effort push."""
-        result = self.store.emit_alert(kind, identity, severity, detail)
-        sink = self._alerts
-        try:
-            payload = {"kind": kind, "identity": identity,
-                       "severity": severity, "detail": detail,
-                       "outcome": result["outcome"]}
-            if callable(sink):
-                sink(payload)
-            elif sink is not None:
-                sink.append(payload)
-        except Exception:
-            pass            # the durable row is already committed
-        return result

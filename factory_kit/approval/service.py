@@ -61,7 +61,7 @@ from datetime import datetime, timezone
 
 from factory_kit.config import schema
 from factory_kit.control import commands
-from factory_kit.durable.store import _utcnow
+from factory_kit.durable.store import AlertSink, _utcnow
 from factory_kit.execution import findings as _findings
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 
@@ -259,7 +259,7 @@ def _finding_line(f):
     return line
 
 
-class ApprovalService:
+class ApprovalService(AlertSink):
     """The durable one-use approval boundary (§6.4 Approval, F12).
 
     - ``store`` — :class:`IntakeStore`; every request, decision and
@@ -286,25 +286,6 @@ class ApprovalService:
         self.configs = dict(configs)
         self._now = now or time.time
         self._alerts = alert_sink
-
-    def _alert(self, kind, identity, severity, detail=None):
-        """Persist the alert row (deduplicated per
-        (kind, identity, severity)) then best-effort emit on the
-        operator channel — a lost push never loses the record."""
-        result = self.store.emit_alert(kind, identity, severity, detail)
-        sink = self._alerts
-        try:
-            if callable(sink):
-                sink({"kind": kind, "identity": identity,
-                      "severity": severity, "detail": detail,
-                      "outcome": result["outcome"]})
-            elif sink is not None:
-                sink.append({"kind": kind, "identity": identity,
-                             "severity": severity, "detail": detail,
-                             "outcome": result["outcome"]})
-        except Exception:
-            pass            # the durable row is already committed
-        return result
 
     # ------------------------------------------------------------------ #
     # A1 — issue the one-use request (commit before presentation)
