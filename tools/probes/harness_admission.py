@@ -73,7 +73,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import platform
 import re
@@ -82,9 +81,12 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+for _entry in (ROOT, Path(__file__).resolve().parent):
+    if str(_entry) not in sys.path:
+        sys.path.insert(0, str(_entry))
 
+import _gate_sources
+from _gate_sources import _json, _ok, _src_status, _text
 from factory_kit.config import schema
 from factory_kit.privacy import export as _export
 
@@ -232,15 +234,9 @@ def _load_json(path):
         raise HarnessAdmissionError(f"cannot load {path}: {exc}") from exc
 
 
-def _sha12(path):
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
-    except OSError:
-        return None
-
-
 # --------------------------------------------------------------------------
-# Source loading — identical contract to the sibling probes
+# Source loading — one contract shared with the sibling probes
+# (tools/probes/_gate_sources.py)
 # --------------------------------------------------------------------------
 
 
@@ -249,60 +245,7 @@ def load_sources(paths):
     ``status`` is ``ok`` | ``missing`` | ``unreadable`` | ``parse-error`` |
     ``wrong-kind`` — a non-ok status never crashes the audit: the gates
     depending on it evaluate ``unknown`` and the gap is disclosed."""
-    out = {}
-    for name, spec in SOURCES.items():
-        path = Path(paths.get(name, spec["path"]))
-        try:
-            display = str(path.resolve().relative_to(ROOT))
-        except ValueError:
-            display = str(path)
-        entry = {"path": display, "sha256": _sha12(path),
-                 "status": "ok", "role": spec["role"]}
-        if not path.exists():
-            entry["status"] = "missing"
-            out[name] = entry
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
-            entry["status"] = "unreadable"
-            out[name] = entry
-            continue
-        if spec["fmt"] == "md":
-            entry["text"] = text
-        else:
-            try:
-                entry["json"] = json.loads(text)
-            except ValueError:
-                entry["status"] = "parse-error"
-                out[name] = entry
-                continue
-            kinds = spec.get("kinds")
-            ident = entry["json"].get("kind") or entry["json"].get("schema")
-            if kinds and ident not in kinds:
-                entry["status"] = "wrong-kind"
-                entry["kind"] = ident
-            else:
-                entry["kind"] = ident
-                entry["verdict"] = entry["json"].get("verdict")
-        out[name] = entry
-    return out
-
-
-def _ok(src, name):
-    return src.get(name, {}).get("status") == "ok"
-
-
-def _text(src, name):
-    return src.get(name, {}).get("text")
-
-
-def _json(src, name):
-    return src.get(name, {}).get("json")
-
-
-def _src_status(src, names):
-    return {n: src.get(n, {}).get("status", "missing") for n in names}
+    return _gate_sources.load_sources(SOURCES, ROOT, paths)
 
 
 # --------------------------------------------------------------------------
