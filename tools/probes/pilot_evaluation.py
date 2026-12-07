@@ -108,10 +108,6 @@ LOCAL_TARGET_LABELS = {
     "observability": "A6 structural bounds — observable, no SLA claim, CI excluded, 24 h park, 5 min cap, stale remote explicit",
 }
 
-#: Outcomes that count an issue toward the cohort's successful set —
-#: mirrors dogfood_cohort.compute_metrics.
-_SUCCESSFUL_OUTCOMES = ("merged", "merge_ready")
-
 #: Scoped follow-up a narrow/consolidate disposition records (A3) —
 #: the consolidation is into the already-packaged Hermes/IDD recipes,
 #: never into new platform capability.

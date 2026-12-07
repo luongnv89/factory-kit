@@ -24,7 +24,7 @@ fields so the denial is still recorded redacted.
 from __future__ import annotations
 
 from .envelope import EnvelopeError, normalize
-from .service import compute_signature, signature_ok as _signature_ok
+from .service import signature_ok as _signature_ok
 
 __all__ = [
     "verify_signature",

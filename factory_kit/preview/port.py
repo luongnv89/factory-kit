@@ -35,7 +35,6 @@ from __future__ import annotations
 import hashlib
 import json as _json
 import os
-import re
 import shlex
 import shutil
 import subprocess

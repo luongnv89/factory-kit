@@ -160,10 +160,6 @@ class ScriptedEngine(TriageEngine):
         return dict(script)
 
 
-def _options_line(qid):
-    return " | ".join(OPTIONS[qid] + (UNKNOWN,))
-
-
 class HermesTriageEngine(TriageEngine):
     """The free default: the ``issue-triage`` skill through Hermes,
     under the triage stage's role and that role's pinned model.
