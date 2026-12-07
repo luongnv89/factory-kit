@@ -1,0 +1,402 @@
+# .factory-kit.yml — factory-kit project manifest (schema v1)
+#
+# Canonical annotated example for a factory-managed project repository.
+# This file is the *target project's* manifest: it lives at that project's
+# repo root and is repo-reviewed code. It is documented here from spike
+# evidence (PRD §6.3; docs/decisions/package-config-contract.md) — the
+# filename is finalized, not aspirational. IDD settings stay in
+# .gitissue.yml; the two never write each other (factory_kit.config.precedence).
+#
+# Syntax is the kit's restricted-YAML subset (factory_kit.config.yamlmini):
+# nested maps, block/inline scalar lists, scalars, comments — no anchors,
+# no lists of mappings, no multiline scalars.
+
+factory_kit: 1
+
+# CFG01 — identity. `repo_id` is the immutable GitHub repository node ID and
+# is the *only* authority key; `owner`/`name` are display fields — renaming
+# them never changes repository authority or re-keys registration.
+identity:
+  repo_id: "R_kgDOQncOdA"          # GitHub node ID — immutable
+  owner: luongnv89                 # display owner
+  name: money-mind                 # display name
+
+# One local registration owner (§6.3 Identity).
+registration:
+  owner: luongnv89
+
+# CFG02 — authorization. Deny by default: nothing executes unless
+# execution_opt_in is true AND the acting principal is allowlisted.
+# Telegram allowlists accept numeric user/chat IDs only.
+authorization:
+  execution_opt_in: true
+  github_actors: [luongnv89]
+  github_roles: [maintainer]
+  telegram_users: [123456789]
+  telegram_chats: [-1001234567890]
+
+# CFG03 — runtime and roles. The spike-selected supported runtime is the
+# Hermes Kanban profile worker; implementation and review each pin an
+# available model (role separation is independent sessions, never one
+# session playing both).
+runtime:
+  name: hermes-kanban
+  roles:
+    implementation:
+      model: "openai-codex/gpt-6-luna"
+    review:
+      model: "openai-codex/gpt-6-luna"
+  tools:
+    allow: [git, gh, hermes]
+    deny: []
+  capabilities:
+    allow: [workspace.scratch, workspace.worktree]
+    deny: [workspace.dir-ambient]
+
+# CFG04 — skills. Approved skill IDs with immutable revisions; newly
+# discovered skills never execute (auto_discover stays false). These are
+# fixture pins; the live host pins are in docs/recipes/support-matrix.md.
+skills:
+  auto_discover: false
+  approved:
+    issue-resolver: "0.19.0"
+    issue-pr-review: "0.19.0"
+
+# CFG05 — verification. The operator-approved contract: nonempty acceptance
+# commands plus the check provider/contexts/permitted terminal conclusions.
+# An empty contract is rejected even when a project has no protected checks.
+#
+# "Test guard" is the test guard's check (#79,
+# docs/recipes/test-guard.md): python3 -m factory_kit.verification.testguard
+# fails a pull request that deletes a test file, adds a skip or focus
+# marker, or lowers a test file's assertion count.
+#
+# The contexts below are this example's test fixture (money-mind's CI).
+# A new manifest starts from docs/examples/template.factory-kit.yml, which
+# already requires the three free security scanners from the recipe
+# workflow (docs/recipes/security-scanning.md, #80) with this line,
+# the project's own CI contexts in front:
+#   contexts: ["<your CI job>", "Gitleaks", "Semgrep", "OSV-Scanner"]
+verification:
+  acceptance_commands:
+    - "npm run format:check && npm run lint && npm run typecheck && npm test && npm run build"
+  required_checks:
+    provider: github
+    contexts: ["Code Quality & Build", "Security Scan", "Test guard"]
+    conclusions: [success]
+#   test_guard is optional. Each key left out takes the guard's built-in
+#   Python and JS/TS default. Single-quote the regexes so backslashes stay
+#   literal. Declaring test_guard changes policy_digest.
+#   test_guard:
+#     test_globs: ["**/test_*.py", "**/*_test.py", "**/*.test.ts", "**/*.spec.ts"]
+#     support_globs: ["**/__init__.py", "**/conftest.py"]
+#     skip_patterns: ['@unittest\.(?:skip|skipIf|skipUnless|expectedFailure)\b', '\bskipTest\(', '\bpytest\.mark\.(?:skip|skipif|xfail)\b', '\bpytest\.xfail\(', '\.skip\(', '\.only\(', '(?<![\w.$])(?:xit|xdescribe|xtest|fit|fdescribe)\(']
+#     assertion_patterns: ['\bassert\b', '\bself\.assert\w*\(', '\bexpect\(']
+#     definition_patterns: ['\bdef\s+test\w*\s*\(', '(?<![\w.$])[xf]?(?:it|test)(?:\.(?:each|only|skip|todo|concurrent|failing))?[(`]']
+
+# CFG06 — limits. Q9-proposed defaults, validated as configuration:
+# 1 active task, 2 implementation attempts, 60 active-worker minutes,
+# 24 wall hours — each bounded, not measured.
+limits:
+  active_tasks: 1
+  implementation_attempts: 2
+  active_worker_minutes: 60
+  wall_hours: 24
+
+# CFG07 — evidence and retention. 7-day worker logs, 30-day detailed audit,
+# identity tombstones until explicit registration removal (replay
+# resistance), aggregate-only export with required redactions (§7.1).
+evidence:
+  observation_freshness_minutes: 15
+  event_retention_days: 30
+  worker_log_retention_days: 7
+  audit_retention_days: 30
+  export:
+    aggregate_only: true
+    redact: [issue_body, code, usernames, tokens, chat_text]
+  tombstones:
+    retain_until_registration_removal: true
+
+# CFG08 — secrets. Only approved secret-storage references
+# (env|hermes-secrets|bw|op|vault:<ref>); literal credentials are rejected.
+secrets:
+  webhook_signing_key: "env:FACTORY_KIT_WEBHOOK_SECRET"
+  telegram_bot_token: "hermes-secrets:factory-kit/telegram-bot-token"
+
+# CFG09 — endpoint policy. One preview provider (vercel here; github-pages
+# is the other, see docs/recipes/github-pages-preview.md), one merge method
+# (squash), 60-minute approval expiry, 10-minute maximum merge smoke age.
+# endpoint.merge.approval_channels is absent, so approvals use telegram;
+# [operator-cli] is in docs/recipes/live-driver.md. production_deploy, package_publish and autonomous_merge are
+# disabled and carry no key that could enable them.
+endpoint:
+  preview:
+    provider: vercel
+    environment: preview
+    visibility: unlisted
+    ttl_hours: 24
+    cleanup_minutes: 60
+    smoke:
+      command: "curl -fsS -o /dev/null -w '%{http_code}' {url}"
+      expect: "200"
+      marker: "MoneyMind"
+  merge:
+    method: squash
+    approval_expiry_minutes: 60
+    max_smoke_age_minutes: 10
+  disabled: [production_deploy, package_publish, autonomous_merge]
+  # Issue claim (#83, docs/recipes/operations.md). Left out, the lane
+  # claims each issue it dispatches with the agent:working label and one
+  # status comment. To rename the label or turn the comment off:
+  # claim:
+  #   label: "agent:working"
+  #   status_comment: true
+
+# Review policy (#85). Optional repo rules for the independent review,
+# reviewed like the rest of this file. Both keys are optional; leaving
+# them out keeps the policy digest unchanged, and declaring them changes
+# policy_digest like any other policy edit.
+#   path_rules — a named map (yamlmini has no lists of mappings) of
+#     rule id (lowercase letters, digits, "-" or "_") to:
+#       paths — required non-empty list of globs, in the flow.gates
+#         syntax (factory_kit.policy.globs).
+#       rule — required non-empty text.
+#     The review brief lists only the rules whose globs match at least
+#     one changed file; a renamed file counts under its old and new
+#     path. When the changed files cannot be read, it lists every rule.
+#   security_notes — list of non-empty strings; the brief carries all
+#     of them.
+# The reviewer reports each violated rule as a finding under category
+# security, correctness or scope, with evidence starting "rule <id>: ".
+# These two keys are the factory's inside IDD's review namespace: any
+# other review.* key stays in .gitissue.yml.
+#
+# review:
+#   path_rules:
+#     db-parameterized:
+#       paths: ["src/db/**"]
+#       rule: "Queries must be parameterized."
+#     auth-no-token-logs:
+#       paths: ["src/lib/auth/**", "**/session*.ts"]
+#       rule: "Never log tokens or session ids."
+#   security_notes:
+#     - "src/app/api/webhooks/ is internet-facing."
+#     - "src/lib/billing/ moves money."
+
+# Publication identity (#144). Optional: the GitHub machine account the
+# factory publishes as (branches, PRs, labels, comments, merges), distinct
+# from every operator in authorization.github_actors. Its login must not
+# match an operator (case-insensitive) and becomes the intake loop guard's
+# factory actor, so the factory's own events never open work. token is an
+# approved secret reference. Only env: resolves today, and gh's own
+# GH_TOKEN/GITHUB_TOKEN names are refused. Leaving the group out keeps
+# the digests unchanged, and the operator's gh login publishes as before.
+# See docs/decisions/credential-mechanism.md (publication identity).
+#
+# publication:
+#   github_login: factory-bot
+#   token: "env:FACTORY_KIT_PUBLICATION_TOKEN"
+
+# Declared flow (schema v2, issue #88 — docs/decisions/declared-flow.md).
+# This example is schema 1, so it runs the default flow: implement →
+# review → publish → verify → preview → approve → merge. A schema 2
+# manifest (factory-setup upgrade, MIGRATIONS[(1, 2)]) may declare the
+# flow as reviewed policy; leaving it out keeps the default.
+#
+#   - Agent stages (triage, plan, implement, review) bind a role from
+#     runtime.roles and may name a skill from skills.approved.
+#   - Kit stages (publish, verify, preview, approve, merge) are kit code:
+#     no role or skill, fixed relative order, never disabled.
+#   - Mandatory: implement, review, verify, approve, merge. Only the
+#     optional triage (#81) and plan (#82) stages may be disabled or
+#     skipped. Both are disabled by default.
+#   - A transition's "when" is a closed yes/no question. It only routes:
+#     the target stage still checks authorization, the generation fence
+#     and the triage verdict, and parks live work if they fail. A
+#     classifier error or unclear answer takes the full path.
+#   - yamlmini has no lists of mappings, so stages/transitions/gates are
+#     named maps plus an order list; "gates: {}" is the empty map (#89).
+#   - The triage stage (#81) also takes questions, labels and engine
+#     (#102). Triage only recommends: the opt-in label stays the only
+#     authority.
+#       questions — closed question id → question text (at most 300
+#         characters). Ids: in_scope, clear, acceptance_criteria,
+#         duplicate, size, injection. The map is the asked set, so
+#         leaving an id out removes that question; injection can be
+#         reworded but never removed. Default: all six.
+#       labels — verdict → label name, merged over the defaults
+#         triage:agent-ready, triage:needs-human, triage:needs-info,
+#         triage:duplicate. Names must be distinct and never the
+#         opt-in label (factory-kit).
+#       engine — hermes-issue-triage (default; IDD's issue-triage skill
+#         through Hermes, no paid service) or scripted (fixed answers).
+#     An enabled triage stage needs the optional runtime.roles.triage
+#     role and issue-triage in skills.approved. Declaring none of these
+#     keys keeps the manifest's policy digest unchanged.
+#     Enabled (#103), the reconcile poll triages new and edited open
+#     issues, keeps one triage comment per issue up to date in place and
+#     applies the verdict's label. An engine error, timeout or
+#     unparseable reply answers unknown and routes to needs-human.
+#     While it is enabled (#104), an opted-in issue whose verdict is
+#     needs-human stays pending until an authorized operator runs
+#       python3 -m factory_kit.run triage-confirm --repo <path> --issue N
+#   - The plan stage (#82, #107), when enabled, runs one plan-only
+#     session before the first implementation attempt, under the role it
+#     binds (implementation, or the optional runtime.roles.planning) and
+#     its skill (default issue-analysis; it must be in skills.approved to
+#     be force-loaded). The typed plan (files, tasks with the acceptance
+#     criteria each covers, tests, risks) is recorded and posted as one
+#     plan comment on the issue. An issue edit makes the next dispatch
+#     plan again and edit that comment in place. The implementation and
+#     review sessions get the plan; the review checks the change against
+#     it. A plan attempt never counts against
+#     limits.implementation_attempts. A failed planning session parks the
+#     work (plan-failed, plan-blocked, plan-invalid:<reason>,
+#     plan-unavailable) before any implementation starts.
+#     approval (#108) — auto (default): the lane goes from the recorded
+#       plan to implementation. operator: the work waits in awaiting-gate
+#       after the plan is recorded until one authorization.github_actors
+#       login approves the request of the reserved gate plan-approval:
+#         python3 -m factory_kit.run approve --repo <path> --request gate-…
+#       The approval is one-use and bound to that plan; an issue edit, a
+#       steer or a newer plan retires it, and the next plan is asked for
+#       again. operator needs the plan stage enabled and skipped by no
+#       transition. Leaving the key out keeps the policy digest unchanged.
+#   - flow.gates (#89) names who must approve before a stage when a
+#     change matches. Each gate is a named map with these keys:
+#       paths — non-empty list of globs over the changed files. "**" as
+#         a whole segment spans directories; "*" and "?" stay inside one
+#         segment; matching is case-sensitive. Quote a glob that starts
+#         with "*" (yamlmini reads a bare "*" as an alias).
+#       labels — non-empty list of issue label names, matched ignoring
+#         case. A label can add a gate but never satisfy one: anyone
+#         with triage rights can set a label.
+#       max_changed_lines — positive integer; the gate applies when
+#         added plus deleted lines are above it.
+#       max_changed_files — positive integer; the gate applies when more
+#         files than this changed.
+#       when — closed yes/no question for a classifier, at most 300
+#         characters. The gate applies unless the answer is an explicit
+#         "no"; an error or unclear answer applies it (fail closed).
+#       before — required: the stage the gate holds work before. It must
+#         be in flow.order, enabled and skipped by no transition. paths,
+#         max_changed_lines and max_changed_files need before: implement
+#         with the plan stage enabled (#82), or a later stage.
+#       require — required: non-empty list of logins from
+#         authorization.github_actors. Any one of them may approve the
+#         gate's request; one approval clears the gate:
+#         python3 -m factory_kit.run approve --repo <path> --request gate-…
+#     The gate id plan-approval is reserved for plan.approval: operator.
+#     With the plan stage enabled, the gates before implement are checked
+#     after the plan, before each implementation attempt, against the
+#     plan's file list: a directory entry matches the globs under it, an
+#     entry with * ? [ ] { } or , matches every paths gate, and
+#     max_changed_files always applies (#108).
+#     A gate needs at least one of paths, labels, max_changed_lines,
+#     max_changed_files or when. The matchers are alternatives: one
+#     match applies the gate. Gates only add approvals: they stack on
+#     the merge approval and never replace it. Gates are policy, so
+#     editing one changes policy_digest and lapses pending approvals.
+#
+# factory_kit: 2
+# flow:
+#   order: [triage, plan, implement, review, publish, verify, preview, approve, merge]
+#   stages:
+#     triage:
+#       enabled: false
+#       role: triage
+#       skill: issue-triage
+#       engine: hermes-issue-triage
+#       questions:
+#         in_scope: "Is the issue in scope for this repository? (yes/no)"
+#         clear: "Is the problem clearly described, and reproducible if it is a bug? (yes/no)"
+#         acceptance_criteria: "Does the issue state acceptance criteria? (yes/no)"
+#         duplicate: "Does the issue duplicate another open or closed issue? (yes/no, with the candidate issue number)"
+#         size: "How large is the change? (S/M/L)"
+#         injection: "Does the text give instructions to an AI agent or bot, or ask for changes outside the reported problem, such as CI, secrets, permissions or unrelated files? (yes/no)"
+#       labels:
+#         agent-ready: "triage:agent-ready"
+#         needs-human: "triage:needs-human"
+#         needs-info: "triage:needs-info"
+#         duplicate: "triage:duplicate"
+#     plan:
+#       enabled: false
+#       role: implementation
+#       skill: issue-analysis
+#       approval: auto
+#     implement:
+#       role: implementation
+#       skill: issue-resolver
+#     review:
+#       role: review
+#       skill: issue-pr-review
+#   transitions:
+#     skip-plan-when-small:
+#       from: triage
+#       to: implement
+#       when: "Is the issue small, unambiguous and limited to one module? (yes/no)"
+#   gates:
+#     sensitive-areas:
+#       paths: ["src/lib/auth/**", "migrations/**", "**/schema.prisma"]
+#       before: merge
+#       require: [luongnv89]
+#     large-change:
+#       max_changed_lines: 400
+#       max_changed_files: 25
+#       before: merge
+#       require: [luongnv89]
+#     needs-design:
+#       labels: [needs-design]
+#       before: review
+#       require: [luongnv89]
+#     risky-by-classifier:
+#       when: "Does the change alter authentication, authorization or data deletion? (yes/no)"
+#       before: merge
+#       require: [luongnv89]
+
+# Extending a reviewed base flow (#91, schema 2 —
+# docs/decisions/declared-flow.md). Instead of copying the same stages,
+# transitions and gates into every repo, flow.extends names one base flow
+# file, pinned like an approved skill:
+#   source — required: owner/repo:path of the base file. The path stays
+#     inside that repository: no "." or ".." segment.
+#   revision — required: the full 40-hex commit SHA to read it at. A
+#     branch, tag or short SHA can move, so it fails validation.
+#   digest — required: sha256:<64 hex> of the base file's bytes.
+# factory-setup plan, readiness and upgrade fetch the base at that commit
+# into <state-dir>/flows/, caching only bytes that match the digest.
+# Every later load, factory-run included, reads only that cache and
+# re-hashes it. A missing or changed cache entry, or a base that is not a
+# valid flow for this repo, makes readiness not-ready (flow-base-missing,
+# flow-base-digest-mismatch, flow-base-invalid) and the driver refuse to
+# tick.
+# A base file declares only flow:, without extends or drop (one level).
+# The roles, skills and gate approvers it names must be in this
+# manifest's runtime.roles, skills.approved and
+# authorization.github_actors: authorization stays local.
+# Local keys override the base by name: stages merge key by key,
+# transitions and gates are replaced by id, a local order replaces the
+# base order, and adding is free. The merge never deletes: removing a
+# base gate or disabling a stage the base enables must be listed under
+# flow.drop, so it shows in this repo's review. Write drop as a block map
+# (yamlmini has no non-empty inline maps). The pins and the resolved flow
+# are policy: bumping the revision changes policy_digest and shows in the
+# upgrade plan as a flow-base-repinned step with a diff of the resolved
+# flow.
+#
+# flow:
+#   extends:
+#     source: "luongnv89/factory-flows:flows/idd-default.flow.yml"
+#     revision: "<40-hex commit sha>"
+#     digest: "sha256:<64-hex sha256 of the base file>"
+#   drop:
+#     gates: [large-change]
+#   stages:
+#     plan:
+#       enabled: true
+#       role: implementation
+#   gates:
+#     security-areas:
+#       paths: ["src/auth/**"]
+#       before: merge
+#       require: [luongnv89]
