@@ -71,6 +71,7 @@ __all__ = [
     "is_execution_authorized",
     "is_publication_authorized",
     "publication_identity",
+    "is_app_login",
     "factory_actors",
     "load_manifest",
     "load_manifest_file",
@@ -306,11 +307,15 @@ _REVISION_RE = re.compile(
     r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$")
 
 #: ``publication.github_login`` (#144) — a GitHub machine-account login:
-#: letters, digits and single hyphens, at most 39 characters. A GitHub
-#: App's ``<slug>[bot]`` login is refused until App installation tokens
-#: are supported behind the same seam (the broker's actor shape and the
-#: ``gh api user`` identity read both assume a user login).
+#: letters, digits and single hyphens, at most 39 characters.
 _GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+#: ``publication.github_login`` backed by a GitHub App installation token
+#: (#156): the App's slug (at most 34 characters, so the login fits
+#: GitHub's 39) followed by the literal ``[bot]`` GitHub gives every App
+#: account.
+_GITHUB_APP_LOGIN_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,33}\[bot\]",
+                                  re.IGNORECASE)
 
 #: gh's own ambient token variables. A publication token stored under one
 #: of them would be picked up by every ``gh`` call the controller makes,
@@ -699,8 +704,10 @@ def _v_secrets(problems, node):
 def _v_publication(problems, node):
     """The optional ``publication`` group (#144): the factory's own
     GitHub identity, distinct from every operator. ``github_login`` is
-    the machine account the kit publishes as; ``token`` is an approved
-    secret reference to its credential, never the credential itself."""
+    the machine account the kit publishes as, or a GitHub App's
+    ``<slug>[bot]`` login backed by an installation token (#156);
+    ``token`` is an approved secret reference to its credential, never
+    the credential itself."""
     node = _require_map(problems, node, "publication")
     if node is None:
         return
@@ -712,11 +719,12 @@ def _v_publication(problems, node):
     if "github_login" in node:
         login = _require_str(problems, node["github_login"],
                              "publication.github_login")
-        if login is not None and login.endswith("[bot]"):
-            _err(problems, "publication.github_login",
-                 "a GitHub App '[bot]' login is not supported yet — "
-                 "declare a machine-account login (GitHub App "
-                 "installation tokens are a follow-up)")
+        if login is not None and is_app_login(login):
+            if not _GITHUB_APP_LOGIN_RE.fullmatch(login):
+                _err(problems, "publication.github_login",
+                     "must be a GitHub App login (the App's slug — "
+                     "letters, digits and hyphens, at most 34 characters "
+                     f"— followed by '[bot]'), got {login!r}")
         elif login is not None and not _GITHUB_LOGIN_RE.match(login):
             _err(problems, "publication.github_login",
                  "must be a GitHub login (letters, digits and single "
@@ -1473,6 +1481,14 @@ def publication_identity(effective):
     if not isinstance(pub, dict) or not pub.get("github_login"):
         return None
     return {"github_login": pub["github_login"], "token": pub.get("token")}
+
+
+def is_app_login(login) -> bool:
+    """Whether ``login`` names a GitHub App account (``<slug>[bot]``,
+    compared casefolded) rather than a user account (#156). The
+    publication seam picks the App path from the declared login's
+    shape alone, never from how a credential happens to answer."""
+    return isinstance(login, str) and login.casefold().endswith("[bot]")
 
 
 def is_publication_authorized(effective, *, github_actor=None) -> bool:

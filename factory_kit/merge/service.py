@@ -514,6 +514,22 @@ class MergeService:
         merged_by = pr.get("merged_by")
         actor_kind = ("factory" if merged_by == actor_login
                       else "external" if merged_by else "unknown")
+        if actor_kind == "external" and schema.is_app_login(actor_login):
+            # ``gh pr view`` reports an App merger without ``[bot]``
+            # (#156); the REST read spells it as the credential's login.
+            # A bare slug is never matched by string: a user account may
+            # own that name.
+            try:
+                rest_login = self.remote.pr_merged_by_rest(
+                    intent.get("pr_number") or pr.get("number"))
+            except (RemoteError, RemoteAmbiguity):
+                rest_login = None
+            if not isinstance(rest_login, str) or not rest_login:
+                actor_kind = "unknown"
+            else:
+                merged_by = rest_login
+                actor_kind = ("factory" if rest_login.casefold() ==
+                              actor_login.casefold() else "external")
         fence = self.store.fence_state(work_key)
         raced = fence is not None and fence["fenced"]
         reason = "cancellation-race" if raced else "merged"

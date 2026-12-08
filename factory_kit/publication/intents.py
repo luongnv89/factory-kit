@@ -123,7 +123,9 @@ _REPO_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _FULL_NAME_RE = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}")
 _REVISION_RE = re.compile(r"[0-9A-Fa-f]{4,64}")
-_ACTOR_RE = re.compile(r"[A-Za-z0-9:_-]{1,100}")
+#: An actor ref: a plain login or decision ref, or a GitHub App login —
+#: one trailing ``[bot]`` and no other bracket (#156).
+_ACTOR_RE = re.compile(r"[A-Za-z0-9:_-]{1,100}(?:\[bot\])?")
 
 
 def _shape(rx, value):
