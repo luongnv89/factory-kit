@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Publication identity for previews and GitHub Apps (#156). With a
+  declared `publication` group, the GitHub Pages preview push to
+  `gh-pages` runs under the publication token through the publication
+  remote, which re-reads the login before every push and never falls
+  back to the operator's credential. An unverified identity makes the
+  preview wait with `actor-unresolved` instead of blocking the work.
+  Reads and Vercel deploys are unchanged, and so is everything without
+  the group, digests included. `publication.github_login` may now be a
+  GitHub App's `<slug>[bot]` login backed by an installation token
+  (quote it in YAML): the schema, the broker's actor check, identity
+  resolution (GraphQL `viewer`) and readiness accept it. Readiness checks
+  the App's installation permissions, pull-request creation, issue
+  writes, branch-protection read and the base branch's app push
+  restrictions. A merge by the App is recorded as `factory` through a
+  REST read of the merger. See `docs/decisions/credential-mechanism.md`.
 - GitHub PR review approval channel (#147): `github-review` in
   `endpoint.merge.approval_channels`, accepted only beside a declared
   `publication` identity. While a request is awaiting, the driver reads
@@ -33,8 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The login becomes the intake loop guard's `factory_actors`, compared
     case-insensitively.
 
-  Preview writes still use the operator's or provider's credentials, and
-  GitHub App `[bot]` logins are not supported yet. See
+  Vercel preview deploys still use the provider's credential (#156 moved
+  the GitHub Pages push and added App logins). See
   `docs/decisions/credential-mechanism.md`.
 - Readiness checks the publication identity (#145): when the manifest
   declares a `publication` group, `factory-setup readiness` reads the
