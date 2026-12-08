@@ -493,15 +493,28 @@ included, and to CI wait for the same approval.
   Only a login in the gate's `require` list, verified by the remote, can
   approve it.
 
-### Known limitation: one GitHub login (#70)
+### One GitHub login unless `publication` is declared (#70)
 
-While the operator and the factory share one GitHub login (#70), a gate
-is the operator approving their own factory's work. The verified-login
-and `require` checks prove that `luongnv89` decided, not that someone
-other than the account that published the change reviewed it. This is
-documented, not worked around: no second account is faked and no check
-is relaxed. A separate factory identity (#70) is what makes the gate an
-independent review.
+Without a `publication` group, the operator and the factory share one
+GitHub login, so a gate is the operator approving their own factory's
+work. The verified-login and `require` checks prove that a listed
+operator decided, not that someone other than the account that
+published the change reviewed it. This is documented, not worked
+around: no second account is faked and no check is relaxed.
+
+Declaring `publication` (#144, #146; see the addendum in
+`credential-mechanism.md`) separates the two. Every kit write then runs
+under the machine account, and its login may not match any
+`authorization.github_actors` entry, so it can never satisfy a
+`require` login. A gate approval then comes from a different account
+than the one that published the change. What stays the same:
+
+- Gates are still decided only through the operator CLI (`run approve`/
+  `reject` under the operator's own gh login). The `github-review`
+  channel (#147) is for the merge approval only.
+- Preview writes still use the operator's or provider's credentials.
+- This repository's own `.factory-kit.yml` does not declare
+  `publication` yet, so its gates still have the one-login limitation.
 
 ## Extends (#91)
 
@@ -635,4 +648,6 @@ kit stays stdlib-only.
 - The triage and plan stages themselves — #81, #82. Until the plan
   stage exists, a `paths` gate can only sit before `review` or a later
   stage.
-- A factory GitHub identity separate from the operator's — #70.
+- A factory GitHub identity separate from the operator's — #70. It
+  landed later as the `publication` group (#144–#147); see "One GitHub
+  login unless `publication` is declared" above.
