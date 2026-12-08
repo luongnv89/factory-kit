@@ -42,7 +42,9 @@ from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.events import schema as event_schema  # noqa: E402
 from factory_kit.intake import service  # noqa: E402
 from factory_kit.preview import (  # noqa: E402
-    PreviewError, PreviewService, ScriptedPreview, VercelCliPreview)
+    PreviewError, PreviewIdentityError, PreviewService, ScriptedPreview,
+    VercelCliPreview)
+from factory_kit.preview.service import _BLOCKING_FAILURES  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 READY = {"verdict": "ready", "dispatch": "allowed", "blockers": [],
@@ -893,6 +895,93 @@ class TestPortContract(PreviewFixture):
         port = VercelCliPreview(runner=empty)
         self.assertEqual(
             port.find_deployments({"preview_id": "p1"}), [])
+
+
+
+class UnverifiedPublisher(ScriptedPreview):
+    """A port whose publication identity check fails (#156) — before
+    the deploy (``check=True``) or only at the push (``deploy=True``)."""
+
+    def __init__(self, *, check=False, deploy=False, **kw):
+        super().__init__(**kw)
+        self.fail_check = check
+        self.fail_deploy = deploy
+
+    def check_publisher(self):
+        self.calls.append({"op": "check-publisher"})
+        if self.fail_check:
+            raise PreviewIdentityError(
+                "actor-unresolved: publication identity mismatch")
+
+    def deploy(self, spec, identity):
+        if self.fail_deploy:
+            self.calls.append({"op": "deploy"})
+            raise PreviewIdentityError(
+                "actor-unresolved: publication credential refused")
+        return super().deploy(spec, identity)
+
+
+class TestPublicationIdentityWait(PreviewFixture):
+    """#156 AC1: an unverified publication identity makes the preview
+    wait with ``actor-unresolved`` — it never blocks the work."""
+
+    def test_a_failed_preflight_writes_nothing_and_waits(self):
+        work_key = self._accept()
+        self._verify(work_key)
+        provider = UnverifiedPublisher(check=True, now=self._now)
+        out = self._service(provider=provider).deploy_preview(
+            work_key, head_sha=HEAD_A)
+        self.assertEqual(out["outcome"], "waiting")
+        self.assertEqual(out["reason"], "actor-unresolved")
+        self.assertIn("mismatch", out["detail"])
+        self.assertEqual([c["op"] for c in provider.calls],
+                         ["check-publisher"])
+        self.assertEqual(self.store.preview_rows(work_key), [])
+        self.assertNotEqual(self.store.get_work(work_key)["state"],
+                            "blocked")
+        self.assertEqual(self.alert_sink, [])
+
+    def test_a_verified_preflight_deploys(self):
+        work_key = self._accept()
+        self._verify(work_key)
+        provider = UnverifiedPublisher(now=self._now)
+        out = self._service(provider=provider).deploy_preview(
+            work_key, head_sha=HEAD_A)
+        self.assertEqual(out["outcome"], "verified", out)
+        self.assertEqual([c["op"] for c in provider.calls][:2],
+                         ["check-publisher", "deploy"])
+
+    def test_an_identity_error_at_the_push_fails_without_blocking(self):
+        work_key = self._accept()
+        self._verify(work_key)
+        provider = UnverifiedPublisher(deploy=True, now=self._now)
+        out = self._service(provider=provider).deploy_preview(
+            work_key, head_sha=HEAD_A)
+        self.assertEqual(out["outcome"], "failed")
+        self.assertEqual(out["reason"], "actor-unresolved")
+        self.assertNotIn("actor-unresolved", _BLOCKING_FAILURES)
+        rec = self.store.get_preview(out["preview_id"])
+        self.assertEqual(rec["reason"], "actor-unresolved")
+        self.assertNotEqual(self.store.get_work(work_key)["state"],
+                            "blocked")
+        self.assertNotIn("preview-unhealthy",
+                         [a["kind"] for a in self.alert_sink])
+        # The next attempt, with the credential fixed, deploys.
+        provider.fail_deploy = False
+        again = self._service(provider=provider).deploy_preview(
+            work_key, head_sha=HEAD_A)
+        self.assertEqual(again["outcome"], "verified", again)
+
+    def test_any_other_deploy_error_still_blocks(self):
+        work_key = self._accept()
+        self._verify(work_key)
+        provider = UnverifiedPublisher(now=self._now)
+        provider.faults["deploy"] = "down"
+        out = self._service(provider=provider).deploy_preview(
+            work_key, head_sha=HEAD_A)
+        self.assertEqual(out["reason"], "provider-outage")
+        self.assertEqual(self.store.get_work(work_key)["state"],
+                         "blocked")
 
 
 if __name__ == "__main__":

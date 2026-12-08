@@ -512,7 +512,9 @@ than the one that published the change. What stays the same:
 - Gates are still decided only through the operator CLI (`run approve`/
   `reject` under the operator's own gh login). The `github-review`
   channel (#147) is for the merge approval only.
-- Preview writes still use the operator's or provider's credentials.
+- Vercel preview deploys still use the provider's credential. GitHub
+  Pages preview pushes run under the publication identity like every
+  other kit write (#156).
 - This repository's own `.factory-kit.yml` does not declare
   `publication` yet, so its gates still have the one-login limitation.
 

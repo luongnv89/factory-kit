@@ -62,9 +62,14 @@ publication:
   token: "env:FACTORY_KIT_PUBLICATION_TOKEN"    # approved secret reference
 ```
 
-- **Schema.** `github_login` is a machine-account login. It must not match
-  any `authorization.github_actors` entry (compared casefolded), so the
-  factory's credential can never pass an operator check. `token` is an
+A GitHub App works too (#156): set `github_login` to the App's login,
+quoted because of the brackets (`github_login: "factory-kit[bot]"`), and
+put an installation token in the variable.
+
+- **Schema.** `github_login` is a machine-account login, or a GitHub
+  App's `<slug>[bot]` login backed by an installation token. It must not
+  match any `authorization.github_actors` entry (compared casefolded), so
+  the factory's credential can never pass an operator check. `token` is an
   approved secret reference, never a value, and may not name gh's own
   ambient variables (`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
   `GITHUB_ENTERPRISE_TOKEN`). The group enters the effective config only
@@ -86,17 +91,37 @@ publication:
   token alone. It inherits no other token and forces HTTPS through gh's
   credential helper. A push runs from a throwaway bare repository that
   borrows the checkout's objects, so no repo-local git config, hook or URL
-  rewrite applies to it.
+  rewrite applies to it. The GitHub Pages preview push to `gh-pages` (#156)
+  goes through the same remote, which re-reads the login before every
+  push. The preview's reads (`git fetch`, the Pages, builds, contents and
+  commits API calls) stay on the operator's credential.
 - **Authorization.** `is_publication_authorized` is a separate,
   deny-by-default check. Once `publication` is declared, the broker accepts
   only that login as the actor of a kit write, and the operator's login no
   longer publishes. `is_execution_authorized` is unchanged.
-- **Fail closed.** If the token cannot be resolved, or `gh api user`
-  returns a login other than the declared one, the publication remote
-  raises before or instead of running anything. The driver then waits with
-  `actor-unresolved` and never retries on ambient auth. Every label write
-  (claim and triage) re-reads the login first, uncached, so a rotated token
-  is checked again.
+- **Fail closed.** If the token cannot be resolved, or GitHub reports a
+  login other than the declared one, the publication remote raises before
+  or instead of running anything. The login is read with `gh api user`
+  for a machine account and with GraphQL `viewer { login }` for a `[bot]`
+  login, chosen by the declared login's shape with no fallback; a bare
+  `<slug>` never passes for `<slug>[bot]`. The driver then waits with
+  `actor-unresolved` and never retries on ambient auth, and so does a
+  preview: it records nothing until the identity checks out. Every label
+  write (claim and triage) and every Pages push re-reads the login first,
+  uncached, so a rotated token is checked again. A Pages push the remote
+  refuses for an invalid credential fails that preview with
+  `actor-unresolved` without blocking the work, and the next tick retries;
+  one refused for missing permission blocks the work like any provider
+  failure.
+- **App installation tokens.** An installation token expires after 60
+  minutes and the kit does not mint new ones: restart `factory-run` with
+  a fresh token in the variable. Until then publication and previews wait
+  with `actor-unresolved`. Readiness reads the App's permissions from
+  `installation/repositories`, probes pull-request creation and issue
+  writes separately, requires the base branch's protection to be readable
+  (Administration: read), and checks push restrictions against the App's
+  slug. Install the App on the repository with Contents: write, Pull
+  requests: write, Issues: write, Administration: read and Pages: read.
 - **Branch protection.** Branch-protection reads now go through the
   publication account, so the machine account needs read access to branch
   protection (Administration: read, or admin). Without it, merges block with
@@ -108,14 +133,11 @@ publication:
   comment the operator posted before the switch is not matched afterwards,
   so in-flight issues may get one new kit comment. A merge by the
   publication login is recorded as `factory`, and one by the operator as
-  `external`.
-- **Not covered yet.** GitHub App installation tokens (`<slug>[bot]`
-  logins) are refused: `gh api user` cannot identify them and the broker's
-  actor shape assumes a user login. The GitHub Pages preview push still
-  uses the operator's ambient gh credential, and Vercel deploys use the
-  provider's credential, which is not a GitHub identity. Both GitHub gaps
-  are tracked in #156: the Pages push moving to the publication token,
-  and App installation tokens behind the same seam.
+  `external`. `gh pr view` reports an App merger without `[bot]`, so for a
+  `[bot]` login the merger is re-read through the REST API; when that read
+  fails the merge actor is recorded as `unknown`.
+- **Not covered yet.** Vercel deploys use the provider's credential,
+  which is not a GitHub identity.
 
 ## Replan trigger
 

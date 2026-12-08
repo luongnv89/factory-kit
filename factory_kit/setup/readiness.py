@@ -51,6 +51,13 @@ also carry the ``repo`` scope (``public_repo`` on a public repository),
 and a base branch that restricts pushes must list the login. Without the
 group, readiness collects, evaluates and reports exactly what it did
 before.
+
+A ``<slug>[bot]`` login (#156) is a GitHub App installation token. Its
+identity is read from GraphQL ``viewer``, its permissions from the
+installation's repository list, and it carries no scopes to check.
+Pull-request creation and issue writes are probed separately, the base
+branch's protection must be readable (Administration: read), and a
+base branch that restricts pushes must list the App's slug.
 """
 
 from __future__ import annotations
@@ -162,12 +169,17 @@ BLOCKER_REMEDIATION = {
     "publication-identity-unauthenticated":
         "set the variable publication.token names so the token "
         "authenticates as publication.github_login (readiness reads "
-        "`gh api user` under that token alone)",
+        "`gh api user` under that token alone, or GraphQL viewer for a "
+        "GitHub App's <slug>[bot] login; an App installation token "
+        "expires after an hour, so mint a fresh one)",
     "publication-identity-insufficient-permission":
         "give publication.github_login write access to the repository, "
         "use a token with the repo scope (public_repo on a public "
         "repository), and list the login in the base branch's push "
-        "restrictions when it has any",
+        "restrictions when it has any; for a GitHub App, install it on "
+        "the repository with Contents: write, Pull requests: write, "
+        "Issues: write, Administration: read and Pages: read, and list "
+        "the App in those push restrictions",
 }
 
 
@@ -291,6 +303,9 @@ def _evaluate_publication(reading, declared, rules, repository, nwo):
         return [blocker], _outcome("publication-identity", "blocked",
                                    blocker["detail"]), summary
     summary["authenticated"] = True
+    if schema.is_app_login(login):
+        return _evaluate_app_publication(reading, login, rules, nwo,
+                                         summary)
 
     perms = reading.get("permissions")
     if not isinstance(perms, dict):
@@ -349,6 +364,84 @@ def _evaluate_publication(reading, declared, rules, repository, nwo):
         "publication-identity", "pass",
         f"{login} authenticated; its role grants push, pull-request create "
         f"and merge on {nwo}"), summary
+
+
+def _probe_gap(reading, key, what):
+    """Why an App write probe (#156) does not show ``what`` granted, or
+    ``None`` when it does. An unread probe is a gap, never a pass."""
+    if reading.get(key) == "granted":
+        return None
+    if reading.get(key) == "denied":
+        return f"the installation is refused {what}"
+    return (f"{what} unverified "
+            f"({reading.get(key + '_error') or 'no reading'})")
+
+
+def _evaluate_app_publication(reading, login, rules, nwo, summary):
+    """The verdict for an authenticated GitHub App login (#156). The
+    installation's own permissions replace the role and scope reads;
+    pull-request creation and issue writes are probed rather than
+    inferred from push; merge also needs the protection the guard reads
+    to be readable, and the App's slug in any push restriction."""
+    perms = reading.get("permissions")
+    if not isinstance(perms, dict):
+        blocker = _b(
+            "publication-identity-insufficient-permission",
+            f"publication identity {login}: the App's permissions on "
+            f"{nwo} could not be read "
+            f"({reading.get('permissions_error') or 'no reading'})"
+            " — push, pull-request and merge permission unverified")
+        return [blocker], _outcome("publication-identity", "blocked",
+                                   blocker["detail"]), summary
+    if perms.get("push") or perms.get("maintain") or perms.get("admin"):
+        write_gap = None
+    else:
+        write_gap = "the installation grants no write access"
+    pr_gap = write_gap or _probe_gap(reading, "pull_request_probe",
+                                     "pull-request create")
+    issue_gap = _probe_gap(reading, "issues_probe", "issue writes")
+
+    merge_gap = write_gap
+    readable = reading.get("branch_protection_readable")
+    restrictions = (rules or {}).get("push_restrictions")
+    if merge_gap is None and readable is not True:
+        merge_gap = (
+            "base branch protection is unreadable (Administration: read)"
+            if readable is False else
+            f"base branch protection read unverified "
+            f"({reading.get('branch_protection_error') or 'no reading'})")
+    if merge_gap is None:
+        if not rules or rules.get("skipped"):
+            merge_gap = "base branch protection unverified"
+        elif isinstance(restrictions, dict):
+            slug = login[:-len("[bot]")]
+            apps = [str(a) for a in restrictions.get("apps") or []]
+            if slug.casefold() not in {a.casefold() for a in apps}:
+                merge_gap = (
+                    f"{rules.get('default_branch') or 'the base'} "
+                    f"restricts pushes to apps {apps}, "
+                    f"{len(restrictions.get('users') or [])} user(s) and "
+                    f"{len(restrictions.get('teams') or [])} team(s); "
+                    f"{slug} is not a listed app")
+
+    gaps = [(what, why) for what, why in (("push", write_gap),
+                                          ("pull-request create", pr_gap),
+                                          ("merge", merge_gap),
+                                          ("issue writes", issue_gap))
+            if why]
+    summary.update(push=write_gap is None, pull_request=pr_gap is None,
+                   merge=merge_gap is None, issues=issue_gap is None)
+    if gaps:
+        detail = (f"publication identity {login} on {nwo}: " +
+                  "; ".join(f"{what} — {why}" for what, why in gaps))
+        blocker = _b("publication-identity-insufficient-permission",
+                     detail)
+        return [blocker], _outcome("publication-identity", "blocked",
+                                   detail), summary
+    return [], _outcome(
+        "publication-identity", "pass",
+        f"{login} authenticated; its installation grants push, "
+        f"pull-request create, merge and issue writes on {nwo}"), summary
 
 
 # ---------------------------------------------------------------------------
@@ -1008,11 +1101,13 @@ def _collect_repo_rules(repo):
     }
 
 
-def _collect_publication(remote, login):
+def _collect_publication(remote, login, base=None):
     """The declared publication identity read under its own token
     (#145): the login it authenticates as, its role on the repository
     and its OAuth scopes. A failed read is recorded, never raised; the
-    token itself is never recorded."""
+    token itself is never recorded. A GitHub App login (#156) reads
+    :func:`_collect_app_publication` instead; ``base`` is the base
+    branch whose protection it must be able to read."""
     out = {"declared_login": login}
     try:
         out["login"] = remote.actor_identity().get("login")
@@ -1020,6 +1115,8 @@ def _collect_publication(remote, login):
         out.update(authenticated=False, error=str(exc)[:200])
         return out
     out["authenticated"] = True
+    if schema.is_app_login(login):
+        return _collect_app_publication(remote, base, out)
     try:
         out["permissions"] = remote.repository_permissions()
     except RemoteError as exc:
@@ -1028,6 +1125,39 @@ def _collect_publication(remote, login):
         out["token_scopes"] = remote.token_scopes()
     except RemoteError as exc:
         out.update(token_scopes=None, token_scopes_error=str(exc)[:200])
+    return out
+
+
+def _collect_app_publication(remote, base, out):
+    """An App installation token's reading (#156): the installation's
+    permissions on the repository (``None`` with a reason when the App
+    is not installed on it), the pull-request and issue write probes,
+    and whether ``base``'s protection is readable."""
+    try:
+        perms = remote.installation_repository_permissions()
+    except RemoteError as exc:
+        out.update(permissions=None, permissions_error=str(exc)[:200])
+    else:
+        out["permissions"] = perms
+        if perms is None:
+            out["permissions_error"] = ("the App is not installed on the "
+                                        "repository")
+    for key, kind in (("pull_request_probe", "pulls"),
+                      ("issues_probe", "issues")):
+        try:
+            out[key] = remote.write_permission_probe(kind)
+        except RemoteError as exc:
+            out.update({key: None, f"{key}_error": str(exc)[:200]})
+    if not base:
+        out.update(branch_protection_readable=None,
+                   branch_protection_error="base branch unknown")
+        return out
+    try:
+        out["branch_protection_readable"] = \
+            remote.branch_protection_readable(base)
+    except RemoteError as exc:
+        out.update(branch_protection_readable=None,
+                   branch_protection_error=str(exc)[:200])
     return out
 
 
@@ -1234,7 +1364,8 @@ def collect_readings(*, repo=None, hermes_bin="hermes",
                 token_ref=publication["token"],
                 environ=publication_environ)
             extra["publication"] = _collect_publication(
-                remote, publication["github_login"])
+                remote, publication["github_login"],
+                base=(repo_info or {}).get("default_branch"))
     return {
         "collector": "factory_kit.setup.readiness",
         "repository": repo_info,

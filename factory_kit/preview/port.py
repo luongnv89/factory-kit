@@ -46,6 +46,7 @@ import time
 __all__ = [
     "PreviewError",
     "PreviewAmbiguity",
+    "PreviewIdentityError",
     "PreviewPort",
     "VercelCliPreview",
     "ScriptedPreview",
@@ -69,6 +70,15 @@ class PreviewAmbiguity(PreviewError):
     """
 
 
+class PreviewIdentityError(PreviewError):
+    """The identity the port writes under could not be verified as the
+    declared publication identity (#156): the credential is missing,
+    authenticates as another login, or the check itself failed. Nothing
+    was written, so the deploy waits (``actor-unresolved``) instead of
+    blocking — the operator fixes the credential and the next tick
+    retries."""
+
+
 class PreviewPort:
     """The provider contract the preview lifecycle consumes.
 
@@ -85,6 +95,12 @@ class PreviewPort:
         """The configured provider identity (``endpoint.preview.
         provider``) — a mismatched port denies before any effect."""
         raise NotImplementedError
+
+    def check_publisher(self) -> None:
+        """Verify the identity this port's writes run under before a
+        deploy records anything (#156); raise
+        :class:`PreviewIdentityError` when it cannot be. A port whose
+        writes use the provider's own credential has nothing to check."""
 
     def deploy(self, spec, identity) -> dict:
         """Create one preview bound immutably to ``spec["head_sha"]``;

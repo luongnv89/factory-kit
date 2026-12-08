@@ -55,7 +55,11 @@ from datetime import datetime, timezone
 from factory_kit.config import schema
 from factory_kit.durable.store import _iso_to_epoch, _utcnow
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
-from factory_kit.preview.port import PreviewAmbiguity, PreviewError
+from factory_kit.preview.port import (
+    PreviewAmbiguity,
+    PreviewError,
+    PreviewIdentityError,
+)
 
 __all__ = ["PreviewService"]
 
@@ -387,7 +391,9 @@ class PreviewService:
         authority/fence/verification gate — audit row only),
         ``failed`` (a denial condition — ``preview_failed`` + visible
         blocker), ``parked`` (deploy outcome uncertain — reconciliation
-        by identity, never a blind retry).
+        by identity, never a blind retry), ``waiting`` (#156 — the
+        port's publication identity is unverified; nothing is recorded
+        and the next tick retries).
         """
         work = self.store.get_work(work_key)
         if work is None:
@@ -413,6 +419,14 @@ class PreviewService:
             return deny("preview-contract-missing")
         if self.port.provider_name() != contract["provider"]:
             return deny("provider-mismatch", violation=True)
+        # #156 — the identity the push will run under is checked before
+        # any row or build: an unverified one waits, like the publish
+        # path's ``actor-unresolved``, and burns nothing.
+        try:
+            self.port.check_publisher()
+        except PreviewIdentityError as exc:
+            return {"outcome": "waiting", "reason": "actor-unresolved",
+                    "detail": str(exc)[:300]}
 
         # -- one commit: the whole permit recheck + the supersede + the
         #    durable record *before* any provider effect. The work row
@@ -545,6 +559,11 @@ class PreviewService:
                         "identity")
             return {"outcome": "parked", "reason": "deploy-ambiguous",
                     "preview_id": preview_id}
+        except PreviewIdentityError as exc:
+            # The identity changed between the check above and the push:
+            # nothing was sent, and the reason does not block the work.
+            return self._fail(preview_id, "actor-unresolved",
+                              detail=str(exc)[:300])
         except PreviewError as exc:
             return self._fail(preview_id, "provider-outage",
                               detail=str(exc)[:300])
