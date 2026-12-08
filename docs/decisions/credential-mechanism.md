@@ -111,10 +111,11 @@ publication:
   `external`.
 - **Not covered yet.** GitHub App installation tokens (`<slug>[bot]`
   logins) are refused: `gh api user` cannot identify them and the broker's
-  actor shape assumes a user login. They stay a follow-up behind the same
-  seam. Preview writes (the GitHub Pages push, Vercel deploys) still use
-  the operator's or provider's credentials. Moving them is open work under
-  epic #70.
+  actor shape assumes a user login. The GitHub Pages preview push still
+  uses the operator's ambient gh credential, and Vercel deploys use the
+  provider's credential, which is not a GitHub identity. Both GitHub gaps
+  are tracked in #156: the Pages push moving to the publication token,
+  and App installation tokens behind the same seam.
 
 ## Replan trigger
 
