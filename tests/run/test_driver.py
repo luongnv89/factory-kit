@@ -45,6 +45,7 @@ from factory_kit.execution.worker import (  # noqa: E402
 from factory_kit.intake import service as intake_service  # noqa: E402
 from factory_kit.preview import ScriptedPreview  # noqa: E402
 from factory_kit.preview.port import PreviewError  # noqa: E402
+from factory_kit.publication import OPERATION_PR_PUBLISH  # noqa: E402
 from factory_kit.publication.remote import (  # noqa: E402
     RemoteError, ScriptedRemote)
 from factory_kit.recovery.poller import ScriptedIssueSource  # noqa: E402
@@ -666,7 +667,14 @@ class TestCheckGrace(DriverWorld):
         work_key = self._accept(42)
         self.driver.tick()           # published; checks pending → wait
         self.remote.check_runs = lambda sha: []   # never registered
-        self.clock[0] += 901         # past check_grace_s (900)
+        # Grace runs from the pr-publish intent's created_at, which the
+        # store stamps from the real wall clock, not self.clock: anchor
+        # there so a slow setUp → publish cannot eat the margin.
+        stamps = [durable._iso_to_epoch(intent["created_at"])
+                  for intent in self.store.intent_rows(work_key)
+                  if intent.get("operation") == OPERATION_PR_PUBLISH]
+        self.assertTrue(stamps, "no pr-publish intent to anchor grace")
+        self.clock[0] = min(stamps) + 901   # past check_grace_s (900)
         self.driver.tick()
         ev = self.store.latest_evidence(work_key)
         self.assertEqual(ev["status"], "failed")
