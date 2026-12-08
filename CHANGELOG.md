@@ -444,6 +444,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The recovery reconcile pass no longer crashes after 1,024 consecutive
+  failed passes (#151). `BackoffPolicy.delay` computed
+  `base_s * factor ** (failures - 1)` before applying the cap, and with
+  the default factor of 2 the power overflowed a float on the 1,025th
+  failure, about 34 hours into a GitHub outage. `RecoveryService.tick()`
+  then raised `OverflowError` on every tick, never committed the failed
+  pass, and retried the remote on every driver tick instead of backing
+  off. `delay` now returns `cap_s` when the term overflows (`base_s` when
+  `factor` is 1). Every value it returned before is unchanged, and
+  `Retry-After` guidance above the cap still wins.
+
 - The operator CLI authority check (`operator_permit`) now asks the
   execution policy about the `authorization.github_actors` entry that
   matched, not the login as presented (#125). The allowlist match ignores
