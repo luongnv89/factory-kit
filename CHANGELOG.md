@@ -444,6 +444,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The driver's check-grace test no longer errors on a slow host (#153).
+  `TestCheckGrace.test_grace_elapsed_records_the_failure` moved its fake
+  clock 901 s past the `setUp` seed, but the driver measures grace from
+  the pr-publish intent's `created_at`, which the store stamps from the
+  real wall clock. When `setUp` and the first tick took a second or
+  more, the grace window had not elapsed, no evidence was written and
+  the test raised `TypeError`. It now anchors the clock at that
+  intent's timestamp plus 901 s, with its assertions unchanged. The
+  failure depended on machine speed, not on the Python version.
+
 - The recovery reconcile pass no longer crashes after 1,024 consecutive
   failed passes (#151). `BackoffPolicy.delay` computed
   `base_s * factor ** (failures - 1)` before applying the cap, and with
