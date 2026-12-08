@@ -24,7 +24,8 @@ sys.path.insert(0, str(ROOT))
 
 from factory_kit.preview.pages import GitHubPagesPreview  # noqa: E402
 from factory_kit.preview.port import (  # noqa: E402
-    PreviewAmbiguity, PreviewError)
+    PreviewAmbiguity, PreviewError, PreviewIdentityError)
+from factory_kit.publication.remote import GhCliRemote  # noqa: E402
 
 FULL_NAME = "owner/pages-repo"
 HTML_URL = "https://owner.github.io/pages-repo/"
@@ -464,6 +465,168 @@ class TestInspectFindRemove(PagesWorld):
             port.remove("other-2@abc", IDENTITY)
         self.assertIn("previews/other-2/factory-preview.json",
                       self._pushed_files())
+
+
+TOKEN_VAR = "FK_PUB_TOKEN"
+TOKEN = "tok-" + "q" * 24      # built here; never a real-looking token
+
+
+class PublicationRunner:
+    """The tokened GhCliRemote's runner seam (``argv, cwd, timeout,
+    **env``). ``gh api user`` answers ``login``; a ``git push`` runs for
+    real with its argv untouched except the GitHub URL, rewritten to the
+    bare origin. ``GIT_ALLOW_PROTOCOL=file`` is added to that one call's
+    environment so the local push gets past the tokened
+    ``protocol.allow=never`` (git gives the variable precedence); the
+    recorded env is the one the remote passed."""
+
+    def __init__(self, origin, login="factory-bot"):
+        self.origin = str(origin)
+        self.login = login
+        self.calls = []
+        self.push_answers = []       # next pushes answer (stderr, code)
+
+    def pushes(self):
+        return [c for c in self.calls if "push" in c["argv"]]
+
+    def __call__(self, argv, cwd=None, timeout=None, **kw):
+        argv = [str(a) for a in argv]
+        self.calls.append({"argv": argv, "cwd": cwd, "timeout": timeout,
+                           "env": dict(kw.get("env") or {})})
+        if argv[0] == "gh":
+            return Proc(json.dumps({"login": self.login}))
+        if self.push_answers:
+            stderr, code = self.push_answers.pop(0)
+            return Proc("", stderr, code)
+        url = f"https://github.com/{FULL_NAME}.git"
+        argv = [self.origin if a == url else a for a in argv]
+        env = dict(kw["env"], GIT_ALLOW_PROTOCOL="file")
+        proc = subprocess.run(argv, capture_output=True, text=True,
+                              env=env, timeout=timeout, cwd=cwd)
+        return Proc(proc.stdout, proc.stderr, proc.returncode)
+
+
+class TokenedPagesTests(PagesWorld):
+    """#156 AC1: with a publisher — the publication remote — the gh-pages
+    push runs under the publication token through its identity-checked
+    push_ref; a login other than the declared one, or a missing token,
+    fails closed, and the operator's push never runs."""
+
+    def setUp(self):
+        super().setUp()
+        self.pub = PublicationRunner(self.origin)
+
+    def _publisher(self, environ=None):
+        return GhCliRemote(
+            "R_PAGES", FULL_NAME, cwd=str(self.repo), runner=self.pub,
+            publication_login="factory-bot", token_ref=f"env:{TOKEN_VAR}",
+            environ={TOKEN_VAR: TOKEN} if environ is None else environ)
+
+    def _tokened(self, **kw):
+        return self._port(publisher=self._publisher(**kw))
+
+    def _tip(self):
+        return _git(self.origin, "rev-parse", "gh-pages")
+
+    def _operator_pushes(self):
+        return [argv for argv in self.runner.calls if "push" in argv]
+
+    def test_the_push_runs_under_the_publication_token_alone(self):
+        result = self._deploy(self._tokened())
+        self.assertEqual(result["state"], "READY")
+        self.assertIn("previews/prev-1/index.html", self._pushed_files())
+        self.assertEqual(self._operator_pushes(), [])
+        self.assertEqual([c["argv"][:3] for c in self.pub.calls[:1]],
+                         [["gh", "api", "user"]])
+        push, = self.pub.pushes()
+        argv = push["argv"]
+        gitdir = argv[1].split("=", 1)[1]
+        self.assertTrue(argv[1].startswith("--git-dir="))
+        self.assertEqual(push["cwd"], gitdir)
+        self.assertFalse(gitdir.startswith(str(self.repo)))
+        self.assertEqual(argv[argv.index("push"):], [
+            "push", "--no-verify", f"https://github.com/{FULL_NAME}.git",
+            f"{self._tip()}:refs/heads/gh-pages"])
+        for option in ("protocol.allow=never", "protocol.https.allow=always",
+                       "credential.helper=",
+                       "credential.helper=!gh auth git-credential"):
+            self.assertIn(option, argv)
+        env = push["env"]
+        self.assertEqual(env["GH_TOKEN"], TOKEN)
+        self.assertEqual(env["GIT_CONFIG_GLOBAL"], os.devnull)
+        self.assertEqual(env["GIT_CONFIG_NOSYSTEM"], "1")
+        self.assertNotIn("GIT_ALLOW_PROTOCOL", env)
+        self.assertEqual(push["timeout"], 120)
+        for call in self.pub.calls:
+            self.assertNotIn(TOKEN, " ".join(call["argv"]))
+
+    def test_a_mismatched_login_fails_closed_and_pushes_nothing(self):
+        before = self._tip()
+        self.pub.login = "luongnv89"
+        port = self._tokened()
+        with self.assertRaises(PreviewIdentityError) as cm:
+            self._deploy(port)
+        self.assertIn("mismatch", str(cm.exception))
+        self.assertEqual(self._tip(), before)
+        self.assertEqual(self.pub.pushes(), [])
+        self.assertEqual(self._operator_pushes(), [])
+        with self.assertRaises(PreviewIdentityError):
+            port.check_publisher()
+
+    def test_a_missing_token_fails_closed_without_ambient_fallback(self):
+        before = self._tip()
+        with self.assertRaises(PreviewIdentityError) as cm:
+            self._deploy(self._tokened(environ={}))
+        self.assertIn(f"env:{TOKEN_VAR}", str(cm.exception))
+        self.assertEqual(self._tip(), before)
+        self.assertEqual(self.pub.calls, [])
+        self.assertEqual(self._operator_pushes(), [])
+
+    def test_check_publisher_reads_the_identity_under_the_token(self):
+        self.assertIsNone(self._tokened().check_publisher())
+        call, = self.pub.calls
+        self.assertEqual(call["argv"], ["gh", "api", "user"])
+        self.assertEqual(call["env"]["GH_TOKEN"], TOKEN)
+        self.assertIsNone(self._port().check_publisher())
+        self.assertEqual(len(self.pub.calls), 1)
+
+    def test_non_ff_through_the_publisher_retries_once(self):
+        self.pub.push_answers = [("! [rejected] gh-pages -> gh-pages "
+                                  "(non-fast-forward)", 1)]
+        result = self._deploy(self._tokened())
+        self.assertEqual(result["state"], "READY")
+        self.assertEqual(len(self.pub.pushes()), 2)
+        self.assertIn("previews/prev-1/index.html", self._pushed_files())
+        self.assertEqual(self._operator_pushes(), [])
+
+    def test_a_refused_credential_is_an_identity_error(self):
+        self.pub.push_answers = [("fatal: Authentication failed for "
+                                  f"'https://github.com/{FULL_NAME}.git/'",
+                                  128)]
+        with self.assertRaises(PreviewIdentityError):
+            self._deploy(self._tokened())
+
+    def test_a_permission_refusal_is_a_plain_provider_error(self):
+        self.pub.push_answers = [("remote: Permission to owner/pages-repo"
+                                  ".git denied to factory-bot.\nfatal: "
+                                  "The requested URL returned error: 403",
+                                  128)]
+        with self.assertRaises(PreviewError) as cm:
+            self._deploy(self._tokened())
+        self.assertNotIsInstance(cm.exception, PreviewIdentityError)
+        self.assertIn("403", str(cm.exception))
+
+    def test_remove_pushes_through_the_publisher(self):
+        port = self._tokened()
+        deployed = self._deploy(port)
+        self.assertEqual(port.remove(deployed["deployment_id"], IDENTITY),
+                         {"removed": True})
+        self.assertNotIn("previews/prev-1/index.html",
+                         self._pushed_files())
+        self.assertEqual(len(self.pub.pushes()), 2)
+        self.assertEqual(self.pub.pushes()[-1]["argv"][-1],
+                         f"{self._tip()}:refs/heads/gh-pages")
+        self.assertEqual(self._operator_pushes(), [])
 
 
 if __name__ == "__main__":

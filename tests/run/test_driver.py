@@ -2239,5 +2239,41 @@ class TestPublicationBuild(unittest.TestCase):
         self.assertIs(driver.remote, driver.operator_remote)
         self.assertIn(PUBLICATION_ENV, os.environ)
 
+    def _pages_build(self, *, publication):
+        """build() over a github-pages manifest; returns the patched
+        GitHubPagesPreview class."""
+        manifest = Path(self.args.repo) / ".factory-kit.yml"
+        text = MANIFEST.read_text(encoding="utf-8").replace(
+            "provider: vercel", "provider: github-pages").replace(
+            "    smoke:",
+            "    build:\n"
+            "      commands: [\"npm run build\"]\n"
+            "      output_dir: dist\n"
+            "      base_env: SITE_BASE\n"
+            "    smoke:", 1)
+        manifest.write_text(text + (PUBLICATION_BLOCK if publication
+                                    else ""))
+        eff = schema.load_manifest_file(manifest)
+        registration.RegistrationStore(
+            Path(self.args.state_dir) / "registrations.json").register(
+                eff, readiness=READY, supported_versions=VERSIONS)
+        with mock.patch.object(run_cli, "GitHubPagesPreview") as pages:
+            pages.return_value.provider_name.return_value = "github-pages"
+            run_cli.build(self.args, recover=False)
+        return pages
+
+    def test_pages_previews_push_through_the_publication_remote(self):
+        """#156 AC1: the gh-pages push gets the tokened remote."""
+        pages = self._pages_build(publication=True)
+        self.assertIs(pages.call_args.kwargs["publisher"], self.publication)
+        # The Pages site read stays on the port's operator credential.
+        pages.return_value._site.assert_called_once_with()
+
+    def test_pages_previews_without_publication_have_no_publisher(self):
+        """#156 AC2: nothing declared, the ambient push is unchanged."""
+        pages = self._pages_build(publication=False)
+        self.assertIsNone(pages.call_args.kwargs["publisher"])
+        self.assertEqual(len(self.constructed), 1)
+
 if __name__ == "__main__":
     unittest.main()
