@@ -892,6 +892,279 @@ class PublicationCollectorTests(unittest.TestCase):
                 readiness._collect_repo_rules(repo)["push_restrictions"])
 
 
+APP = "factory-kit[bot]"
+
+
+def app_permitted(**overrides):
+    """A publication reading for an App installation token that
+    authenticates as factory-kit[bot] with every permission granted."""
+    reading = {"declared_login": APP, "login": APP, "authenticated": True,
+               "permissions": dict(ROLE),
+               "pull_request_probe": "granted", "issues_probe": "granted",
+               "branch_protection_readable": True}
+    reading.update(overrides)
+    return reading
+
+
+class AppPublicationIdentityTests(unittest.TestCase):
+    """#156 AC4: an App installation token is reported unauthenticated
+    or insufficiently permitted from its own installation readings —
+    never from a user's role or OAuth scopes."""
+
+    def setUp(self):
+        self.eff = with_publication(EFFECTIVE, login=APP)
+
+    def evaluate(self, reading, **rules):
+        r = readings()
+        r["publication"] = reading
+        r["repo_rules"].update(rules)
+        return readiness.evaluate(r, self.eff)
+
+    def assertOnly(self, report, code):
+        self.assertEqual(codes(report), [code])
+        self.assertEqual(report["verdict"], "not-ready")
+        self.assertEqual(outcome(report, "publication-identity")["status"],
+                         "blocked")
+
+    def detail(self, report):
+        return blocker(report,
+                       "publication-identity-insufficient-permission")[
+                           "detail"]
+
+    def test_a_fully_permitted_app_is_ready(self):
+        report = self.evaluate(app_permitted())
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+        self.assertEqual(report["permissions"]["publication"], {
+            "login": APP, "authenticated": True, "push": True,
+            "pull_request": True, "merge": True, "issues": True})
+
+    def test_no_scope_gate_applies_to_an_app(self):
+        report = self.evaluate(app_permitted(token_scopes=["read:org"],
+                                             token_scopes_error="x"))
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    def test_an_unverified_viewer_is_unauthenticated(self):
+        for reading in (
+                app_permitted(login="factory-kit"),
+                app_permitted(login="other-app[bot]"),
+                {"declared_login": APP, "authenticated": False,
+                 "error": "publication identity unresolved"},
+                None):
+            with self.subTest(reading=reading):
+                self.assertOnly(self.evaluate(reading),
+                                "publication-identity-unauthenticated")
+
+    def test_an_app_not_installed_on_the_repository_is_insufficient(self):
+        report = self.evaluate(app_permitted(
+            permissions=None,
+            permissions_error="the App is not installed on the repository"))
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        self.assertIn("not installed", self.detail(report))
+
+    def test_an_installation_without_write_access_is_insufficient(self):
+        perms = dict(ROLE, push=False)
+        report = self.evaluate(app_permitted(permissions=perms))
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        for what in ("push —", "pull-request create —", "merge —"):
+            self.assertIn(what, self.detail(report))
+
+    def test_unreadable_branch_protection_blocks_merge(self):
+        for readable, extra, phrase in (
+                (False, {}, "Administration: read"),
+                (None, {"branch_protection_error": "HTTP 500"},
+                 "HTTP 500")):
+            with self.subTest(readable=readable):
+                report = self.evaluate(app_permitted(
+                    branch_protection_readable=readable, **extra))
+                self.assertOnly(
+                    report, "publication-identity-insufficient-permission")
+                detail = self.detail(report)
+                self.assertIn("merge —", detail)
+                self.assertIn(phrase, detail)
+                self.assertNotIn("push —", detail)
+
+    def test_pull_request_create_is_probed_not_copied_from_push(self):
+        """B1: push granted, the PR probe denied or unread — a gap."""
+        for probe, extra in (("denied", {}),
+                             (None, {"pull_request_probe_error": "x"})):
+            with self.subTest(probe=probe):
+                report = self.evaluate(app_permitted(
+                    pull_request_probe=probe, **extra))
+                self.assertOnly(
+                    report, "publication-identity-insufficient-permission")
+                detail = self.detail(report)
+                self.assertIn("pull-request create —", detail)
+                self.assertNotIn("push —", detail)
+                self.assertFalse(
+                    report["permissions"]["publication"]["pull_request"])
+                self.assertTrue(report["permissions"]["publication"]["push"])
+
+    def test_issue_writes_are_probed_separately(self):
+        report = self.evaluate(app_permitted(issues_probe="denied"))
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        detail = self.detail(report)
+        self.assertIn("issue writes —", detail)
+        self.assertNotIn("pull-request create —", detail)
+        self.assertFalse(report["permissions"]["publication"]["issues"])
+
+    def test_push_restrictions_must_list_the_app_slug(self):
+        report = self.evaluate(app_permitted(), push_restrictions={
+            "users": ["factory-kit"], "teams": [], "apps": ["ci-app"]})
+        self.assertOnly(report,
+                        "publication-identity-insufficient-permission")
+        self.assertIn("factory-kit is not a listed app", self.detail(report))
+        report = self.evaluate(app_permitted(), push_restrictions={
+            "users": [], "teams": [], "apps": ["Factory-Kit"]})
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+
+APP_ANSWERS = {
+    ("graphql", "-f", "query={viewer{login}}"):
+        (0, json.dumps({"data": {"viewer": {"login": APP}}})),
+    ("installation/repositories?per_page=100", "--paginate", "--jq",
+     ".repositories[] | {full_name, permissions} | @json"):
+        (0, json.dumps({"full_name": "testowner/testrepo",
+                        "permissions": ROLE}) + "\n"),
+    ("-X", "POST", "repos/testowner/testrepo/pulls", "-f",
+     "factory_kit_probe=readiness"):
+        (1, "gh: Validation Failed (HTTP 422)"),
+    ("-X", "POST", "repos/testowner/testrepo/issues", "-f",
+     "factory_kit_probe=readiness"):
+        (1, "gh: Validation Failed (HTTP 422)"),
+    ("repos/testowner/testrepo/branches/main/protection",):
+        (0, json.dumps({"required_status_checks": {}})),
+}
+
+
+def app_remote(runner, environ):
+    from factory_kit.publication.remote import GhCliRemote
+    return GhCliRemote("R_TEST0001", "testowner/testrepo", runner=runner,
+                       publication_login=APP,
+                       token_ref=f"env:{TOKEN_VAR}", environ=environ)
+
+
+class AppPublicationCollectorTests(unittest.TestCase):
+    """#156 AC4: an App installation token's reading — viewer identity,
+    installation permissions, write probes and the protection probe —
+    taken under its own token, never raising."""
+
+    def collect(self, answers, environ=None, base="main"):
+        runner = GhApiFake(answers)
+        out = readiness._collect_publication(
+            app_remote(runner, {TOKEN_VAR: TOKEN} if environ is None
+                       else environ), APP, base=base)
+        return out, runner
+
+    def test_reads_the_installation_surface_under_the_token(self):
+        out, runner = self.collect(APP_ANSWERS)
+        self.assertEqual(out, {"declared_login": APP, "login": APP,
+                               "authenticated": True, "permissions": ROLE,
+                               "pull_request_probe": "granted",
+                               "issues_probe": "granted",
+                               "branch_protection_readable": True})
+        self.assertEqual(len(runner.calls), 5)
+        self.assertNotIn(("user",), [tuple(c["argv"][2:])
+                                     for c in runner.calls])
+        self.assertNotIn(("--include", "user"),
+                         [tuple(c["argv"][2:]) for c in runner.calls])
+        for call in runner.calls:
+            self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+        r = readings()
+        r["publication"] = out
+        report = readiness.evaluate(r, with_publication(EFFECTIVE, APP))
+        self.assertEqual(report["verdict"], "ready", report["blockers"])
+
+    def test_a_bare_slug_viewer_reads_as_unauthenticated(self):
+        answers = dict(APP_ANSWERS)
+        answers[("graphql", "-f", "query={viewer{login}}")] = (
+            0, json.dumps({"data": {"viewer": {"login": "factory-kit"}}}))
+        out, runner = self.collect(answers)
+        self.assertFalse(out["authenticated"])
+        self.assertIn("mismatch", out["error"])
+        self.assertEqual(len(runner.calls), 1)
+        r = readings()
+        r["publication"] = out
+        report = readiness.evaluate(r, with_publication(EFFECTIVE, APP))
+        self.assertEqual(codes(report),
+                         ["publication-identity-unauthenticated"])
+
+    def test_a_refused_viewer_read_is_unauthenticated(self):
+        answers = dict(APP_ANSWERS)
+        answers[("graphql", "-f", "query={viewer{login}}")] = (
+            1, "gh: Bad credentials (HTTP 401)")
+        out, _ = self.collect(answers)
+        self.assertFalse(out["authenticated"])
+        self.assertIn("401", out["error"])
+
+    def test_denied_probes_and_an_absent_repository_are_recorded(self):
+        answers = dict(APP_ANSWERS)
+        answers[APP_ANSWERS_KEYS["repos"]] = (0, json.dumps(
+            {"full_name": "testowner/other", "permissions": ROLE}) + "\n")
+        answers[APP_ANSWERS_KEYS["issues"]] = (
+            1, "gh: Resource not accessible by integration (HTTP 403)")
+        answers[APP_ANSWERS_KEYS["protection"]] = (
+            1, "gh: Resource not accessible by integration (HTTP 403)")
+        out, _ = self.collect(answers)
+        self.assertIsNone(out["permissions"])
+        self.assertIn("not installed", out["permissions_error"])
+        self.assertEqual(out["pull_request_probe"], "granted")
+        self.assertEqual(out["issues_probe"], "denied")
+        self.assertIs(out["branch_protection_readable"], False)
+
+    def test_failed_reads_are_recorded_never_raised(self):
+        answers = {APP_ANSWERS_KEYS["viewer"]: APP_ANSWERS[
+            APP_ANSWERS_KEYS["viewer"]]}
+        out, _ = self.collect(answers)
+        self.assertTrue(out["authenticated"])
+        self.assertIsNone(out["permissions"])
+        self.assertIn("404", out["permissions_error"])
+        for key in ("pull_request_probe", "issues_probe"):
+            self.assertIsNone(out[key])
+            self.assertIn("404", out[f"{key}_error"])
+        self.assertIsNone(out["branch_protection_readable"])
+        self.assertIn("404", out["branch_protection_error"])
+
+    def test_an_unknown_base_leaves_protection_unverified(self):
+        out, runner = self.collect(APP_ANSWERS, base=None)
+        self.assertIsNone(out["branch_protection_readable"])
+        self.assertEqual(out["branch_protection_error"],
+                         "base branch unknown")
+        self.assertEqual(len(runner.calls), 4)
+
+    def test_collect_readings_passes_the_base_branch(self):
+        stubs = {name: mock.patch.object(readiness, name, return_value={})
+                 for name in ("_collect_hermes", "_collect_model",
+                              "_collect_idd", "_collect_credentials",
+                              "_collect_repo_rules", "_collect_transport",
+                              "_collect_profiles", "_collect_preview")}
+        for patcher in stubs.values():
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with mock.patch.object(readiness, "_collect_repo", return_value={
+                    "name": "testowner/testrepo",
+                    "default_branch": "trunk"}), \
+                mock.patch.object(readiness, "GhCliRemote") as remote, \
+                mock.patch.object(readiness, "_collect_publication",
+                                  return_value={}) as collect:
+            readiness.collect_readings(
+                effective=with_publication(EFFECTIVE, APP))
+        collect.assert_called_once_with(remote.return_value, APP,
+                                        base="trunk")
+
+
+APP_ANSWERS_KEYS = {
+    "viewer": ("graphql", "-f", "query={viewer{login}}"),
+    "repos": ("installation/repositories?per_page=100", "--paginate",
+              "--jq", ".repositories[] | {full_name, permissions} | @json"),
+    "issues": ("-X", "POST", "repos/testowner/testrepo/issues", "-f",
+               "factory_kit_probe=readiness"),
+    "protection": ("repos/testowner/testrepo/branches/main/protection",),
+}
+
+
 class ReviewPolicyReadinessTests(unittest.TestCase):
     """#85 AC1 — an invalid ``review`` entry fails setup readiness
     with the dotted path of the entry and exit 3, before any probe."""

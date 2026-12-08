@@ -844,6 +844,69 @@ class TestA6Outcome(MergeFixture):
 # A7 — fence/cancel races + human-originated merges
 # ---------------------------------------------------------------------------
 
+class TestAppMergeAttribution(MergeFixture):
+    """#156: a merge by the App publication identity is recorded as the
+    factory's. ``gh pr view`` reports an App merger without ``[bot]``,
+    so a ``[bot]`` actor re-reads the merger through REST; an unreadable
+    REST answer leaves the actor unknown, never external."""
+
+    APP = "factory-kit[bot]"
+
+    def setUp(self):
+        super().setUp()
+        self.remote.actor_login = self.APP
+        merge = self.remote.merge_pr
+
+        def graphql_spelling(number, **kw):
+            out = merge(number, **kw)
+            # What ``gh pr view --json mergedBy`` reports for an App.
+            self.remote.mergers[str(number)]["by"] = "app/factory-kit"
+            return out
+        self.remote.merge_pr = graphql_spelling
+
+    def _rest_reads(self):
+        return [c for c in self.remote.calls if c["op"] == "merged-by-read"]
+
+    def test_the_rest_spelling_attributes_the_merge_to_the_factory(self):
+        work_key, request_id = self._approved()
+        self.remote.rest_merged_by["17"] = self.APP
+        out = self.merge_svc.merge(work_key)
+        self.assertEqual(out["outcome"], "merged", out)
+        self.assertEqual(out["merge_actor_kind"], "factory")
+        intent = self.store.merge_intent_for_request(request_id)
+        self.assertEqual(intent["merged_by"], self.APP)
+        self.assertEqual(intent["merge_actor_kind"], "factory")
+        self.assertNotIn("merge-actor-external",
+                         [a["kind"] for a in self.alerts])
+        self.assertEqual(len(self._rest_reads()), 1)
+
+    def test_an_unreadable_rest_merger_is_unknown_not_external(self):
+        work_key, request_id = self._approved()
+        self.remote.faults["merged-by-read"] = "raise"
+        out = self.merge_svc.merge(work_key)
+        self.assertEqual(out["outcome"], "merged", out)
+        self.assertEqual(out["merge_actor_kind"], "unknown")
+        intent = self.store.merge_intent_for_request(request_id)
+        self.assertEqual(intent["merge_actor_kind"], "unknown")
+        self.assertNotIn("merge-actor-external",
+                         [a["kind"] for a in self.alerts])
+
+    def test_a_bare_slug_merger_is_never_matched_by_string(self):
+        work_key, _ = self._approved()
+        self.remote.rest_merged_by["17"] = "factory-kit"
+        out = self.merge_svc.merge(work_key)
+        self.assertEqual(out["merge_actor_kind"], "external")
+        self.assertIn("merge-actor-external",
+                      [a["kind"] for a in self.alerts])
+
+    def test_a_user_actor_reads_no_rest_merger(self):
+        self.remote.actor_login = "factory-bot"
+        work_key, _ = self._approved()
+        out = self.merge_svc.merge(work_key)
+        self.assertEqual(out["merge_actor_kind"], "external")
+        self.assertEqual(self._rest_reads(), [])
+
+
 class TestA7Races(MergeFixture):
 
     def test_fence_before_boundary_forbids_effect(self):
