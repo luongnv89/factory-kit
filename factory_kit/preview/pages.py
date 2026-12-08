@@ -22,6 +22,14 @@ is absent or names a different preview_id is *not* factory-owned and
 is never removed (A5). The gh-pages worktree is kit-owned state — a
 ``worktree_dir`` resolving inside the repo's main working tree is
 refused rather than risk resetting operator files.
+
+Publisher (#156): with a declared ``publication`` identity the port is
+built with ``publisher`` — the tokened publication remote — and the
+gh-pages push goes through its identity-checked
+:meth:`~factory_kit.publication.remote.GhCliRemote.push_ref` under that
+token alone. Reads (``git fetch``, the ``gh api`` pages, builds,
+contents and commits calls) stay on the operator's credential. Without
+a publisher the push uses the ambient ``gh`` credential, as before.
 """
 
 from __future__ import annotations
@@ -36,9 +44,16 @@ import subprocess
 import time
 from urllib.parse import urlparse
 
+from factory_kit.publication.remote import (
+    RemoteAmbiguity,
+    RemoteError,
+    RemoteIdentityError,
+)
+
 from .port import (  # noqa: F401
     PreviewAmbiguity,
     PreviewError,
+    PreviewIdentityError,
     PreviewPort,
     _IDENTITY_META_KEYS,
     _contract_smoke,
@@ -66,7 +81,9 @@ class GitHubPagesPreview(PreviewPort):
     cwd)``; every ``gh``/``git``/``curl``/build call crosses it, so
     tests replay live shapes without touching the network. The push
     uses the HTTPS remote — credentials come from the ambient ``gh``
-    credential helper, never from argv or env.
+    credential helper, never from argv or env — unless a ``publisher``
+    is given (#156): the push then runs under the publication token
+    through its ``push_ref``, and never falls back to the ambient one.
     """
 
     def __init__(self, repo_root=None, full_name=None, worktree_dir=None,
@@ -74,7 +91,7 @@ class GitHubPagesPreview(PreviewPort):
                  git_bin="git", gh_bin="gh", curl_bin="curl",
                  timeout_s=120, build_timeout_s=900, pages_wait_s=600,
                  serve_wait_s=180, poll_interval_s=10,
-                 runner=None, sleep=None, now=None):
+                 runner=None, sleep=None, now=None, publisher=None):
         self.repo_root = repo_root
         self.full_name = full_name
         self.worktree_dir = worktree_dir
@@ -93,9 +110,22 @@ class GitHubPagesPreview(PreviewPort):
         self._sleep = sleep or time.sleep
         self._now = now or time.time
         self._site_url = None
+        self._publisher = publisher
 
     def provider_name(self) -> str:
         return "github-pages"
+
+    def check_publisher(self) -> None:
+        """With a publisher, re-read the publication login; any failure —
+        a mismatch, a missing token, an unreachable or timed-out check —
+        is :class:`PreviewIdentityError`, since nothing was sent."""
+        if self._publisher is None:
+            return
+        try:
+            self._publisher.check_publication_identity()
+        except RemoteError as exc:
+            raise PreviewIdentityError(f"actor-unresolved: {exc}") \
+                from exc
 
     # -- argv boundary ---------------------------------------------------
 
@@ -206,10 +236,29 @@ class GitHubPagesPreview(PreviewPort):
         self._run([self.git_bin, "-C", self.worktree_dir,
                    "clean", "-fd"])
 
-    def _push(self):
-        self._run([self.git_bin, "-C", self.worktree_dir, "push",
-                   f"https://github.com/{self.full_name}.git",
-                   "HEAD:refs/heads/gh-pages"])
+    def _push(self, sha=None):
+        """Push the worktree's HEAD (``sha`` when the caller resolved
+        it) to ``gh-pages``: ambiently without a publisher, otherwise
+        through the publisher's identity-checked ``push_ref``."""
+        if self._publisher is None:
+            self._run([self.git_bin, "-C", self.worktree_dir, "push",
+                       f"https://github.com/{self.full_name}.git",
+                       "HEAD:refs/heads/gh-pages"])
+            return
+        if sha is None:
+            sha = self._run([self.git_bin, "-C", self.worktree_dir,
+                             "rev-parse", "HEAD"]).strip()
+        try:
+            self._publisher.push_ref("gh-pages", sha,
+                                     objects_root=self.worktree_dir,
+                                     timeout_s=self.timeout_s)
+        except RemoteIdentityError as exc:
+            raise PreviewIdentityError(f"actor-unresolved: {exc}") \
+                from exc
+        except RemoteAmbiguity as exc:
+            raise PreviewAmbiguity(str(exc)) from exc
+        except RemoteError as exc:
+            raise PreviewError(str(exc)) from exc
 
     @staticmethod
     def _non_ff(exc):
@@ -246,7 +295,7 @@ class GitHubPagesPreview(PreviewPort):
                    "-m", f"preview {preview_id} for {head[:12]}"])
         commit = self._run([self.git_bin, "-C", self.worktree_dir,
                             "rev-parse", "HEAD"]).strip()
-        self._push()
+        self._push(commit)
         return commit
 
     def _publish_retry(self, preview_id, out_root, head, tree,

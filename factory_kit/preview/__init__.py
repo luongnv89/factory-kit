@@ -8,6 +8,7 @@ workers and test processes never receive either.
 from .port import (  # noqa: F401
     PreviewAmbiguity,
     PreviewError,
+    PreviewIdentityError,
     PreviewPort,
     ScriptedPreview,
     VercelCliPreview,
