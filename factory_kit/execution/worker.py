@@ -34,6 +34,7 @@ from dataclasses import dataclass
 
 from . import findings as _findings
 from . import plan as _plan
+from ..events import schema as _schema
 from ..policy import review_rules as _review_rules
 
 __all__ = [
@@ -242,6 +243,11 @@ def _result_metadata(role, metadata, observed_head=None):
     if role == "implementation" and observed_head:
         out["head_sha"] = observed_head
     return out or None
+
+
+def _is_number(value):
+    return isinstance(value, (int, float)) and \
+        not isinstance(value, bool)
 
 
 def _shape(values):
@@ -836,6 +842,46 @@ class HermesKanbanWorker(WorkerPort):
                 seen = True
         return total if seen else None
 
+    def _usage_from_runs(self, runs):
+        """The latest run row's runtime-reported usage, or ``None``.
+
+        Hermes 0.21.5 run rows carry no usage field at all, so on the
+        live path this is ``None`` and the attempt stays *unknown*.
+        Only a top-level ``usage`` object is read: ``metadata`` is
+        whatever the worker chose to report, not a runtime measurement.
+        A row whose usage holds no numeric token count, billed amount
+        or quota figure is unknown too — the store marks any non-None
+        usage as measured, so a hollow shape must never reach it."""
+        latest = runs[-1] if runs else None
+        if not isinstance(latest, dict):
+            return None
+        usage = latest.get("usage")
+        if isinstance(usage, str):
+            try:
+                usage = json.loads(usage)
+            except ValueError:
+                return None
+        if not isinstance(usage, dict):
+            return None
+        norm = _schema.normalize_usage(usage)
+        # A token list with any numeric count is kept whole: an entry
+        # without one makes the total partial, which the report reads
+        # as unknown rather than as a smaller count.
+        tokens = norm["tokens"] if any(
+            _is_number(t.get("count")) for t in norm["tokens"] or []) \
+            else None
+        billed = norm["billed"] if norm["billed"] and \
+            _is_number(norm["billed"].get("amount")) else None
+        quota = norm["quota"] if norm["quota"] and any(
+            _is_number(norm["quota"].get(k))
+            for k in ("used", "limit", "remaining")) else None
+        if not (tokens or billed or quota):
+            return None
+        # Only the recognized pieces: ``extra`` would carry free-form
+        # runtime fields into the attempt_finished event.
+        return {"tokens": tokens, "billed": billed,
+                "quota": quota, "durations": norm["durations"]}
+
     def _block_reason(self, out):
         """The worker's ``kanban_block`` reason — from the task row's
         failure field or the last ``blocked`` event payload."""
@@ -930,6 +976,7 @@ class HermesKanbanWorker(WorkerPort):
                               detail=detail or summary,
                               active_seconds=
                               self._elapsed_seconds(runs),
+                              usage=self._usage_from_runs(runs),
                               summary=summary, metadata=metadata)
 
     def _map_verdict(self, role, summary, metadata):
@@ -945,8 +992,8 @@ class HermesKanbanWorker(WorkerPort):
         return "completed", str(summary or "")[:400]
 
     def _remember(self, ctx, handle, task_id, out, *, verdict,
-                  detail="", active_seconds=None, summary=None,
-                  metadata=None):
+                  detail="", active_seconds=None, usage=None,
+                  summary=None, metadata=None):
         """Commit the attempt's terminal result to the adapter cache —
         the durable ``result_for`` re-read key — bound to the observed
         worktree head so the driver's review-record stage can pin the
@@ -965,7 +1012,7 @@ class HermesKanbanWorker(WorkerPort):
         result = WorkerResult(verdict=verdict,
                               detail=str(detail or "")[:400],
                               active_seconds=active_seconds,
-                              usage=None,
+                              usage=usage,
                               metadata=_result_metadata(handle.role,
                                                         metadata,
                                                         observed_head))
@@ -1031,7 +1078,7 @@ class HermesKanbanWorker(WorkerPort):
         result = WorkerResult(verdict=verdict,
                               detail=str(detail or "")[:400],
                               active_seconds=self._elapsed_seconds(runs),
-                              usage=None,
+                              usage=self._usage_from_runs(runs),
                               metadata=_result_metadata(role, metadata))
         return {"kanban_task_id": str(task_id),
                 "status": task.get("status"),
