@@ -39,6 +39,7 @@ from factory_kit.approval import ApprovalService  # noqa: E402
 from factory_kit.config import (  # noqa: E402
     flow_extends, registration, schema)
 from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.events import schema as event_schema  # noqa: E402
 from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle, WorkerResult, WorkerPort)
@@ -371,6 +372,42 @@ class TestLifecycle(DriverWorld):
 
     def _attempts(self, work_key):
         return self.store.attempt_record_rows(work_key)
+
+
+class TestLaneScoreSweep(DriverWorld):
+    """#160 — every tick records the deterministic scores of each lane
+    that reached a scored state, once, and never raises."""
+
+    def test_tick_scores_a_finished_lane_once(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["scored"], [])
+        self.assertEqual(self.store.event_rows("lane_scored"), [])
+        self.store.set_work_state(work_key, "parked",
+                                  reason="deploy-ambiguous")
+        self.assertEqual(self.driver.tick()["scored"], [work_key])
+        events = self.store.event_rows("lane_scored")
+        self.assertEqual(
+            sorted(json.loads(e["detail"])["scorer"] for e in events),
+            ["efficiency", "scope-discipline", "test-signal"])
+        for e in events:
+            self.assertEqual(e["work_key"], work_key)
+            detail = json.loads(e["detail"])
+            self.assertTrue(event_schema.validate_event(
+                "lane_scored", dict(detail, work_key=work_key))["ok"])
+        self.assertEqual(self.driver.tick()["scored"], [])
+        self.assertEqual(len(self.store.event_rows("lane_scored")), 3)
+
+    def test_sweep_failure_is_reported_not_raised(self):
+        with mock.patch(
+                "factory_kit.diagnostics.scorers."
+                "record_terminal_lane_scores",
+                side_effect=durable.IntakeStoreError("disk full")):
+            report = self.driver.tick()
+        self.assertEqual(report["scored"], [])
+        self.assertIn({"stage": "lane-scores",
+                       "error": "IntakeStoreError", "detail": "disk full"},
+                      report["errors"])
 
 
 class TestClaimThroughTheDriver(DriverWorld):
