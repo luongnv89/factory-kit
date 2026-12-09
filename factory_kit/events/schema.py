@@ -49,6 +49,10 @@ __all__ = [
     "FLOW_OVERRIDE_STAGES",
     "FLOW_OVERRIDE_REASONS",
     "FLOW_OVERRIDE_DENIALS",
+    "LANE_SCORERS",
+    "LANE_SCORE_LABELS",
+    "LANE_SCORE_VALUES",
+    "LANE_SCORE_REASONS",
     "USAGE_DURATION_FIELDS",
     "SENSITIVE_KEY_RE",
     "SECRET_VALUE_RE",
@@ -203,6 +207,36 @@ FLOW_OVERRIDE_DENIALS = ("no-actor", "forged-actor", "not-authorized",
                          "unknown-stage", "stage-not-enabled",
                          "gated-stage", "no-work", "stages-passed",
                          "unbound-work")
+
+#: The deterministic lane scorers (#160) — mirrors
+#: :data:`factory_kit.diagnostics.scorers.SCORERS`.
+LANE_SCORERS = ("efficiency", "scope-discipline", "test-signal")
+
+#: Every label a lane scorer may give (#160): the union of each scorer's
+#: declared labels in :mod:`factory_kit.diagnostics.scorers`.
+#: ``insufficient-evidence`` is shared: missing inputs, scored as passing.
+LANE_SCORE_LABELS = (
+    "efficient", "some-rework", "heavy-rework",
+    "in-scope", "scope-drift", "out-of-scope",
+    "strong", "weak", "failing",
+    "insufficient-evidence",
+)
+
+#: Every score a lane scorer label maps to (#160) — scores are declared
+#: per label, never computed, so the set is closed.
+LANE_SCORE_VALUES = (0.3, 0.7, 1.0)
+
+#: Every reason code a lane scorer may give (#160): the likely fixable
+#: cause behind a label, never free text.
+LANE_SCORE_REASONS = (
+    # efficiency
+    "all-attempts-used", "finding-reopened", "extra-implementation-attempts",
+    "extra-review-rounds", "required-check-failures", "generation-retried",
+    # scope discipline
+    "out-of-plan-files", "declined-findings", "scope-findings",
+    # test signal
+    "test-guard-failed", "tests-findings",
+)
 
 #: The four wait classes §7.1 requires to be tracked separately (A3).
 USAGE_DURATION_FIELDS = (
@@ -591,6 +625,21 @@ EVENT_SCHEMAS = {
     "flow_override_consumed": {
         "required": ("issue", "override_id", "skipped_stages"),
         "list_enums": {"skipped_stages": FLOW_OVERRIDE_STAGES},
+    },
+    # Issue #160 — one deterministic scorer's grade of a finished lane,
+    # bound to the work key (the event's column). Closed values only:
+    # the scorer, its label, the label's declared score, the scorer's
+    # passing score, the verdict and the reason codes. A lane with no
+    # reason omits ``reason_codes`` (an empty list is no value).
+    "lane_scored": {
+        "required": ("work_key", "scorer", "label", "score",
+                     "passing_score", "passed"),
+        "nullable": ("reason_codes",),
+        "enums": {"scorer": LANE_SCORERS, "label": LANE_SCORE_LABELS,
+                  "score": LANE_SCORE_VALUES,
+                  "passing_score": LANE_SCORE_VALUES,
+                  "passed": (True, False)},
+        "list_enums": {"reason_codes": LANE_SCORE_REASONS},
     },
 }
 

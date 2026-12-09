@@ -15,8 +15,11 @@ or telemetry service is introduced (A4).
   ``render_operations_text``): queue age, remote-observation freshness
   and notification-outbox tallies on top of the report projections,
   rendered as plain accessible text.
+- :mod:`factory_kit.diagnostics.scorers` — the deterministic lane
+  scorers (#160): efficiency, scope discipline and test signal, graded
+  from durable rows and recorded as ``lane_scored`` events.
 """
 
-from . import report, views
+from . import report, scorers, views
 
-__all__ = ["report", "views"]
+__all__ = ["report", "scorers", "views"]
