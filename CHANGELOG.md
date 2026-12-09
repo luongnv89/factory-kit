@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Cost per merged PR in the diagnostic report (#159).
+  `diagnostic_report` has a new `per_merged_pr` section. A merged PR is
+  one whose merge intent the remote confirmed. The section reports
+  implementation, review and plan attempts per merged PR, plus active
+  worker seconds and tokens per merged PR. Seconds and tokens divide only
+  by the merged PRs whose every attempt measured them. Each figure
+  publishes that count and the count of merged PRs with unknown usage.
+  With no merged PR, or none with known usage, the ratio is `None`.
+  The Hermes worker now records usage when the latest run row carries a
+  top-level `usage` object with a numeric token count, billed amount or
+  quota figure. Hermes 0.21.5 run rows carry no such field, so live
+  attempt usage stays unknown; see `docs/recipes/support-matrix.md`.
 - Publication identity for previews and GitHub Apps (#156). With a
   declared `publication` group, the GitHub Pages preview push to
   `gh-pages` runs under the publication token through the publication

@@ -295,6 +295,89 @@ def _duration_totals(store):
     return totals
 
 
+def _usage_tokens(usage_row):
+    """Total token count of one attempt's usage row, or ``None`` when
+    the row is missing, its usage is unknown, or any token entry lacks
+    a numeric count — a partial count is unknown, never a lower bound."""
+    if usage_row is None:
+        return None
+    usage = _json_or_none(usage_row.get("usage"))
+    if not isinstance(usage, dict):
+        return None
+    tokens = _schema.normalize_usage(usage)["tokens"]
+    if not tokens:
+        return None
+    counts = [t.get("count") for t in tokens]
+    if not all(isinstance(c, (int, float)) and not isinstance(c, bool)
+               for c in counts):
+        return None
+    return sum(counts)
+
+
+def _per_merged_pr(store):
+    """Attempts, active worker seconds and tokens per merged PR (#159).
+
+    A merged PR is a work key with a merge intent the remote confirmed
+    (``state='merged'``, ``merged=1``) — a cancellation-race merge
+    counts, since the PR did merge. Attempts come from
+    ``attempt_records`` (one row per dispatched attempt), so they are
+    always known. Seconds and tokens are known for a PR only when every
+    one of its attempts measured them; each ratio divides by the PRs it
+    actually summed and publishes that count beside the unknown one, so
+    a known-only total is never spread over every merged PR. Every
+    ratio is ``None`` when its denominator is zero."""
+    merged = sorted({r["work_key"] for r in store.merge_intent_rows()
+                     if r["state"] == "merged" and r["merged"]})
+    usage = {r["attempt_id"]: r for r in store._rows("attempt_usage")}
+    roles = {"implementation": 0, "review": 0,
+             store.PLAN_ATTEMPT_ROLE: 0}
+    seconds = {"measured": 0.0, "merged_prs": 0}
+    tokens = {"measured": 0, "merged_prs": 0}
+    for key in merged:
+        attempts = store.attempt_record_rows(key)
+        for a in attempts:
+            if a["role"] in roles:
+                roles[a["role"]] += 1
+        rows = [usage.get(a["attempt_id"]) for a in attempts]
+        secs = [r["active_seconds"] if r is not None else None
+                for r in rows]
+        if attempts and all(s is not None for s in secs):
+            seconds["measured"] += sum(secs)
+            seconds["merged_prs"] += 1
+        toks = [_usage_tokens(r) for r in rows]
+        if attempts and all(t is not None for t in toks):
+            tokens["measured"] += sum(toks)
+            tokens["merged_prs"] += 1
+    n = len(merged)
+
+    def _ratio(total, denominator):
+        return total / denominator if denominator else None
+
+    def _measured(figure):
+        known = figure["merged_prs"]
+        return {"measured": figure["measured"] if known else None,
+                "merged_prs": known,
+                "merged_prs_unknown": n - known,
+                "per_merged_pr": _ratio(figure["measured"], known)}
+
+    return {
+        "merged_prs": n,
+        "attempts": {
+            "implementation": roles["implementation"],
+            "review": roles["review"],
+            "plan": roles[store.PLAN_ATTEMPT_ROLE],
+            "implementation_per_merged_pr":
+                _ratio(roles["implementation"], n),
+            "review_per_merged_pr": _ratio(roles["review"], n),
+            "plan_per_merged_pr":
+                _ratio(roles[store.PLAN_ATTEMPT_ROLE], n),
+            "merged_prs": n,
+        },
+        "active_seconds": _measured(seconds),
+        "tokens": _measured(tokens),
+    }
+
+
 def diagnostic_report(store, *, setup_store=None):
     """The §7.2 product + technical view (A4).
 
@@ -383,6 +466,7 @@ def diagnostic_report(store, *, setup_store=None):
             "unknown_usage": unknown_usage,
             "durations": _duration_totals(store),
         },
+        "per_merged_pr": _per_merged_pr(store),
         "alerts": {"total": len(alerts), "by_severity": by_severity},
         "notifications": {
             "delivered":

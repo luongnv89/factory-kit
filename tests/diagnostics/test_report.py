@@ -32,6 +32,7 @@ sys.path.insert(0, str(ROOT))
 
 from factory_kit.diagnostics import report  # noqa: E402
 from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.events import schema  # noqa: E402
 
 #: A credential canary — assembled so the *literal* in this file does
 #: not match the secret pattern itself (the pre-commit gate scans
@@ -219,6 +220,178 @@ class TestDiagnosticReport(ReportFixture):
         for key in rep:
             self.assertNotIn("code", key.lower())
             self.assertNotIn("lines", key.lower())
+
+
+# ---------------------------------------------------------------------------
+# #159 — attempts, active seconds and tokens per merged PR
+# ---------------------------------------------------------------------------
+
+class TestPerMergedPR(ReportFixture):
+
+    def _merged(self, key, request, state="merged", merged=1):
+        with self.store.transact() as tx:
+            tx.insert_merge_intent(
+                f"mi-{request}", work_key=key, request_id=request,
+                state=state, merged=merged)
+
+    def _run(self, key, attempt_id, **kw):
+        self._attempt(key, attempt_id, session_id=attempt_id, **kw)
+
+    def _figures(self):
+        return report.diagnostic_report(self.store)["per_merged_pr"]
+
+    def test_zero_merged_prs_gives_none_not_zero(self):
+        key = self._work(70, state="active")
+        self._run(key, "z-1", usage={"tokens": 100})
+        self.store.set_work_state(key, "completed")   # no merge intent
+        pm = self._figures()
+        self.assertEqual(pm["merged_prs"], 0)
+        att = pm["attempts"]
+        self.assertEqual(att["merged_prs"], 0)
+        for ratio in ("implementation_per_merged_pr",
+                      "review_per_merged_pr", "plan_per_merged_pr"):
+            self.assertIsNone(att[ratio])
+        for figure in ("active_seconds", "tokens"):
+            self.assertIsNone(pm[figure]["measured"])
+            self.assertIsNone(pm[figure]["per_merged_pr"])
+            self.assertEqual(pm[figure]["merged_prs"], 0)
+            self.assertEqual(pm[figure]["merged_prs_unknown"], 0)
+
+    def test_all_measured(self):
+        a = self._work(71, state="active")
+        self._run(a, "m-a1", active_seconds=120.0,
+                  usage={"tokens": [{"count": 1000, "provider": "p"}]})
+        self._run(a, "m-a2", role="review", active_seconds=60.0,
+                  usage={"tokens": 200})
+        self._run(a, "m-a3", role="plan", active_seconds=30.0,
+                  usage={"tokens": 50})
+        b = self._work(72, state="active")
+        self._run(b, "m-b1", active_seconds=300.0,
+                  usage={"tokens": 500})
+        self._merged(a, "req-a")
+        self._merged(b, "req-b")
+        pm = self._figures()
+        self.assertEqual(pm["merged_prs"], 2)
+        att = pm["attempts"]
+        self.assertEqual((att["implementation"], att["review"],
+                          att["plan"]), (2, 1, 1))
+        self.assertEqual(att["implementation_per_merged_pr"], 1.0)
+        self.assertEqual(att["review_per_merged_pr"], 0.5)
+        self.assertEqual(att["plan_per_merged_pr"], 0.5)
+        self.assertEqual(pm["active_seconds"], {
+            "measured": 510.0, "merged_prs": 2,
+            "merged_prs_unknown": 0, "per_merged_pr": 255.0})
+        self.assertEqual(pm["tokens"], {
+            "measured": 1750, "merged_prs": 2,
+            "merged_prs_unknown": 0, "per_merged_pr": 875.0})
+
+    def test_all_unknown_tokens_is_none_not_zero(self):
+        """The live case: Hermes reports no usage, so every merged PR
+        has measured seconds but unknown tokens."""
+        for issue in (73, 74):
+            key = self._work(issue, state="active")
+            self._run(key, f"u-{issue}", active_seconds=100.0,
+                      usage=None)
+            self._merged(key, f"req-{issue}")
+        pm = self._figures()
+        self.assertEqual(pm["merged_prs"], 2)
+        self.assertEqual(pm["tokens"], {
+            "measured": None, "merged_prs": 0,
+            "merged_prs_unknown": 2, "per_merged_pr": None})
+        self.assertEqual(pm["active_seconds"]["per_merged_pr"], 100.0)
+        self.assertEqual(pm["active_seconds"]["merged_prs"], 2)
+
+    def test_mixed_divides_by_known_prs_only(self):
+        known = self._work(75, state="active")
+        self._run(known, "x-k1", active_seconds=200.0,
+                  usage={"tokens": 1000})
+        partial = self._work(76, state="active")
+        self._run(partial, "x-p1", active_seconds=50.0,
+                  usage={"tokens": 400})
+        self._run(partial, "x-p2", role="review", active_seconds=None,
+                  usage=None)
+        billed_only = self._work(77, state="active")
+        self._run(billed_only, "x-b1", active_seconds=10.0,
+                  usage={"billed": {"amount": 0.3, "currency": "USD"}})
+        empty = self._work(78, state="active")        # no attempts
+        for key, req in ((known, "r75"), (partial, "r76"),
+                         (billed_only, "r77"), (empty, "r78")):
+            self._merged(key, req)
+        pm = self._figures()
+        self.assertEqual(pm["merged_prs"], 4)
+        self.assertEqual(pm["attempts"]["implementation"], 3)
+        self.assertEqual(pm["attempts"]["implementation_per_merged_pr"],
+                         0.75)
+        # Tokens: only the fully known PR counts — the partial PR's
+        # 400 leaves the numerator with it.
+        self.assertEqual(pm["tokens"], {
+            "measured": 1000, "merged_prs": 1,
+            "merged_prs_unknown": 3, "per_merged_pr": 1000.0})
+        # Seconds: known for 75 and 77; 76 has an unmeasured review
+        # and 78 has no attempt to measure.
+        self.assertEqual(pm["active_seconds"], {
+            "measured": 210.0, "merged_prs": 2,
+            "merged_prs_unknown": 2, "per_merged_pr": 105.0})
+
+    def test_partial_token_count_is_unknown(self):
+        key = self._work(84, state="active")
+        self._run(key, "p-1", usage={"tokens": [
+            {"count": 1200, "provider": "a"}, {"provider": "b"}]})
+        self._merged(key, "r84")
+        pm = self._figures()
+        self.assertEqual(pm["tokens"], {
+            "measured": None, "merged_prs": 0,
+            "merged_prs_unknown": 1, "per_merged_pr": None})
+
+    def test_measured_zero_tokens_is_known(self):
+        key = self._work(85, state="active")
+        self._run(key, "zt-1", usage={"tokens": 0})
+        self._merged(key, "r85")
+        pm = self._figures()
+        self.assertEqual(pm["tokens"], {
+            "measured": 0, "merged_prs": 1,
+            "merged_prs_unknown": 0, "per_merged_pr": 0.0})
+
+    def test_only_remote_confirmed_merges_count(self):
+        merged = self._work(79, state="active")
+        self._run(merged, "c-1", usage={"tokens": 10})
+        self._merged(merged, "r79")
+        unconfirmed = self._work(80, state="active")
+        self._run(unconfirmed, "c-2", usage={"tokens": 10})
+        self._merged(unconfirmed, "r80", merged=0)
+        refused = self._work(81, state="active")
+        self._run(refused, "c-3", usage={"tokens": 10})
+        self._merged(refused, "r81", state="not-merged", merged=0)
+        recorded = self._work(82, state="active")
+        self._run(recorded, "c-4", usage={"tokens": 10})
+        self._merged(recorded, "r82", state="recorded", merged=None)
+        pm = self._figures()
+        self.assertEqual(pm["merged_prs"], 1)
+        self.assertEqual(pm["attempts"]["implementation"], 1)
+        self.assertEqual(pm["tokens"]["measured"], 10)
+
+    def test_per_merged_pr_is_aggregate_safe(self):
+        key = self._work(83, state="active")
+        self._run(key, "s-1", usage={"tokens": 10})
+        self._run(key, "s-2", role="review", usage=None)
+        self._merged(key, "r83")
+        self.store.record_participant_agreement(
+            "pilot-export", actor_ref="telegram:123")
+        out = report.pilot_export(self.store)
+        pm = out["report"]["per_merged_pr"]
+        self.assertTrue(schema.is_aggregate_safe(pm))
+        self.assertEqual(schema.aggregate_properties(pm), pm)
+
+        def leaves(value):
+            if isinstance(value, dict):
+                for v in value.values():
+                    yield from leaves(v)
+            else:
+                yield value
+        for leaf in leaves(pm):
+            self.assertTrue(
+                leaf is None or (isinstance(leaf, (int, float))
+                                 and not isinstance(leaf, bool)), leaf)
 
 
 # ---------------------------------------------------------------------------
