@@ -11,7 +11,8 @@ Read-only views over the durable intake store. Three surfaces:
 - :func:`diagnostic_report` — the A4 product/technical summary:
   completed/blocked/failed/canceled counts with rates, installation
   attempts, baseline/intervention minutes, separately fielded usage
-  durations and alert/notification tallies. No generated-code-volume
+  durations, alert/notification tallies and each lane scorer's pass
+  rate (#160). No generated-code-volume
   proxy; no centralized telemetry — this is a local read.
 - :func:`export_diagnostics` / :func:`pilot_export` — the export paths
   (A5/A6): the default export carries no ``detail`` payload at all;
@@ -31,6 +32,7 @@ import json as _json
 import time
 from datetime import datetime
 
+from factory_kit.diagnostics import scorers as _scorers
 from factory_kit.durable.store import _utcnow
 from factory_kit.events import schema as _schema
 
@@ -378,6 +380,47 @@ def _per_merged_pr(store):
     }
 
 
+def _lane_scores(store, works):
+    """Per-scorer pass rate over the lanes in
+    :data:`~factory_kit.diagnostics.scorers.SCORED_STATES` (#160),
+    graded live by the pure scorers — the same result the recorded
+    ``lane_scored`` events carry.
+
+    An ``insufficient-evidence`` lane passes but is not evaluated: it
+    is counted under ``insufficient_evidence`` and left out of
+    ``passed``, ``failed`` and the ``evaluated`` denominator, so
+    unknown data never moves the rate. ``pass_rate`` is ``None`` when
+    no lane was evaluated. ``top_reason_codes`` lists each reason code
+    given, as ``[code, lanes]``, most frequent first, ties by code."""
+    lanes = [w["work_key"] for w in works
+             if w["state"] in _scorers.SCORED_STATES]
+    section = {}
+    for scorer in _scorers.SCORERS:
+        section[scorer.name] = {"lanes": 0, "insufficient_evidence": 0,
+                                "evaluated": 0, "passed": 0, "failed": 0,
+                                "_codes": {}}
+    for key in lanes:
+        for result in _scorers.score_lane(store, key):
+            bucket = section[result.scorer]
+            bucket["lanes"] += 1
+            if result.label == _scorers.INSUFFICIENT:
+                bucket["insufficient_evidence"] += 1
+                continue
+            bucket["evaluated"] += 1
+            bucket["passed" if result.passed else "failed"] += 1
+            for code in result.reason_codes:
+                bucket["_codes"][code] = bucket["_codes"].get(code, 0) + 1
+    for bucket in section.values():
+        codes = bucket.pop("_codes")
+        bucket["passing_score"] = _scorers.PASSING_SCORE
+        bucket["pass_rate"] = (bucket["passed"] / bucket["evaluated"]
+                               if bucket["evaluated"] else None)
+        bucket["top_reason_codes"] = [
+            [code, n] for code, n in
+            sorted(codes.items(), key=lambda kv: (-kv[1], kv[0]))]
+    return section
+
+
 def diagnostic_report(store, *, setup_store=None):
     """The §7.2 product + technical view (A4).
 
@@ -467,6 +510,7 @@ def diagnostic_report(store, *, setup_store=None):
             "durations": _duration_totals(store),
         },
         "per_merged_pr": _per_merged_pr(store),
+        "scorers": _lane_scores(store, works),
         "alerts": {"total": len(alerts), "by_severity": by_severity},
         "notifications": {
             "delivered":
