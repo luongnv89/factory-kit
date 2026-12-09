@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
+  grades each finished lane from rows and events the store already
+  holds, with no model call. Efficiency reads implementation attempts
+  against the bound `limits.implementation_attempts`, review rounds,
+  reopened findings, required-check failures before the first verified
+  head and a retried generation. Scope discipline reads out-of-plan
+  files, `declined` dispositions and reviewer `scope` findings. Test
+  signal reads `tests` findings and `Test guard` failures. Each scorer
+  declares its labels, scores, passing score (0.7) and reason codes in
+  code, so `policy_digest` is unchanged. Missing inputs give
+  `insufficient-evidence`, which passes. The run driver records one
+  `lane_scored` event per scorer, once, for every lane that is
+  completed, parked, blocked, quarantined or canceled. The event holds
+  closed values only. `diagnostic_report` has a new `scorers` section
+  with each scorer's pass rate and the most frequent reason codes. The
+  rate divides by the lanes with evidence (`evaluated`), and
+  `insufficient-evidence` lanes are counted beside it; with none
+  evaluated the rate is `None`.
 - Cost per merged PR in the diagnostic report (#159).
   `diagnostic_report` has a new `per_merged_pr` section. A merged PR is
   one whose merge intent the remote confirmed. The section reports
