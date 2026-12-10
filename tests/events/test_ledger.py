@@ -141,6 +141,16 @@ class TestEventSchema(unittest.TestCase):
             ("gate_invalidated",
              {"request_id": "gate-1", "work_key": "w", "gate_id": "g",
               "reason": "matched-files-changed"}),
+            # #160 — a lane scorer's grade, with and without reasons.
+            ("lane_scored",
+             {"work_key": "w", "scorer": "efficiency",
+              "label": "heavy-rework", "score": 0.3,
+              "passing_score": 0.7, "passed": False,
+              "reason_codes": ["all-attempts-used", "finding-reopened"]}),
+            ("lane_scored",
+             {"work_key": "w", "scorer": "scope-discipline",
+              "label": "in-scope", "score": 1.0, "passing_score": 0.7,
+              "passed": True}),
         ]
         for kind, props in cases:
             with self.subTest(kind=kind):
@@ -201,6 +211,51 @@ class TestGateEventVocabulary(unittest.TestCase):
                             {"request_id": "g", "work_key": "w",
                              "gate_id": "x", "state": "awaiting"},
                             "head moved, probably")
+            finally:
+                store.close()
+
+
+class TestLaneScoredVocabulary(unittest.TestCase):
+    """#160 — ``lane_scored`` carries closed values only: every listed
+    scorer, label and reason code validates; free text does not."""
+
+    BASE = {"work_key": "w", "scorer": "test-signal", "label": "weak",
+            "score": 0.7, "passing_score": 0.7, "passed": True}
+
+    def test_each_closed_value_validates_and_free_text_does_not(self):
+        cases = (("scorer", schema.LANE_SCORERS),
+                 ("label", schema.LANE_SCORE_LABELS),
+                 ("score", schema.LANE_SCORE_VALUES))
+        for field, values in cases:
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.assertTrue(schema.validate_event(
+                        "lane_scored",
+                        dict(self.BASE, **{field: value}))["ok"])
+            with self.subTest(field=field, value="free text"):
+                self.assertEqual(schema.validate_event(
+                    "lane_scored",
+                    dict(self.BASE, **{field: "looked fine"}))["reason"],
+                    "invalid-value")
+        for code in schema.LANE_SCORE_REASONS:
+            with self.subTest(reason_code=code):
+                self.assertTrue(schema.validate_event(
+                    "lane_scored",
+                    dict(self.BASE, reason_codes=[code]))["ok"])
+        self.assertEqual(schema.validate_event(
+            "lane_scored", dict(self.BASE, reason_codes=[
+                "tests-findings", "the reviewer was unhappy"]))["reason"],
+            "invalid-value")
+
+    def test_store_refuses_an_unlisted_label(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = durable.IntakeStore(Path(tmp) / "in.db")
+            try:
+                with self.assertRaises(durable.IntakeStoreError):
+                    store.record_typed_event(
+                        "lane_scored", work_key="w",
+                        properties=dict(self.BASE, label="great job"))
+                self.assertEqual(store.event_rows("lane_scored"), [])
             finally:
                 store.close()
 

@@ -47,6 +47,7 @@ from factory_kit.approval import ApprovalService, GateService
 from factory_kit.approval.service import binding_checks
 from factory_kit.config import flow as _config_flow
 from factory_kit.config import schema
+from factory_kit.diagnostics import scorers as _scorers
 from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
@@ -318,10 +319,26 @@ class Driver:
         only when nothing is in flight — dispatch at most one lane
         item and immediately drive the work it reviewed. Every pass —
         the paused-on-a-stale-remote one included — ends with the park
-        notification sweep (#86)."""
+        notification sweep (#86) and the lane score sweep (#160)."""
         report = self._pass()
         report["parks"] = self._notify_parks(report=report)
+        report["scored"] = self._score_lanes(report)
         return report
+
+    def _score_lanes(self, report):
+        """Record the deterministic scores (#160) of every lane that
+        reached a scored state and has none yet — one ``lane_scored``
+        event per scorer, once. Returns the work keys scored; a failure
+        is logged and reported, never raised."""
+        try:
+            return _scorers.record_terminal_lane_scores(self.store)
+        except Exception as exc:
+            report["errors"].append(
+                {"stage": "lane-scores", "error": type(exc).__name__,
+                 "detail": _err_tail(exc)})
+            self._log(f"lane score sweep failed: "
+                      f"{type(exc).__name__}: {_err_tail(exc)}")
+            return []
 
     def _pass(self):
         """The body of :meth:`tick` before the park sweep."""

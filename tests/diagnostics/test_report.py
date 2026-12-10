@@ -394,6 +394,70 @@ class TestPerMergedPR(ReportFixture):
                                  and not isinstance(leaf, bool)), leaf)
 
 
+class TestLaneScores(ReportFixture):
+    """#160 — per-scorer pass rate with its denominator and the most
+    frequent reason codes, over the lanes in a scored state."""
+
+    def _lane(self, issue, *, state, impl=1, reviews=1, reason=None):
+        key = self._work(issue, state="active")
+        for i in range(max(impl, reviews)):
+            if i < impl:
+                self._attempt(key, f"impl-{issue}-{i}",
+                              session_id=f"impl-{issue}-{i}")
+            if i < reviews:
+                self._attempt(key, f"rev-{issue}-{i}", role="review",
+                              session_id=f"rev-{issue}-{i}")
+        self.store.set_work_state(key, state, reason=reason)
+        return key
+
+    def test_no_scored_lane_gives_none_not_zero(self):
+        self._lane(90, state="active")
+        section = report.diagnostic_report(self.store)["scorers"]
+        self.assertEqual(list(section),
+                         ["efficiency", "scope-discipline", "test-signal"])
+        for name, figures in section.items():
+            with self.subTest(scorer=name):
+                self.assertEqual(figures, {
+                    "lanes": 0, "insufficient_evidence": 0,
+                    "evaluated": 0, "passed": 0, "failed": 0,
+                    "passing_score": 0.7, "pass_rate": None,
+                    "top_reason_codes": []})
+
+    def test_pass_rate_denominator_and_top_reason_codes(self):
+        self._lane(91, state="completed")                    # efficient
+        self._lane(92, state="parked", impl=2, reviews=2,
+                   reason="attempts-exhausted")              # heavy
+        self._lane(93, state="parked", impl=2, reviews=2,
+                   reason="attempts-exhausted")              # heavy
+        self._lane(94, state="canceled", impl=0, reviews=0)  # unknown
+        self._lane(95, state="active", impl=2, reviews=2)    # not scored
+        eff = report.diagnostic_report(self.store)["scorers"]["efficiency"]
+        self.assertEqual(eff["lanes"], 4)
+        self.assertEqual(eff["insufficient_evidence"], 1)
+        self.assertEqual(eff["evaluated"], 3)
+        self.assertEqual((eff["passed"], eff["failed"]), (1, 2))
+        self.assertEqual(eff["evaluated"],
+                         eff["lanes"] - eff["insufficient_evidence"])
+        self.assertAlmostEqual(eff["pass_rate"], 1 / 3)
+        self.assertEqual(eff["top_reason_codes"],
+                         [["all-attempts-used", 2],
+                          ["extra-review-rounds", 2]])
+
+    def test_only_insufficient_evidence_gives_none_not_a_failure(self):
+        self._lane(96, state="canceled", impl=0, reviews=0)
+        eff = report.diagnostic_report(self.store)["scorers"]["efficiency"]
+        self.assertEqual((eff["lanes"], eff["insufficient_evidence"],
+                          eff["failed"], eff["pass_rate"]),
+                         (1, 1, 0, None))
+
+    def test_scorers_section_is_aggregate_safe(self):
+        self._lane(97, state="parked", impl=2, reviews=2,
+                   reason="attempts-exhausted")
+        section = report.diagnostic_report(self.store)["scorers"]
+        self.assertTrue(schema.is_aggregate_safe(section))
+        self.assertEqual(schema.aggregate_properties(section), section)
+
+
 # ---------------------------------------------------------------------------
 # A5 — exports never carry bodies/secrets; expanded still redacts
 # ---------------------------------------------------------------------------
