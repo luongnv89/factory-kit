@@ -7,7 +7,7 @@ Every command below is executed end-to-end by
 repository fixture; nothing else is advertised.
 
 - **Scope:** one repository, one operator host, manifest schema
-  `factory_kit: 1` (the only supported schema — see
+  `factory_kit: 1` or `factory_kit: 2` (see
   [support-matrix.md](support-matrix.md)); internal use only.
 - **Invariant:** the operator reviews a digest-bound plan; the applied
   bytes are exactly the reviewed bytes; every interruption lands between
@@ -162,15 +162,16 @@ Removal is unchanged: the ownership ledger reflects whichever bytes the
 last sealed migration left, edited owned files are preserved unless the
 operator stamps a reviewed `discard`, and the registration tombstones —
 no orphaned authority whether the last operation was an install, an
-upgrade or a rollback (tested end-to-end in
-`test_upgrade_then_remove_leaves_no_orphaned_authority`).
+upgrade or a rollback (tested in `tests/test_setup_upgrade.py`
+`test_rollback_then_removal_leaves_no_orphaned_authority` and end-to-end
+in `tests/release/test_v1_1_walkthrough.py`
+`test_clean_supported_version_walkthrough`).
 
 ## Known limits (named, not hidden)
 
-- Schema migrations: `factory_kit: 1` is the only supported schema;
-  the registry (`factory_kit/config/migrations.py`) has no v1→v2
-  transform because v2 does not exist — an out-of-schema candidate is a
-  named conflict, never a guess.
+- Schema migrations: the registry (`factory_kit/config/migrations.py`)
+  holds one transform, v1 → v2; an out-of-schema candidate is a named
+  conflict, never a guess.
 - Upgrades target one install at a time; an open or parked migration
   blocks any further upgrade until `repair`/`rollback` resolves it.
 - `adopt` resolutions re-checksum edited bytes into the ledger; only the
