@@ -174,6 +174,57 @@ class TestEfficiency(ScorerFixture):
         self.assertEqual(got.label, "heavy-rework")
         self.assertEqual(got.reason_codes, ("all-attempts-used",))
 
+    def test_every_attempt_used_without_a_review_fails(self):
+        # A scope steer fenced the live second implementation attempt
+        # and, with no attempt left, parked the lane before any review.
+        key = self._work()
+        self._attempt(key, "implementation")
+        self.store.set_work_state(key, "active")
+        begun = self.store.begin_execution_attempt(
+            key, attempt_id="implementation-live", role="implementation",
+            task_id="task-x", generation=1, session_id="sess-live",
+            runtime="hermes", model="gpt-6-luna", skills="{}",
+            config_digest="cfgd", policy_digest="pold",
+            workspace="/tmp/ws", limits=json.dumps(LIMITS),
+            now_epoch=1000.0)
+        self.assertEqual(begun["outcome"], "active")
+        reason = "steer-budget-exhausted:implementation_attempts"
+        with self.store.transact() as tx:
+            tx.fence_attempts_tx(key, "steer:s-1")
+            tx.set_work_state(key, "parked", reason=reason)
+        got = scorers.score_efficiency(self.store, key)
+        self.assertEqual(got, scorers.LaneScore(
+            scorer="efficiency", label="heavy-rework", score=0.3,
+            passed=False, reason_codes=("all-attempts-used",)))
+        self.assertLess(got.score, scorers.PASSING_SCORE)
+
+    def test_attempts_exhausted_park_without_a_review_fails(self):
+        # At a limit of one only the park reason names the exhaustion.
+        key = self._work(state="parked", reason="attempts-exhausted")
+        self._attempt(key, "implementation",
+                      dict(LIMITS, implementation_attempts=1))
+        got = scorers.score_efficiency(self.store, key)
+        self.assertEqual(got.label, "heavy-rework")
+        self.assertFalse(got.passed)
+        self.assertEqual(got.reason_codes, ("all-attempts-used",))
+
+    def test_unreviewed_lane_short_of_exhaustion_is_insufficient(self):
+        cases = {
+            "limit of one, completed": ("completed", None),
+            "limit of one, parked for another reason":
+                ("parked", "implementation-failed"),
+        }
+        for issue, (name, (state, reason)) in enumerate(
+                cases.items(), start=1):
+            with self.subTest(case=name):
+                key = self._work(issue=issue, state=state, reason=reason)
+                self._attempt(key, "implementation",
+                              dict(LIMITS, implementation_attempts=1))
+                got = scorers.score_efficiency(self.store, key)
+                self.assertEqual(got.label, "insufficient-evidence")
+                self.assertTrue(got.passed)
+                self.assertEqual(got.reason_codes, ())
+
     def test_other_park_reasons_are_not_exhaustion(self):
         key = self._work(state="parked",
                          reason="budget-exhausted:wall_seconds")

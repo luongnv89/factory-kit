@@ -199,18 +199,23 @@ def score_efficiency(store, work_key):
     whose reason names ``attempts-exhausted`` — the lane's own, or
     verification's ``review-changes-requested:attempts-exhausted``) or
     a finding was reopened; ``some-rework``
-    for any other rework. No implementation or review attempt, or no
-    limits snapshot, is ``insufficient-evidence``."""
+    for any other rework. No implementation attempt or no limits
+    snapshot is ``insufficient-evidence``; so is a lane with no review
+    attempt, unless it used every implementation attempt — that reads
+    from the attempts and the park reason alone, so it still fails."""
     work = store.get_work(work_key)
     attempts = store.attempt_record_rows(work_key)
     impl = sum(1 for a in attempts if a["role"] == "implementation")
     reviews = sum(1 for a in attempts if a["role"] == "review")
     limit = _first_limit(attempts)
-    if work is None or not impl or not reviews or limit is None:
+    if work is None or not impl or limit is None:
+        return _result(EFFICIENCY, INSUFFICIENT)
+    exhausted = (limit > 1 and impl >= limit) or "attempts-exhausted" in \
+        (work.get("parked_reason") or "").split(":")
+    if not reviews and not exhausted:
         return _result(EFFICIENCY, INSUFFICIENT)
     codes = set()
-    if (limit > 1 and impl >= limit) or "attempts-exhausted" in \
-            (work.get("parked_reason") or "").split(":"):
+    if exhausted:
         codes.add("all-attempts-used")
     elif impl > 1:
         codes.add("extra-implementation-attempts")
