@@ -366,6 +366,35 @@ class TestScopeDiscipline(ScorerFixture):
         self.assertLess(got.score, scorers.PASSING_SCORE)
         self.assertEqual(got.reason_codes, ("out-of-plan-files",))
 
+    def test_out_of_plan_files_fail_without_a_review_record(self):
+        # The driver writes the out-of-plan findings before the review
+        # record; a refused record parks the lane with none on file.
+        key = self._work(state="parked",
+                         reason="review-record:verdict-mismatch")
+        rid = self._attempt(key, "review")
+        self.store.record_plan(
+            f"plan-{key}", work_key=key, generation=1,
+            binding_fingerprint="f" * 64, plan_digest="d" * 64,
+            files=["src/app.py"])
+        self.assertEqual(self.store.review_rows(key), [])
+        self.assertEqual(
+            scorers.score_scope_discipline(self.store, key).label,
+            "insufficient-evidence")
+        self._oop(key, rid)
+        got = scorers.score_scope_discipline(self.store, key)
+        self.assertEqual(got, scorers.LaneScore(
+            scorer="scope-discipline", label="out-of-scope", score=0.3,
+            passed=False, reason_codes=("out-of-plan-files",)))
+        self.assertLess(got.score, scorers.PASSING_SCORE)
+
+    def test_out_of_plan_finding_without_a_plan_is_insufficient(self):
+        key = self._work()
+        self._lane(key, plan=False)
+        self._oop(key, self._review_id(key))
+        got = scorers.score_scope_discipline(self.store, key)
+        self.assertEqual((got.label, got.passed),
+                         ("insufficient-evidence", True))
+
     def test_reviewer_scope_finding_is_drift(self):
         key = self._work()
         self._lane(key)

@@ -244,15 +244,21 @@ def score_scope_discipline(store, work_key):
     """Scope discipline: ``out-of-scope`` when the lane changed a file
     outside its plan (``out-of-plan-files``); ``scope-drift`` for a
     declined fix disposition or a reviewer ``scope`` finding;
-    ``in-scope`` otherwise. Out-of-plan files are only checked when a
-    review is recorded against a plan, so a lane with no plan record or
-    no review record is ``insufficient-evidence``."""
+    ``in-scope`` otherwise. Out-of-plan files are measured against a
+    plan, so a lane with no plan record is ``insufficient-evidence``;
+    so is a lane with no review record, unless its out-of-plan files
+    are already recorded — they are written before the review record,
+    so a lane parked on a refused record still fails."""
     work = store.get_work(work_key)
-    if work is None or not store.plan_rows(work_key) or \
-            not store.review_rows(work_key):
+    if work is None or not store.plan_rows(work_key):
+        return _result(SCOPE_DISCIPLINE, INSUFFICIENT)
+    rows = _findings(store, work)
+    if not store.review_rows(work_key) and not any(
+            r["category"] == "scope" and r["finding_id"].startswith("oop-")
+            for r in rows):
         return _result(SCOPE_DISCIPLINE, INSUFFICIENT)
     codes = set()
-    for row in _findings(store, work):
+    for row in rows:
         if row["category"] == "scope":
             codes.add("out-of-plan-files"
                       if row["finding_id"].startswith("oop-")
