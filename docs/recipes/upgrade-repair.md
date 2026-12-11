@@ -20,9 +20,10 @@ repository fixture; nothing else is advertised.
 - The install was applied through `plan`/`apply` (the ownership ledger
   records `.factory-kit.yml` and its checksum) and registered
   (`registrations.json` carries the row with
-  `supported_versions: [factory-kit/<pinned>, manifest/1]`).
-- The candidate manifest validates against `schema_version 1` and keeps
-  the same `identity.repo_id` — an upgrade never moves authority.
+  `supported_versions: [factory-kit/<pinned>, manifest/<schema>]`).
+- The candidate manifest validates against a supported schema
+  (`factory_kit: 1` or `factory_kit: 2`, `SUPPORTED_SCHEMA_VERSIONS`) and
+  keeps the same `identity.repo_id` — an upgrade never moves authority.
 - Installed pins must be *supported*: `manifest/N` inside
   `SUPPORTED_SCHEMA_VERSIONS` and `factory-kit/X` not newer than this
   kit. Anything else is a named `installed-version` conflict.

@@ -5,7 +5,7 @@ Each check reads a fact the docs state and the place in the code or the
 suite that owns it, so a rename or a new schema version fails here
 instead of leaving the docs stale:
 
-- every cited test file and test name exists;
+- every cited test file, test directory and test name exists;
 - every cited ``module.CONSTANT`` resolves;
 - the support matrix names the supported schema versions and the
   registered migrations;
@@ -43,6 +43,7 @@ TEMPLATE = ROOT / "docs" / "examples" / "template.factory-kit.yml"
 
 _SPAN = re.compile(r"`([^`\n]+)`")
 _TEST_PATH = re.compile(r"\btests/[\w/.-]+\.py\b")
+_TEST_DIR = re.compile(r"\btests/(?:[\w.-]+/)+")
 _TEST_FILE = re.compile(r"^test_\w+\.py$")
 _TEST_NAME = re.compile(r"^test_[a-z0-9_]+$")
 _CONSTANT = re.compile(r"^([a-z_][\w.]*)\.([A-Z][A-Z0-9_]+)$")
@@ -86,6 +87,9 @@ class CitedTestsExist(unittest.TestCase):
         for doc, span in _all_spans():
             for rel in _TEST_PATH.findall(span):
                 if not (ROOT / rel).is_file():
+                    missing.append(f"{doc}: {rel}")
+            for rel in _TEST_DIR.findall(span):
+                if not (ROOT / rel).is_dir():
                     missing.append(f"{doc}: {rel}")
             if _TEST_FILE.match(span) and not list(TESTS.rglob(span)):
                 missing.append(f"{doc}: {span}")

@@ -15,7 +15,7 @@ means the test suite covers it, but no live run has used it yet.
 | Component | Supported pin | Evidence | Live |
 |---|---|---|---|
 | Kit version | `factory-kit 0.2.0b1` | `factory_kit.VERSION`; `version_set` in readiness reports | no — the run used `0.1.0` at #66; `0.2.0b1` has not run live |
-| Manifest schema | `factory_kit: 1` and `factory_kit: 2` (v2 adds the optional declared `flow:` group) | `tests/config/`; non-appliable-plan leg in recipe tests | yes (schema 1) |
+| Manifest schema | `factory_kit: 1` and `factory_kit: 2` (v2 adds the optional declared `flow:` group) | `tests/test_config_schema.py`; `tests/test_config_flow.py` (`test_schema_two_is_supported_with_a_registered_hop`); non-appliable-plan leg in recipe tests | yes (schema 1) |
 | Host | Local operator host M1 | `docs/decisions/tested-recipe-selection.md` | yes (one local host) |
 | OS / arch | macOS 27.0.0 arm64; Linux also accepted by readiness | readiness `unsupported-host` blocker; recipe walkthrough on macOS | macOS; version not recorded |
 | Python | 3.14.7, stdlib-only | suite runner | used; version not recorded |

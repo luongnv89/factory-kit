@@ -133,6 +133,10 @@ with `verdict: not-ready`, `dispatch: denied` and the named code:
 | Kanban intake/cancellation surface missing | `unsupported-interface`, `cancellation-inadequate` |
 | Manifest outside schemas `factory_kit: 1` and `2` | non-appliable plan, named conflicts |
 
+A `factory_kit: 1` manifest moves to `factory_kit: 2` through the
+registered `1 → 2` migration (`MIGRATIONS`); see
+[upgrade-repair.md](upgrade-repair.md).
+
 ## Exit-code vocabulary (all commands)
 
 `0` success / appliable / ready · `1` refused verdict (conflicts,
