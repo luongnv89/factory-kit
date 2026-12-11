@@ -47,7 +47,7 @@ import time
 import uuid
 
 from factory_kit.config import schema
-from factory_kit.durable.store import _utcnow, work_key_for
+from factory_kit.durable.store import _utcnow
 from factory_kit.control import commands
 from factory_kit.control import steering
 from factory_kit.diagnostics import views as _views

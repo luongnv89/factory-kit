@@ -1,0 +1,101 @@
+name: Pre-commit guard
+
+# Re-runs both pre-commit stages over each pull request's diff, so a commit
+# made with --no-verify still meets the hooks in .pre-commit-config.yaml.
+# Not a required check: adding it to .factory-kit.yml or branch protection
+# is the operator's decision (it changes policy_digest).
+
+on:
+  pull_request:
+    branches: [main]
+  push:                        # seed-cache below
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a PR cancels its superseded run. Other events have no PR number,
+# fall back to their unique run ID, and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  # PRs are where bypassed commits enter. Gating the job on `pull_request` also
+  # avoids `github.event.before`, which is all zeros on a branch's first push.
+  hooks:
+    name: Verify hooks were not bypassed
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    # The push stage runs the whole suite (about 4 minutes on CI) when a PR
+    # deletes a file or changes code no test area owns.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # The one run-time visibility test: a pull_request payload always carries
+        # the repository. Public repos run free: one parallel leg per stage.
+        # Anything not provably public pays per job: one leg, commit stage first.
+        stages: ${{ fromJSON(github.event.repository.visibility == 'public' && '["pre-commit", "pre-push"]' || '["pre-commit pre-push"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A diff-scoped run needs BOTH endpoints in the object store, and
+          # checkout defaults to fetch-depth 1: without this the base SHA is
+          # missing and `--from-ref` dies on a bad object.
+          fetch-depth: 0
+          # Blobless: every commit and tree, file contents only for this commit.
+          filter: blob:none
+
+      # The kit is stdlib-only: the hooks need Python and nothing else.
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+
+      - name: Cache pre-commit environments
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ env.pythonLocation }}-${{ hashFiles('.pre-commit-config.yaml') }}
+
+      # A PR must not loosen the rules that judge it. When it changes hook
+      # config, a workflow or a hook script, run the stage(s) with the base
+      # branch's config first, before any hook the PR controls can run.
+      - name: Re-run the base branch's hooks if the PR changes them
+        run: |
+          export GIT_NO_REPLACE_OBJECTS=1
+          pip install pre-commit
+          base="${{ github.event.pull_request.base.sha }}"
+          gate="$RUNNER_TEMP/base-hook-gate.py"
+          git show "$base:scripts/base-hook-gate.py" > "$gate" 2>/dev/null || cp scripts/base-hook-gate.py "$gate"
+          python "$gate" --base "$base" ${{ matrix.stages || 'pre-commit pre-push' }}
+
+      # The ONLY overlap with pre-commit, scoped to the diff. Every stage must
+      # run in some leg: `pre-commit run` alone executes commit-stage hooks and
+      # silently skips the pre-push tests and E2E.
+      - name: Run the hook stage(s) over the PR diff
+        run: |
+          pip install pre-commit
+          base="${{ github.event.pull_request.base.sha }}"
+          for stage in ${{ matrix.stages || 'pre-commit pre-push' }}; do
+            pre-commit run --hook-stage "$stage" --from-ref "$base" --to-ref HEAD
+          done
+
+  # PR caches are scoped to refs/pull/<n>/merge; only default-branch caches
+  # reach every PR. Free on this public repository.
+  seed-cache:
+    name: Seed pre-commit cache
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/pre-commit
+          key: pre-commit-${{ runner.os }}-${{ env.pythonLocation }}-${{ hashFiles('.pre-commit-config.yaml') }}
+      - run: pip install pre-commit && pre-commit install-hooks

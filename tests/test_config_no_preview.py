@@ -9,7 +9,6 @@ guard skips preview/smoke evidence only when the bound config says
 deployment action instead of pretending to succeed.
 """
 
-import copy
 import re
 import sys
 import time

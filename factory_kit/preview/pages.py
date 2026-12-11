@@ -512,7 +512,7 @@ class GitHubPagesPreview(PreviewPort):
                     return "BUILDING"
         return "READY"
 
-    def inspect(self, deployment_id) -> dict:
+    def inspect(self, deployment_id) -> dict | None:
         preview_id = str(deployment_id).split("@", 1)[0]
         meta = self._read_identity(preview_id)
         if meta is None:

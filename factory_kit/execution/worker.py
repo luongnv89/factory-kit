@@ -29,7 +29,6 @@ import secrets as _secrets
 import subprocess
 import tempfile
 import time
-import uuid
 from dataclasses import dataclass
 
 from . import findings as _findings

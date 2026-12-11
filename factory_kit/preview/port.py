@@ -35,13 +35,13 @@ from __future__ import annotations
 import hashlib
 import json as _json
 import os
-import re
 import shlex
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import time
+from typing import NoReturn
 
 __all__ = [
     "PreviewError",
@@ -108,7 +108,7 @@ class PreviewPort:
         "expires_epoch", "head_sha"}``."""
         raise NotImplementedError
 
-    def inspect(self, deployment_id) -> dict:
+    def inspect(self, deployment_id) -> dict | None:
         """Authoritative read-back: ``{"deployment_id", "head_sha",
         "artifact_identity", "url", "state", "expires_epoch",
         "owned"}``. Returns ``None`` when the id is unknown to the
@@ -146,7 +146,7 @@ class NullPreview(PreviewPort):
     def provider_name(self) -> str:
         return "none"
 
-    def _refuse(self, action):
+    def _refuse(self, action) -> NoReturn:
         raise PreviewError(
             f"preview {action} refused — the manifest declares "
             "endpoint.preview.provider: none")
@@ -154,7 +154,7 @@ class NullPreview(PreviewPort):
     def deploy(self, spec, identity) -> dict:
         self._refuse("deploy")
 
-    def inspect(self, deployment_id) -> dict:
+    def inspect(self, deployment_id) -> dict | None:
         self._refuse("inspect")
 
     def find_deployments(self, identity) -> list:
@@ -412,7 +412,7 @@ class VercelCliPreview(PreviewPort):
                 f"match bound revision {head}")
         return observed
 
-    def inspect(self, deployment_id) -> dict:
+    def inspect(self, deployment_id) -> dict | None:
         if self.inspect_source == "cli":
             return self._inspect_cli(deployment_id)
         return self._inspect_api(deployment_id)
@@ -602,7 +602,7 @@ class ScriptedPreview(PreviewPort):
             raise PreviewAmbiguity("deploy response lost")
         return dict(record)
 
-    def inspect(self, deployment_id) -> dict:
+    def inspect(self, deployment_id) -> dict | None:
         self.calls.append({"op": "inspect",
                            "deployment_id": deployment_id})
         self._fault("inspect")

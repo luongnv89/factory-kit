@@ -10,7 +10,6 @@ semantics instead of a mock's opinion of them.
 """
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
