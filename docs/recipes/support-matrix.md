@@ -15,14 +15,14 @@ means the test suite covers it, but no live run has used it yet.
 | Component | Supported pin | Evidence | Live |
 |---|---|---|---|
 | Kit version | `factory-kit 0.2.0b1` | `factory_kit.VERSION`; `version_set` in readiness reports | no — the run used `0.1.0` at #66; `0.2.0b1` has not run live |
-| Manifest schema | `factory_kit: 1` | `tests/config/`; non-appliable-plan leg in recipe tests | yes (schema 1) |
+| Manifest schema | `factory_kit: 1` and `factory_kit: 2` (v2 adds the optional declared `flow:` group) | `tests/test_config_schema.py`; `tests/test_config_flow.py` (`test_schema_two_is_supported_with_a_registered_hop`); non-appliable-plan leg in recipe tests | yes (schema 1) |
 | Host | Local operator host M1 | `docs/decisions/tested-recipe-selection.md` | yes (one local host) |
 | OS / arch | macOS 27.0.0 arm64; Linux also accepted by readiness | readiness `unsupported-host` blocker; recipe walkthrough on macOS | macOS; version not recorded |
 | Python | 3.14.7, stdlib-only | suite runner | used; version not recorded |
 | git | 2.55.0 | host probe | used; version not recorded |
 | GitHub CLI | 2.100.0, `gh auth status` → scoped assignee login | `docs/decisions/credential-mechanism.md` | used; version not recorded |
 | Node / npm | 26.7.0 / 11.19.0 (target-project CI toolchain, not kit runtime) | host probe | used for preview builds; version not recorded |
-| Hermes | **≥ 0.21.5**, tested at 0.21.5 | `readiness.MIN_HERMES`; `unsupported-version` fixture | yes — 0.21.5, the CLI #66 was rewritten against |
+| Hermes | **≥ 0.21.5**, tested at 0.21.5 | `readiness.HERMES_MIN_VERSION`; `unsupported-version` fixture | yes — 0.21.5, the CLI #66 was rewritten against |
 | Runtime | `hermes-kanban` (kanban profile worker, gateway-embedded dispatcher) | `unsupported-runtime` blocker; spike boundary map | yes |
 | Attempt usage (#159) | **Unknown on the live path.** Hermes 0.21.5 run rows (`hermes kanban runs --json`) carry `id`, `profile`, `status`, `outcome`, `started_at`, `ended_at`, `summary`, `error`, `metadata`, `worker_pid` and `step_key`: no token, billed or quota field. Active worker seconds are derived from `started_at`/`ended_at`; token usage stays unknown, never zero. The worker reads only a top-level `usage` object on the latest run row and records it as measured when it holds a numeric token count, billed amount or quota figure. Counts a worker reports in `metadata` are not treated as measured. `diagnostic_report`'s `per_merged_pr` section reports tokens per merged PR as `None` with every merged PR counted under `merged_prs_unknown` | `tests/execution/test_hermes_worker.py` (`test_live_0215_run_row_reports_unknown_usage`); `tests/diagnostics/test_report.py` (`TestPerMergedPR`) | suite — the 0.21.5 row shape in the test is the one recorded from smoke task `t_ad270327`; the report section has not run live |
 | Model | `openai-codex / gpt-6-luna` — implementation and review roles | `docs/decisions/tested-recipe-selection.md` | yes — both roles in the dogfood manifest |
@@ -35,9 +35,9 @@ means the test suite covers it, but no live run has used it yet.
 | Preview provider — `vercel` | Vercel preview, unlisted, ≤24 h TTL, cleanup ≤60 min. `VercelCliPreview` was rewritten for Vercel CLI 55 in [#66](https://github.com/luongnv89/factory-kit/pull/66) | `tests/preview/test_vercel_port.py`; `vercel-project-unlinked` blocker; `docs/decisions/tested-recipe-selection.md` Q10 | **no** — the rewrite has not run live; the last live Vercel deploy was the 2026-10-05 spike, before it |
 | Merge method | Squash via human-approved `gh pr merge --squash`, expected-head recheck; auto-merge disabled | PRD F12; approval tests | yes |
 | Telegram transport | Gateway-authorized bot; numeric user/chat allowlists (manifest `authorization.telegram_users/chats`) | `factory_kit/notification`, control tests | suite |
-| Persistence | kit SQLite `in.db` + `registration.json` under `~/.hermes/factory-kit/` (default profile) or `~/.hermes/profiles/<profile>/factory-kit/` (named profiles); Hermes `kanban.db` is Hermes-owned | `tests/recovery/` | yes |
+| Persistence | kit SQLite `intake.db` + `registrations.json` under `~/.hermes/factory-kit/` (default profile) or `~/.hermes/profiles/<profile>/factory-kit/` (named profiles); Hermes `kanban.db` is Hermes-owned | `tests/recovery/` | yes |
 | Upgrade / repair / rollback | `upgrade` (read-only plan) → `migrate` (fenced staged apply) → `readiness` re-pass; `repair` restores the validated checkpoint or parks on a named conflict; `rollback` restores the previous validated digests under a fresh generation | `docs/recipes/upgrade-repair.md`; `tests/test_setup_upgrade.py`; `tests/recipes/test_upgrade_recipe.py` | suite |
-| Schema migrations | `factory_kit: 1` only — the registry has no v1→v2 transform because v2 does not exist; out-of-schema candidates are named conflicts | `factory_kit/config/migrations.py` | suite |
+| Schema migrations | `factory_kit: 1` and `factory_kit: 2`; the registry transforms `1 → 2` by bumping the version only (a v2 manifest without `flow:` runs the v1 lane); out-of-schema candidates are named conflicts | `factory_kit/config/migrations.py` | suite |
 | Approval channel — `operator-cli` | `endpoint.merge.approval_channels: [operator-cli]`: `python3 -m factory_kit.run approve\|reject` decides as the host's verified `gh` login. Trusts the local host — see [live-driver.md](live-driver.md#4--approvals-from-the-operator-cli) | `tests/approval/test_decisions.py`; `tests/run/test_gate_cli.py` | **yes** — every dogfood merge was approved through it |
 | Approval channel — `github-review` | `endpoint.merge.approval_channels: [github-review]` with a declared `publication` identity: an approving PR review by an allowlisted operator on the request's head, submitted after the request was issued, used once. See [live-driver.md](live-driver.md#approving-with-a-github-pr-review) | `tests/approval/test_decisions.py`; `tests/run/test_driver.py` | no — added after the dogfood run |
 | Approval channel — `telegram` | The schema default when `approval_channels` is absent | `tests/approval/test_decisions.py` | suite |
@@ -117,6 +117,6 @@ What this run did **not** exercise live:
   are enforced by base protection, not by the kit.
 - **Compatibility/version evidence** captured for the record:
   `docs/measurements/v1-targets.md`, `docs/evidence/fault-matrix.md`,
-  `tests/fixtures/readiness/*.json` (six named probe fixtures),
+  `tests/fixtures/readiness/*.json` (the named probe fixtures),
   `tests/fixtures/setup_repo.py` (disposable-repository fixture the
   recipe tests run against).

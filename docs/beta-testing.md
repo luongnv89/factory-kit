@@ -105,8 +105,8 @@ a running `watch`.
 ## Telegram notifications (optional)
 
 The driver can push operator notices to Telegram through Hermes. It is
-optional: without an allowlisted chat nothing is sent, and the outbox rows
-still record every notice locally. Approval never moves to Telegram. Every
+optional: without an allowlisted chat nothing is sent and no outbox row is
+written; the alert itself is still recorded. Approval never moves to Telegram. Every
 approve or reject still goes through the operator CLI; chat replies are not
 read.
 
