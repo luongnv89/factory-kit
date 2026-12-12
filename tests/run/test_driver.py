@@ -35,7 +35,6 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factory_kit.approval import ApprovalService  # noqa: E402
 from factory_kit.config import (  # noqa: E402
     flow_extends, registration, schema)
 from factory_kit.durable import store as durable  # noqa: E402
@@ -43,7 +42,6 @@ from factory_kit.events import schema as event_schema  # noqa: E402
 from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle, WorkerResult, WorkerPort)
-from factory_kit.intake import service as intake_service  # noqa: E402
 from factory_kit.preview import ScriptedPreview  # noqa: E402
 from factory_kit.preview.port import PreviewError  # noqa: E402
 from factory_kit.publication import OPERATION_PR_PUBLISH  # noqa: E402
@@ -85,7 +83,6 @@ PENDING = [dict(r, status="in_progress", conclusion=None)
 
 
 def _git(repo, *argv):
-    env = dict(os.environ) if False else None
     proc = subprocess.run(["git", "-C", str(repo), *argv],
                           capture_output=True, text=True,
                           env=_GIT_ENV)
@@ -93,7 +90,6 @@ def _git(repo, *argv):
     return proc.stdout.strip()
 
 
-import os  # noqa: E402
 _GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="fk", GIT_AUTHOR_EMAIL="f@f",
                 GIT_COMMITTER_NAME="fk", GIT_COMMITTER_EMAIL="f@f")
 
@@ -678,7 +674,7 @@ class TestCheckGrace(DriverWorld):
     def test_partial_runs_wait(self):
         work_key = self._accept(42)
         self.driver.tick()
-        head = self._head(work_key)
+        self._head(work_key)
         self.remote.check_runs = lambda sha: [
             GREEN[0], {**PENDING[1], "name": "Security Scan"}]
         self.driver.tick()
@@ -689,7 +685,7 @@ class TestCheckGrace(DriverWorld):
     def test_red_completed_runs_verify_and_park(self):
         work_key = self._accept(42)
         self.driver.tick()
-        head = self._head(work_key)
+        self._head(work_key)
         red = {**GREEN[1], "conclusion": "failure"}
         self.remote.check_runs = lambda sha: [dict(GREEN[0]),
                                               dict(red)]
@@ -830,7 +826,7 @@ class TestErrorTails(DriverWorld):
     _CANARY = "ghp_" + "x" * 24        # schema.SECRET_CANARY_RES hit
 
     def test_checks_gate_logs_redacted_tail(self):
-        work_key = self._accept(42)
+        self._accept(42)
         self.driver.tick()
 
         def boom(sha):

@@ -793,6 +793,65 @@ class TestAdapters(IntakeFixture):
         self.assertIsNone(webhook.envelope_from_github(
             "d", {"action": "opened"}))
 
+    def test_github_payload_malformed_shapes_return_none(self):
+        def valid():
+            return {
+                "action": "labeled",
+                "issue": {"number": 42, "title": "Add the thing",
+                          "body": BODY_WITH_AC,
+                          "labels": [{"name": "factory-kit"}],
+                          "updated_at": "2026-10-05T01:00:00Z"},
+                "repository": {"node_id": self.repo_id,
+                               "full_name": "luongnv89/money-mind"},
+                "sender": {"login": "luongnv89"},
+            }
+
+        def altered(path, value):
+            payload = valid()
+            target = payload
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return payload
+
+        cases = {
+            "nonmapping sender": altered(("sender",), [1]),
+            "nonmapping repository": altered(("repository",), [1]),
+            "nonmapping issue": altered(("issue",), [1]),
+            "invalid labels container": altered(
+                ("issue", "labels"), {"name": "factory-kit"}),
+            "invalid label member": altered(
+                ("issue", "labels"), ["factory-kit"]),
+            "invalid label name": altered(
+                ("issue", "labels"), [{"name": 3}]),
+            "unhashable action": altered(("action",), []),
+            "bad body": altered(("issue", "body"), {}),
+            "bad sender login": altered(("sender", "login"), {}),
+            "bool repo id": altered(("repository", "node_id"), True),
+            "empty repo id": altered(("repository", "node_id"), ""),
+            "non-scalar repo id": altered(("repository", "node_id"), []),
+            "bool issue number": altered(("issue", "number"), True),
+            "float issue number": altered(("issue", "number"), 42.5),
+        }
+        for label, payload in cases.items():
+            with self.subTest(case=label):
+                self.assertIsNone(webhook.envelope_from_github(
+                    f"dlv-{label}", payload))
+
+    def test_github_payload_null_body_and_missing_sender_accepted(self):
+        payload = {
+            "action": "labeled",
+            "issue": {"number": 42, "title": "Add the thing",
+                      "body": None, "labels": None,
+                      "updated_at": None},
+            "repository": {"node_id": self.repo_id,
+                           "full_name": None},
+        }
+        env = webhook.envelope_from_github("dlv-null-body", payload)
+        self.assertIsNotNone(env)
+        self.assertEqual(env["issue_body"], "")
+        self.assertEqual(env["sender"], "")
+
     def test_signature_accepts_sha256_prefix(self):
         presented = "sha256=" + sign("d", self.repo_id, 5)
         self.assertTrue(webhook.verify_signature(

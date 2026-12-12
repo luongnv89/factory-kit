@@ -10,7 +10,6 @@ semantics instead of a mock's opinion of them.
 """
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -249,6 +248,32 @@ class TestArgvShape(unittest.TestCase):
         worker = self._worker()
         with self.assertRaises(WorkerError):
             worker.start(ctx(self.ws, role="review"))
+
+    def test_review_in_ordinary_repo_subdirectory_refused(self):
+        ordinary = Path(self.repo) / "ordinary-subdir"
+        ordinary.mkdir()
+        worker = self._worker()
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(ordinary, role="review"))
+        self.assertEqual(self.runner.created, 0)
+
+    def test_wrong_branch_existing_worktree_refused(self):
+        worker = self._worker()
+        worker.start(ctx(self.ws))
+        original = _git(self.ws, "rev-parse", "--abbrev-ref", "HEAD")
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(self.ws, issue=8,
+                             attempt="fk-task-000001-a02"))
+        self.assertEqual(_git(self.ws, "rev-parse", "--abbrev-ref", "HEAD"),
+                         original)
+
+    def test_foreign_checkout_on_matching_branch_refused(self):
+        subprocess.run(["git", "clone", str(self.origin), str(self.ws)],
+                       capture_output=True, check=True)
+        _git(self.ws, "checkout", "-B", "fk/issue-7-g1")
+        worker = self._worker()
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(self.ws))
 
     def test_review_reuses_worktree_and_maps_skill(self):
         worker = self._worker()
@@ -810,6 +835,13 @@ class TestCollectMapping(unittest.TestCase):
         worker, handle = self._dispatch()
         self.runner.shows = [show("running")]
         self.assertEqual(worker.terminate(handle), "uncertain")
+
+    def test_terminate_uncertain_unless_final_state_is_terminal(self):
+        for last in ({}, [], show("unknown"), show("scheduled")):
+            with self.subTest(final=last):
+                worker, handle = self._dispatch()
+                self.runner.shows = [show("running"), last]
+                self.assertEqual(worker.terminate(handle), "uncertain")
 
     def test_terminate_uncertain_when_final_show_fails(self):
         worker, handle = self._dispatch()

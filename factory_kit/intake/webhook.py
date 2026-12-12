@@ -24,7 +24,7 @@ fields so the denial is still recorded redacted.
 from __future__ import annotations
 
 from .envelope import EnvelopeError, normalize
-from .service import compute_signature, signature_ok as _signature_ok
+from .service import signature_ok as _signature_ok
 
 __all__ = [
     "verify_signature",
@@ -62,24 +62,63 @@ def envelope_from_github(delivery_id, payload, *, signature=None):
     """
     if not isinstance(payload, dict):
         return None
-    action = _ACTION_MAP.get(payload.get("action"))
-    issue = payload.get("issue") or {}
-    repo = payload.get("repository") or {}
-    sender = (payload.get("sender") or {}).get("login") or ""
-    repo_id = repo.get("node_id") or repo.get("id")
-    if action is None or repo_id in (None, "") or not issue:
+    action_value = payload.get("action")
+    issue = payload.get("issue")
+    repo = payload.get("repository")
+    sender_obj = payload.get("sender", {})
+    if not isinstance(action_value, str) or \
+            not isinstance(issue, dict) or \
+            not isinstance(repo, dict) or \
+            not isinstance(sender_obj, dict):
         return None
-    labels = [l.get("name", "") for l in (issue.get("labels") or [])
-              if isinstance(l, dict)]
+    action = _ACTION_MAP.get(action_value)
+    if action is None:
+        return None
+
+    for mapping, key in ((issue, "title"), (issue, "body"),
+                         (issue, "updated_at"),
+                         (repo, "full_name"),
+                         (sender_obj, "login")):
+        value = mapping.get(key)
+        if value is not None and not isinstance(value, str):
+            return None
+
+    repo_id = repo.get("node_id")
+    if repo_id is None:
+        repo_id = repo.get("id")
+    if isinstance(repo_id, bool) or not isinstance(repo_id, (str, int)):
+        return None
+    if isinstance(repo_id, str) and not repo_id.strip():
+        return None
+    if isinstance(repo_id, int) and repo_id < 1:
+        return None
+
+    number = issue.get("number")
+    if isinstance(number, bool) or not isinstance(number, (str, int)):
+        return None
+
+    raw_labels = issue.get("labels")
+    if raw_labels is None:
+        labels = []
+    elif not isinstance(raw_labels, list):
+        return None
+    else:
+        labels = []
+        for label in raw_labels:
+            if not isinstance(label, dict) or \
+                    not isinstance(label.get("name"), str):
+                return None
+            labels.append(label["name"])
+
     try:
         return normalize({
             "delivery_id": delivery_id,
             "channel": "webhook",
             "repo_id": str(repo_id),
             "repository": repo.get("full_name") or "",
-            "issue": issue.get("number"),
+            "issue": number,
             "action": action,
-            "sender": sender,
+            "sender": sender_obj.get("login") or "",
             "labels": labels,
             "issue_title": issue.get("title") or "",
             "issue_body": issue.get("body") or "",

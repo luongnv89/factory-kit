@@ -9,6 +9,38 @@ See the [beta testing guide](docs/beta-testing.md) for the tested setup,
 one-pass driver walkthrough and limitations, and the [changelog](CHANGELOG.md)
 for what changed.
 
+## Installation
+
+There is no package to install: run factory-kit from a source checkout
+([docs/beta-testing.md](docs/beta-testing.md)). The tested recipe uses Python
+3.14 (standard library only), git, the GitHub CLI and Hermes; the exact pins
+are in the [support matrix](docs/recipes/support-matrix.md).
+
+```bash
+git clone https://github.com/luongnv89/factory-kit.git
+cd factory-kit
+python3 -m factory_kit.setup --help
+python3 -m factory_kit.run --help
+```
+
+## Usage
+
+Set up a target repository with the reviewed plan → apply → readiness flow
+from the [installation recipe](docs/recipes/installation.md):
+
+```bash
+python3 -m factory_kit.setup plan --repo /path/to/project \
+    --manifest /path/to/candidate.factory-kit.yml --out plan.json
+```
+
+Then run the driver and check where work is
+([live-driver recipe](docs/recipes/live-driver.md)):
+
+```bash
+python3 -m factory_kit.run tick --repo /path/to/project
+python3 -m factory_kit.run status --repo /path/to/project
+```
+
 ## Project status
 
 The Sprint-1 spike (issues #2–#5) is complete: the tested recipe, Hermes
@@ -150,3 +182,11 @@ Run the bounded integration spike described in [PRD release planning](prd.md#8-r
 ## Origin
 
 These documents and the reference image were copied from the [factory-kit idea folder](https://github.com/luongnv89/ideas/tree/main/ideas/2026_10_04_factory_kit) at commit `3db4b26ece720b6b5f37e7456a6d27ab59ae1522`. The original copy remains in the ideas repository. Related-idea links require access to that private repository.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## License
+
+[MIT](LICENSE)

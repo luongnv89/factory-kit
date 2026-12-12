@@ -47,7 +47,7 @@ import time
 import uuid
 
 from factory_kit.config import schema
-from factory_kit.durable.store import _utcnow, work_key_for
+from factory_kit.durable.store import _utcnow
 from factory_kit.control import commands
 from factory_kit.control import steering
 from factory_kit.diagnostics import views as _views
@@ -245,12 +245,8 @@ class ControlService:
         command_id = str(msg.get("command_id") or "").strip() \
             or f"untrack-{_utcnow()}"
         action = str(msg.get("action") or "").strip() or "-"
-        actor = msg.get("actor_ref") or msg.get("actor") or "-"
-        chat = msg.get("chat_ref") or msg.get("chat") or "-"
-        actor = actor if isinstance(actor, str) else \
-            f"telegram:{actor.get('user_id', '?')}"
-        chat = chat if isinstance(chat, str) else \
-            f"telegram:{chat.get('chat_id', '?')}"
+        actor = commands._ref(msg.get("actor_ref", msg.get("actor"))) or "-"
+        chat = commands._ref(msg.get("chat_ref", msg.get("chat"))) or "-"
         with self.store.transact() as tx:
             try:
                 tx.record_control(
