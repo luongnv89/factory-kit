@@ -1,8 +1,6 @@
 <h1>
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-full.svg">
-    <img src="assets/logo/logo-black.svg" alt="factory-kit" width="375">
-  </picture>
+  <a href="https://github.com/luongnv89/factory-kit#gh-dark-mode-only"><img src="assets/logo/logo-full.svg" alt="factory-kit" width="375"></a>
+  <a href="https://github.com/luongnv89/factory-kit#gh-light-mode-only"><img src="assets/logo/logo-black.svg" alt="factory-kit" width="375"></a>
 </h1>
 
 [![CI](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
