@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FactoryKit | Brand identity</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <style>
+    :root {
+      --bg: #0A0A0A;
+      --surface: #111111;
+      --line: #262626;
+      --ink: #FAFAFA;
+      --muted: #A1A1A1;
+      --accent: #00FF41;
+    }
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font: 16px/1.55 system-ui, -apple-system, 'Segoe UI', sans-serif;
+    }
+    main,
+    footer {
+      width: min(1100px, 92%);
+      margin: auto;
+    }
+    img {
+      display: block;
+      max-width: 100%;
+      height: auto;
+    }
+    nav,
+    footer,
+    .files,
+    figure {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    nav,
+    footer {
+      padding: 20px 0;
+      font-size: 14px;
+    }
+    nav strong,
+    .files a:last-child,
+    footer span {
+      margin-left: auto;
+    }
+    nav strong {
+      margin: 0 auto 0 0;
+    }
+    a {
+      color: var(--ink);
+      text-underline-offset: 4px;
+    }
+    a:focus-visible,
+    code span,
+    figcaption strong {
+      color: var(--accent);
+    }
+    header {
+      text-align: center;
+      padding: clamp(48px, 7vw, 96px) 0;
+    }
+    header img,
+    .split > img {
+      margin: auto;
+    }
+    h1 {
+      max-width: min(380px, 90%);
+      margin: 16px auto;
+    }
+    h1 img,
+    .split > img {
+      width: 100%;
+    }
+    section,
+    header,
+    footer {
+      border-top: 1px solid var(--line);
+    }
+    section {
+      padding: 48px 0;
+    }
+    h1,
+    h2,
+    h3,
+    strong {
+      font-weight: 600;
+    }
+    h2 {
+      margin: 0 0 20px;
+      font-size: clamp(26px, 3vw, 36px);
+      line-height: 1.2;
+    }
+    h3 {
+      font-size: 16px;
+      margin: 0;
+    }
+    p,
+    footer,
+    small,
+    figcaption {
+      color: var(--muted);
+    }
+    .grid,
+    .split,
+    .swatches {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 16px;
+    }
+    .split {
+      align-items: center;
+      gap: 40px;
+    }
+    #code .split {
+      align-items: start;
+    }
+    .wide {
+      grid-column: 1/-1;
+    }
+    article {
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+    }
+    article h3,
+    .files {
+      padding: 12px 16px;
+      background: var(--surface);
+    }
+    .stage {
+      display: grid;
+      place-items: center;
+      min-height: 176px;
+      padding: 28px 20px;
+      flex: 1;
+    }
+    .wide img {
+      width: min(560px, 100%);
+    }
+    .light {
+      background: var(--ink);
+    }
+    .files,
+    pre,
+    .swatches code,
+    .tree {
+      font: 14px/1.6 ui-monospace, Menlo, monospace;
+    }
+    .swatches {
+      grid-template-columns: repeat(6, minmax(0, 1fr));
+    }
+    .swatch {
+      height: 80px;
+      display: grid;
+      place-items: center;
+      border: 1px solid var(--line);
+    }
+    .swatches small {
+      display: block;
+      margin-top: 6px;
+    }
+    pre {
+      white-space: pre-wrap;
+      overflow-wrap: anywhere;
+      margin: 0;
+      padding: 16px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    figure {
+      margin: 0;
+      justify-content: center;
+      gap: 32px;
+    }
+    .tree {
+      margin: 0;
+      padding: 16px;
+      list-style: none;
+      background: var(--surface);
+      border: 1px solid var(--line);
+    }
+    .tree li {
+      display: flex;
+      gap: 12px;
+      justify-content: space-between;
+      padding: 2px 0;
+    }
+    .tree ul {
+      margin: 4px 0 0;
+      padding: 0 0 0 18px;
+      list-style: none;
+    }
+    .tree span {
+      color: var(--muted);
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      font-size: 13px;
+      text-align: right;
+    }
+    .intro div p:last-child,
+    #palette p {
+      margin-top: 0;
+    }
+    @media (max-width: 800px) {
+      .grid,
+      .split {
+        grid-template-columns: 1fr;
+      }
+      .swatches {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .stage {
+        min-height: 128px;
+      }
+      section {
+        padding: 32px 0;
+      }
+      .files,
+      nav {
+        gap: 12px;
+        font-size: 13px;
+      }
+      figure img {
+        width: 104px;
+      }
+      figure {
+        gap: 16px;
+      }
+    }
+    @media (max-width: 560px) {
+      .swatches {
+        grid-template-columns: 1fr;
+      }
+      .tree li {
+        display: block;
+      }
+      .tree span {
+        display: block;
+        text-align: left;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="Brand guide">
+      <strong>Brand identity</strong>
+      <a href="#logos">Downloads</a>
+      <a href="#palette">Palette</a>
+      <a href="#code">Code</a>
+    </nav>
+
+    <header>
+      <img src="logo-mark.svg" width="144" height="144" alt="">
+      <h1><img src="logo-wordmark.svg" width="380" height="84" alt="FactoryKit"></h1>
+      <p>The F stands for the workflow. The check belongs to the maintainer.</p>
+    </header>
+
+    <section class="split intro">
+      <figure>
+        <img src="logo-mark.svg" width="144" height="144" alt="Two separate shapes on a 64-unit grid">
+        <figcaption><strong>F</strong> &nbsp; Automated work<br><strong>Check</strong> &nbsp; Human approval</figcaption>
+      </figure>
+      <div>
+        <h2>The approval mark</h2>
+        <p>FactoryKit runs GitHub tasks through Hermes. The maintainer reviews the exact revision in Telegram before it can merge.</p>
+        <p>The arms of the F end at the same 45-degree angle as the check. At 16 pixels, two pixels of space still separate the shapes. You can spot the approval even in black and white.</p>
+      </div>
+    </section>
+
+    <section id="logos">
+      <h2>Logo downloads</h2>
+      <div class="grid">
+        <article class="wide">
+          <h3>Full logo</h3>
+          <div class="stage"><img src="logo-full.svg" width="560" height="108" alt="FactoryKit in white with a green check"></div>
+          <div class="files"><a download href="png/logo-full.png">PNG 1500 &times; 288</a><a download href="logo-full.svg">logo-full.svg</a></div>
+        </article>
+
+        <article class="wide">
+          <h3>Black logo</h3>
+          <div class="stage light"><img src="logo-black.svg" width="560" height="108" alt="FactoryKit in black on a white specimen"></div>
+          <div class="files"><a download href="png/logo-black.png">PNG 1500 &times; 288</a><a download href="logo-black.svg">logo-black.svg</a></div>
+        </article>
+
+        <article>
+          <h3>Mark</h3>
+          <div class="stage"><img src="logo-mark.svg" width="128" height="128" alt="FactoryKit approval mark"></div>
+          <div class="files"><a download href="png/logo-mark-512.png">PNG 512</a><a download href="logo-mark.svg">logo-mark.svg</a></div>
+        </article>
+
+        <article>
+          <h3>App icon</h3>
+          <div class="stage light"><img src="logo-icon.svg" width="128" height="128" alt="FactoryKit app icon on a rounded dark tile"></div>
+          <div class="files"><a download href="png/logo-icon-512.png">PNG 512</a><a download href="png/logo-icon-1024.png">PNG 1024</a><a download href="logo-icon.svg">logo-icon.svg</a></div>
+        </article>
+
+        <article>
+          <h3>Wordmark</h3>
+          <div class="stage"><img src="logo-wordmark.svg" width="280" height="62" alt="FactoryKit outlined wordmark"></div>
+          <div class="files"><a download href="png/logo-wordmark.png">PNG 720 &times; 160</a><a download href="logo-wordmark.svg">logo-wordmark.svg</a></div>
+        </article>
+
+        <article>
+          <h3>Favicon 16 &times; 16 px</h3>
+          <div class="stage"><img src="favicon.svg" width="64" height="64" alt="FactoryKit favicon at 64 pixels"></div>
+          <div class="files"><a download href="png/favicon-16.png">PNG 16</a><a download href="png/favicon-32.png">PNG 32</a><a download href="png/favicon-48.png">PNG 48</a><a download href="favicon.svg">favicon.svg</a></div>
+        </article>
+
+        <article class="wide">
+          <h3>White logo</h3>
+          <div class="stage"><img src="logo-white.svg" width="560" height="108" alt="FactoryKit in white for dark backgrounds"></div>
+          <div class="files"><a download href="png/logo-white.png">PNG 1500 &times; 288</a><a download href="logo-white.svg">logo-white.svg</a></div>
+        </article>
+      </div>
+    </section>
+
+    <section id="palette">
+      <h2>Color palette</h2>
+      <p>Use green for the approval check on dark surfaces. On a light page, use the black logo. Monochrome reproduction uses #000000 on light and #FFFFFF on dark.</p>
+      <div class="swatches">
+        <div><div class="swatch" style="background:#0A0A0A;color:#FAFAFA"><code>#0A0A0A</code></div><small>Base / dark background</small></div>
+        <div><div class="swatch" style="background:#111111;color:#FAFAFA"><code>#111111</code></div><small>Surface</small></div>
+        <div><div class="swatch" style="background:#262626;color:#FAFAFA"><code>#262626</code></div><small>Border</small></div>
+        <div><div class="swatch" style="background:#A1A1A1;color:#0A0A0A"><code>#A1A1A1</code></div><small>Muted text</small></div>
+        <div><div class="swatch" style="background:#FAFAFA;color:#0A0A0A"><code>#FAFAFA</code></div><small>Text / light background</small></div>
+        <div><div class="swatch" style="background:#00FF41;color:#0A0A0A"><code>#00FF41</code></div><small>Approval accent</small></div>
+      </div>
+    </section>
+
+    <section class="split">
+      <div>
+        <h2>Typography</h2>
+        <p>JetBrains Mono SemiBold (600) echoes the command line. The capital K separates the two words without a hyphen. Each letter is a path, so the logo needs no installed font.</p>
+        <small>JetBrainsMono-SemiBold.ttf &middot; SIL Open Font License 1.1</small>
+      </div>
+      <img src="logo-wordmark.svg" width="360" height="80" alt="FactoryKit">
+    </section>
+
+    <section id="code">
+      <h2>Developer reference</h2>
+      <div class="split">
+        <div>
+          <h3>Tailwind colors</h3>
+          <pre><code>colors: {
+  brand: {
+    primary: <span>'#0A0A0A'</span>,
+    surface: <span>'#111111'</span>,
+    border: <span>'#262626'</span>,
+    muted: <span>'#A1A1A1'</span>,
+    text: <span>'#FAFAFA'</span>,
+    accent: <span>'#00FF41'</span>,
+  },
+}</code></pre>
+        </div>
+        <div>
+          <h3>Asset files</h3>
+          <ul class="tree">
+            <li><a href="logo-mark.svg"><code>logo-mark.svg</code></a><span>approval mark</span></li>
+            <li><a href="logo-full.svg"><code>logo-full.svg</code></a><span>color lockup</span></li>
+            <li><a href="logo-white.svg"><code>logo-white.svg</code></a><span>white lockup</span></li>
+            <li><a href="logo-black.svg"><code>logo-black.svg</code></a><span>black lockup</span></li>
+            <li><a href="logo-icon.svg"><code>logo-icon.svg</code></a><span>app icon</span></li>
+            <li><a href="logo-wordmark.svg"><code>logo-wordmark.svg</code></a><span>outlined wordmark</span></li>
+            <li><a href="favicon.svg"><code>favicon.svg</code></a><span>browser favicon</span></li>
+            <li>
+              <code>png/</code><span>raster exports</span>
+              <ul>
+                <li><a href="png/logo-icon-512.png"><code>logo-icon-512.png</code></a><span>app icon 512 px</span></li>
+                <li><a href="png/logo-icon-1024.png"><code>logo-icon-1024.png</code></a><span>app icon 1024 px</span></li>
+                <li><a href="png/logo-mark-512.png"><code>logo-mark-512.png</code></a><span>mark 512 px</span></li>
+                <li><a href="png/logo-full.png"><code>logo-full.png</code></a><span>color lockup 1500 px wide</span></li>
+                <li><a href="png/logo-white.png"><code>logo-white.png</code></a><span>white lockup 1500 px wide</span></li>
+                <li><a href="png/logo-black.png"><code>logo-black.png</code></a><span>black lockup 1500 px wide</span></li>
+                <li><a href="png/logo-wordmark.png"><code>logo-wordmark.png</code></a><span>wordmark 720 px wide</span></li>
+                <li><a href="png/favicon-16.png"><code>favicon-16.png</code></a><span>favicon 16 px</span></li>
+                <li><a href="png/favicon-32.png"><code>favicon-32.png</code></a><span>favicon 32 px</span></li>
+                <li><a href="png/favicon-48.png"><code>favicon-48.png</code></a><span>favicon 48 px</span></li>
+              </ul>
+            </li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer>FactoryKit &middot; Brand identity <span>Luong NGUYEN</span></footer>
+</body>
+</html>
