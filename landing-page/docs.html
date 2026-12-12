@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Docs: getting started | factory-kit</title>
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="site.css">
+    <script src="copy.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a href="index.html"><img width="156" height="30" src="assets/logo-full.svg" alt="FactoryKit"></a>
+        <nav aria-label="Main">
+          <a href="index.html#how">How it works</a>
+          <a href="index.html#faq">FAQ</a>
+          <a href="docs.html" aria-current="page">Docs</a>
+          <a href="https://github.com/luongnv89/factory-kit">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="wrap docs-layout">
+        <nav class="docs-toc" aria-label="Contents">
+          <a href="#prompt">Set up with an agent</a>
+          <a href="#requirements">Requirements</a>
+          <a href="#install">Install</a>
+          <a href="#configure">Configure</a>
+          <a href="#first-run">First run</a>
+          <a href="#commands">Commands</a>
+          <a href="#troubleshooting">Troubleshooting</a>
+          <a href="#uninstall">Uninstall</a>
+        </nav>
+        <div class="docs-main">
+          <h1>Docs: getting started</h1>
+          <p class="kicker">Product/Service: factory-kit</p>
+          <section id="prompt">
+            <h2>Set up with an agent</h2>
+            <p>Open the target repository in a coding agent with shell and file access. Paste the prompt below. You handle sign-ins and approve the plan. The agent checks the result and reports what still needs your attention.</p>
+            <div class="cmd-bar">
+              <button type="button" class="copy" data-copy="setup-prompt" aria-describedby="prompt-status" hidden>Copy setup prompt</button>
+              <span class="copy-status" id="prompt-status" aria-live="polite"></span>
+            </div>
+            <details class="prompt">
+              <summary>Read the full prompt</summary>
+              <pre><code id="setup-prompt">Set up factory-kit for the GitHub repository open here. Work through live readiness and a read-only status check. Do not start work on issues.
+
+1. Save the target Git root as REPO before changing directories. Check its origin, upstream, working tree and existing setup. Preserve all work. Stop for an ambiguous target, local changes, unpushed commits or sync conflicts. For an existing installation, locate its actual state and inspect setup status first. Do not overwrite or migrate it.
+
+2. Reuse a trusted factory-kit checkout or clone https://github.com/luongnv89/factory-kit.git outside REPO. From that checkout read skills/factory-setup/SKILL.md, its references/state.md, docs/recipes/support-matrix.md and docs/recipes/installation.md. Use python3 -m factory_kit.setup and python3 -m factory_kit.run from the checkout. No installed agent skill is required.
+
+3. Check the tested tools, scoped GitHub login, repository node ID, protected branch, CI checks, Hermes worker profiles, model access and pinned skills. Infer non-secret settings from the project. Batch missing decisions and sign-ins into one request where possible. Never ask for or display secret values. Ask before installing tools or changing permissions, CI, integrations or remote settings. For an existing installation, skip planning and apply. Only with my permission, a ledger that owns .factory-kit.yml and no open migration, refresh live readiness against that same state and continue to step 7. Otherwise report the next safe step and stop.
+
+4. For a new setup, use the self-ignored STATE=$REPO/.factory-kit layout in references/state.md. Prepare a separate candidate from docs/examples/template.factory-kit.yml. Replace all placeholders. Use secret references, operator-cli approvals and the project's actual checks. Offer execution opt-in as part of plan review, leaving it off unless I explicitly authorize it before you finalize the plan. Sync the clean target as documented just before planning. Run plan with --repo, --state-dir, --manifest and --out. Stop on conflicts or a non-appliable plan.
+
+5. Show the plan path, full plan_digest, proposed manifest, entries, preserved files, CI inventory and conflicts. Wait for me to accept that exact digest and supply the operator identity. Never self-approve. If inputs or digest change, re-plan and ask again. Do not sync between plan and apply.
+
+6. Only after acceptance, apply the unchanged plan with --accepted-by. Pass the same per-repo --state and --registrations to apply and readiness. Check outcome, effective_diff and preserved.violations. Stop on unexpected changes or partial results. Run live readiness with --repo-name set to the target owner/name. Never use --readings. Read back setup status and ownership.
+
+7. Require verdict ready, dispatch allowed, setup_enabled true and registration.status enabled. If any check fails, list blocker codes, remedies and the next safe command. Otherwise run read-only driver status with --state-dir before status. Report changed paths, execution opt-in, verified integrations and outstanding recorded-intent items separately. Do not claim an intent is a live webhook. Do not commit, push, schedule, dispatch, approve a merge or merge.</code></pre>
+            </details>
+          </section>
+          <section id="requirements">
+            <h2>Requirements</h2>
+            <p>Use a clean GitHub checkout with a protected base branch. The tested host used macOS 27.0.0 on arm64, Python 3.14.7, Git 2.55.0 and GitHub CLI 2.100.0 with a scoped login. Readiness also accepts Linux.</p>
+            <p>Use Hermes 0.21.5 or later, a <code>hermes-kanban</code> worker, authenticated role models, <code>issue-resolver</code> 0.20.0 and <code>issue-pr-review</code> 2.8.0. Check the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/support-matrix.md">support matrix</a> before changing your environment.</p>
+          </section>
+          <section id="install">
+            <h2>Install</h2>
+            <p>For manual setup, start in the target repository. Save these paths in your Bash session.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-install" aria-describedby="install-status" hidden>Copy commands</button>
+                <span class="copy-status" id="install-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-install">REPO="$(git rev-parse --show-toplevel)"
+STATE="$REPO/.factory-kit"
+ST=(--state "$STATE/setup-state.json" --registrations "$STATE/registrations.json")</code></pre>
+            </div>
+            <p>In the same session, switch to a directory outside the target repository before cloning the kit.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-clone" aria-describedby="clone-status" hidden>Copy commands</button>
+                <span class="copy-status" id="clone-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-clone">git clone https://github.com/luongnv89/factory-kit.git
+cd factory-kit
+python3 -m factory_kit.setup --help
+python3 -m factory_kit.run --help</code></pre>
+            </div>
+          </section>
+          <section id="configure">
+            <h2>Configure</h2>
+            <p>Follow the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/references/state.md">state layout</a> to create the ignored state directory. Copy the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/examples/template.factory-kit.yml">manifest template</a> to a separate candidate file. Replace all placeholders, including the repository node ID, maintainer login, role models, test command and CI job names.</p>
+            <ul>
+              <li><code>authorization.execution_opt_in</code> starts at <code>false</code>. Enable it only by explicit choice. Issue selection still requires authorization.</li>
+              <li><code>verification.required_checks.contexts</code> must match protected checks. The template includes Gitleaks, Semgrep and OSV-Scanner.</li>
+              <li><code>secrets.webhook_signing_key</code> refers to <code>env:FACTORY_KIT_WEBHOOK_SECRET</code>. Keep the value out of the manifest and chat.</li>
+              <li><code>endpoint.preview.provider</code> defaults to <code>none</code> in the template. <code>endpoint.merge.approval_channels</code> uses <code>[operator-cli]</code>.</li>
+            </ul>
+          </section>
+          <section id="first-run">
+            <h2>First run</h2>
+            <p>Sync the clean target using the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/SKILL.md">setup procedure</a>. Replace the candidate path, then inspect the plan.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-plan" aria-describedby="plan-status" hidden>Copy command</button>
+                <span class="copy-status" id="plan-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-plan">python3 -m factory_kit.setup plan --repo "$REPO" --state-dir "$STATE" \
+  --manifest /path/to/candidate.factory-kit.yml --out "$STATE/plan.json"</code></pre>
+            </div>
+            <p>Stop unless <code>appliable</code> is true. Review the exact digest and manifest. Only after acceptance, set <code>OPERATOR</code> to the accepting person’s identity and <code>REPO_NAME</code> to the target’s <code>owner/name</code>.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-apply" aria-describedby="apply-status" hidden>Copy command</button>
+                <span class="copy-status" id="apply-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-apply">python3 -m factory_kit.setup apply --repo "$REPO" --plan "$STATE/plan.json" \
+  --accepted-by "${OPERATOR:?Set the accepting operator}" "${ST[@]}"</code></pre>
+            </div>
+            <p>Check for <code>applied</code> or <code>idempotent</code>, an empty <code>effective_diff</code> and no unexpected preservation violations. A <code>recorded-intent</code> is not confirmation that a remote service changed.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-readiness" aria-describedby="readiness-status" hidden>Copy commands</button>
+                <span class="copy-status" id="readiness-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-readiness">python3 -m factory_kit.setup readiness --repo "$REPO" \
+  --repo-name "${REPO_NAME:?Set the target owner/name}" "${ST[@]}"
+python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.json"</code></pre>
+            </div>
+            <p>Look for <code>verdict: ready</code>, <code>dispatch: allowed</code>, <code>setup_enabled: true</code> and <code>registration.status: enabled</code> in readiness. Confirm ownership of <code>.factory-kit.yml</code> in setup status. <code>--readings</code> replays recorded evidence and writes the verdict; never use it on live state.</p>
+          </section>
+          <section id="commands">
+            <h2>Commands</h2>
+            <p>Check work without starting the driver:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-status" aria-describedby="status-status" hidden>Copy command</button>
+                <span class="copy-status" id="status-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-status">python3 -m factory_kit.run --state-dir "$STATE" status --repo "$REPO"</code></pre>
+            </div>
+            <p>After verifying live integrations and authorizing execution, you can run one foreground pass. It can dispatch work. Pause any scheduled driver first.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-watch" aria-describedby="watch-status" hidden>Copy command</button>
+                <span class="copy-status" id="watch-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-watch">python3 -m factory_kit.run --state-dir "$STATE" watch --repo "$REPO" --interval 1 --max-passes 1</code></pre>
+            </div>
+          </section>
+          <section id="troubleshooting">
+            <h2>Troubleshooting</h2>
+            <ul>
+              <li><code>base-unprotected</code> or <code>verification-contract-unmet</code>: compare branch protection with the manifest’s required checks. Resolve the mismatch before rerunning readiness.</li>
+              <li><code>skill-version-mismatch</code>: match the installed skill revisions to the approved pins.</li>
+              <li><code>driver-already-running</code>: wait for the active driver to exit or pause its schedule.</li>
+            </ul>
+          </section>
+          <section id="uninstall">
+            <h2>Uninstall</h2>
+            <p>Use <code>uninstall</code> to produce a removal plan. Review it and choose <code>retain</code>, <code>export</code> or <code>delete</code> for history before accepting <code>remove</code>. Pass the same state paths and <code>--intake-db "$STATE/intake.db"</code> to both commands. <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/references/lifecycle.md">Read the removal procedure</a>.</p>
+          </section>
+        </div>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">factory-kit</a>
+        <nav aria-label="Footer">
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="changelog.html">Changelog</a>
+          <a href="docs.html" aria-current="page">Docs</a>
+          <a href="about.html">About</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

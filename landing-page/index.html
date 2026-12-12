@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Turn GitHub issues into reviewed pull requests | factory-kit</title>
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="site.css">
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a href="index.html"><img width="156" height="30" src="assets/logo-full.svg" alt="FactoryKit"></a>
+        <nav aria-label="Main">
+          <a href="index.html#how">How it works</a>
+          <a href="index.html#faq">FAQ</a>
+          <a href="docs.html">Docs</a>
+          <a href="https://github.com/luongnv89/factory-kit">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="wrap">
+        <section class="hero">
+          <div>
+            <h1>Turn GitHub issues into reviewed pull requests.</h1>
+            <p class="lede">After an agent pushes a fix, you still have to match the review, CI results and preview to the latest commit. With factory-kit, Hermes runs the work and you decide which commit can merge.</p>
+            <div class="hero-actions">
+              <a class="button" href="docs.html#prompt">Get the setup prompt</a>
+              <a class="ext" href="https://github.com/luongnv89/factory-kit">View on GitHub</a>
+            </div>
+          </div>
+          <figure class="trace" role="img" aria-label="Issue #3 became PR #10. The operator approved commit 3a7356402b21 after checks and a Pages preview, and the preview was removed after merge.">
+            <figcaption class="trace-caption">
+              <span class="rec">Recorded demo</span>
+              <span>factory-kit-website · 6 October 2026 · 0.1.0</span>
+            </figcaption>
+            <div class="stages-wrap">
+              <div class="branchlines">
+                <svg viewBox="0 0 36 100" preserveAspectRatio="none" aria-hidden="true">
+                  <path d="M18,18.3 C27,20.3 27,24 27,27.9 L27,78 C27,81.5 24,84 18,85.6"/>
+                </svg>
+              </div>
+              <ol class="stages">
+                <li>
+                  <span class="rail"><span class="node"></span></span>
+                  <span class="stage-name">Issue #3</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node"></span></span>
+                  <span class="stage-name">Implementation</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node node-branch"></span></span>
+                  <span class="stage-name">Independent review</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node"></span></span>
+                  <span class="stage-name">PR #10</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node node-ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2,6.5 L4.8,9 L10,3"/></svg></span></span>
+                  <span class="stage-name">Required checks</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node"></span></span>
+                  <span class="stage-name">Pages preview</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node node-ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2,6.5 L4.8,9 L10,3"/></svg></span></span>
+                  <span class="stage-name">Smoke test</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node node-ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2,6.5 L4.8,9 L10,3"/></svg></span></span>
+                  <span class="stage-name">Operator approval</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node node-ok"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2,6.5 L4.8,9 L10,3"/></svg></span></span>
+                  <span class="stage-name">Squash merge</span>
+                </li>
+                <li>
+                  <span class="rail"><span class="node"></span></span>
+                  <span class="stage-name">Preview removed</span>
+                </li>
+              </ol>
+            </div>
+            <div class="trace-meta">
+              <span>Verified commit: <strong>3a7356402b21</strong></span>
+              <span>Merged: <strong>09:31:44 UTC</strong></span>
+            </div>
+          </figure>
+        </section>
+      </div>
+      <div class="trust">
+        <div class="wrap">
+          <span class="num">8</span>
+          <p>human-approved merges on the factory-kit website. <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/support-matrix.md#exercised-live--dogfood-run-2026-10-06">See the run log</a></p>
+        </div>
+      </div>
+      <div class="wrap">
+        <section class="blk">
+          <div class="pair">
+            <div>
+              <h2>The PR changes after review.</h2>
+              <ul class="real">
+                <li>You review the diff. The agent pushes a follow-up fix.</li>
+                <li>You open the preview from the first commit.</li>
+                <li>You see a green check but still need to match it to the new revision.</li>
+              </ul>
+            </div>
+            <div>
+              <h2>Now you have two versions to reconcile.</h2>
+              <ul class="real">
+                <li>You repeat the smoke test to see which build you opened.</li>
+                <li>The reviewer has to reconstruct what changed since the last pass.</li>
+                <li>An approval for the old commit can look like permission to merge the new one.</li>
+              </ul>
+            </div>
+          </div>
+        </section>
+        <section class="blk">
+          <div class="split">
+            <h2>Tie approval to the commit you checked.</h2>
+            <ul class="real">
+              <li><strong>Separate implementation from review.</strong> A second Hermes session reviews the proposed change.</li>
+              <li><strong>Keep your CI in charge.</strong> You name the required GitHub checks. A missing result blocks verification.</li>
+              <li><strong>Catch stale previews.</strong> If the smoke test expires, the driver runs it again and requests fresh approval.</li>
+              <li>Your approval works once. Before a squash merge, factory-kit checks that the PR still points to the verified commit.</li>
+            </ul>
+          </div>
+        </section>
+        <section class="blk" id="how">
+          <div class="split">
+            <h2>How it works</h2>
+            <div>
+              <ol class="steps">
+                <li><strong>Review the setup plan.</strong> Ask your agent to inspect the repository and show the proposed manifest before you accept it.</li>
+                <li><strong>Choose an issue.</strong> After live readiness passes and execution is enabled, an authorized maintainer adds the <code>factory-kit</code> label.</li>
+                <li><strong>Decide what merges.</strong> Inspect the PR, checks and any configured preview. Approve or reject the request from the operator CLI.</li>
+              </ol>
+              <div class="cta-row">
+                <a class="button" href="docs.html">Read the setup guide</a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
+      <section class="proof">
+        <div class="wrap">
+          <h2>What ran on the project’s own website</h2>
+          <p>On 6 October 2026, the operator approved eight pull requests with factory-kit 0.1.0. Each had a GitHub Pages preview and a smoke test. The run predates the 0.2.0b1 beta.</p>
+          <p><mark>[proof needed — maintainer quote, name, role and organization]</mark></p>
+        </div>
+      </section>
+      <div class="wrap">
+        <section class="blk" id="faq">
+          <h2>FAQ</h2>
+          <details class="faq">
+            <summary>Can my coding agent set this up?</summary>
+            <p>Yes, if it can read files and run shell commands. You still need to sign in where required and accept the exact setup plan.</p>
+          </details>
+          <details class="faq">
+            <summary>Can I use that agent instead of Hermes?</summary>
+            <p>No. The supported worker is <code>hermes-kanban</code>, even if another agent helps with setup.</p>
+          </details>
+          <details class="faq">
+            <summary>Will setup rewrite my CI?</summary>
+            <p>No. The default plan inventories existing workflows and preserves them. You may need to configure missing checks separately.</p>
+          </details>
+          <details class="faq">
+            <summary>Do I need a preview site?</summary>
+            <p>No. Set <code>endpoint.preview.provider</code> to <code>none</code> for a project without a preview.</p>
+          </details>
+          <details class="faq">
+            <summary>Can I approve a merge by replying to Telegram?</summary>
+            <p>No. The beta sends optional notifications. Use the operator CLI for the setup shown here.</p>
+          </details>
+          <details class="faq">
+            <summary>Can I leave the beta running in production?</summary>
+            <p>No. The source-checkout beta is for evaluation, with one active task and human approval before merge.</p>
+          </details>
+        </section>
+        <section class="final">
+          <h2>See what would change in your repository.</h2>
+          <p>Stop after the plan to inspect the proposed changes without applying the manifest.</p>
+          <div class="cta-row">
+            <a class="button" href="docs.html#prompt">Get the setup prompt</a>
+          </div>
+        </section>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">factory-kit</a>
+        <nav aria-label="Footer">
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="changelog.html">Changelog</a>
+          <a href="docs.html">Docs</a>
+          <a href="about.html">About</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>
