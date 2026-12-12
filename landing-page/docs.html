@@ -1,0 +1,519 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>FactoryKit operator guide | factory-kit</title>
+    <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="site.css">
+    <script src="copy.js" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a href="index.html"><img width="156" height="30" src="assets/logo-full.svg" alt="FactoryKit"></a>
+        <nav aria-label="Main">
+          <a href="index.html#how">How it works</a>
+          <a href="index.html#faq">FAQ</a>
+          <a href="docs.html" aria-current="page">Docs</a>
+          <a href="https://github.com/luongnv89/factory-kit">GitHub</a>
+        </nav>
+      </div>
+    </header>
+    <main id="main">
+      <div class="wrap docs-layout">
+        <nav class="docs-toc" id="contents" aria-label="Contents">
+          <a href="#prompt">Set up with an agent</a>
+          <a href="#requirements">Requirements</a>
+          <a href="#install">Install</a>
+          <a href="#configure">Configure</a>
+          <a href="#first-run">First run</a>
+          <a href="#architecture">Architecture</a>
+          <a href="#workflow">How an issue reaches merge</a>
+          <a href="#commands">Commands</a>
+          <a href="#approvals">Approvals</a>
+          <a href="#configuration">Manifest reference</a>
+          <a href="#troubleshooting">Troubleshooting</a>
+          <a href="#uninstall">Uninstall</a>
+        </nav>
+        <div class="docs-main">
+          <h1>FactoryKit operator guide</h1>
+          <p class="kicker">Source-checkout beta · 0.2.0b1</p>
+          <section id="prompt">
+            <h2>Set up with an agent</h2>
+            <p>Open the target repository in a coding agent with shell and file access. Paste the prompt below. You handle sign-ins and approve the plan. The agent checks the result and reports what still needs your attention.</p>
+            <div class="cmd-bar">
+              <button type="button" class="copy" data-copy="setup-prompt" aria-describedby="prompt-status" hidden>Copy setup prompt</button>
+              <span class="copy-status" id="prompt-status" aria-live="polite"></span>
+            </div>
+            <details class="prompt">
+              <summary>Read the full prompt</summary>
+              <pre><code id="setup-prompt">Set up factory-kit for the GitHub repository open here. Work through live readiness and a read-only status check. Do not start work on issues.
+
+1. Save the target Git root as REPO before changing directories. Check its origin, upstream, working tree and existing setup. Preserve all work. Stop for an ambiguous target, local changes, unpushed commits or sync conflicts. For an existing installation, locate its actual state and inspect setup status first. Do not overwrite or migrate it.
+
+2. Reuse a trusted factory-kit checkout or clone https://github.com/luongnv89/factory-kit.git outside REPO. From that checkout read skills/factory-setup/SKILL.md, its references/state.md, docs/recipes/support-matrix.md and docs/recipes/installation.md. Use python3 -m factory_kit.setup and python3 -m factory_kit.run from the checkout. No installed agent skill is required.
+
+3. Check the tested tools, scoped GitHub login, repository node ID, protected branch, CI checks, Hermes worker profiles, model access and pinned skills. Infer non-secret settings from the project. Batch missing decisions and sign-ins into one request where possible. Never ask for or display secret values. Ask before installing tools or changing permissions, CI, integrations or remote settings. For an existing installation, skip planning and apply. Only with my permission, a ledger that owns .factory-kit.yml and no open migration, refresh live readiness against that same state and continue to step 7. Otherwise report the next safe step and stop.
+
+4. For a new setup, use the self-ignored STATE=$REPO/.factory-kit layout in references/state.md. Prepare a separate candidate from docs/examples/template.factory-kit.yml. Replace all placeholders. Use secret references, operator-cli approvals and the project's actual checks. Offer execution opt-in as part of plan review, leaving it off unless I explicitly authorize it before you finalize the plan. Sync the clean target as documented just before planning. Run plan with --repo, --state-dir, --manifest and --out. Stop on conflicts or a non-appliable plan.
+
+5. Show the plan path, full plan_digest, proposed manifest, entries, preserved files, CI inventory and conflicts. Wait for me to accept that exact digest and supply the operator identity. Never self-approve. If inputs or digest change, re-plan and ask again. Do not sync between plan and apply.
+
+6. Only after acceptance, apply the unchanged plan with --accepted-by. Pass the same per-repo --state and --registrations to apply and readiness. Check outcome, effective_diff and preserved.violations. Stop on unexpected changes or partial results. Run live readiness with --repo-name set to the target owner/name. Never use --readings. Read back setup status and ownership.
+
+7. Require verdict ready, dispatch allowed, setup_enabled true and registration.status enabled. If any check fails, list blocker codes, remedies and the next safe command. Otherwise run read-only driver status with --state-dir before status. Report changed paths, execution opt-in, verified integrations and outstanding recorded-intent items separately. Do not claim an intent is a live webhook. Do not commit, push, schedule, dispatch, approve a merge or merge.</code></pre>
+            </details>
+            <p>For a manual setup, start with <a href="#requirements">Requirements</a>. To see what the agent configures, read <a href="#architecture">Architecture</a> or jump to the <a href="#configuration">manifest reference</a>.</p>
+          </section>
+          <section id="requirements">
+            <h2>Requirements</h2>
+            <p>Use a clean GitHub checkout with a protected base branch. The tested host used macOS 27.0.0 on arm64, Python 3.14.7, Git 2.55.0 and GitHub CLI 2.100.0 with a scoped login. Readiness also accepts Linux.</p>
+            <p>Use Hermes 0.21.5 or later, a <code>hermes-kanban</code> worker, authenticated role models, <code>issue-resolver</code> 0.20.0 and <code>issue-pr-review</code> 2.8.0. Check the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/support-matrix.md">support matrix</a> before changing your environment.</p>
+          </section>
+          <section id="install">
+            <h2>Install</h2>
+            <p>For manual setup, start in the target repository. Save these paths in your Bash session.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-install" aria-describedby="install-status" hidden>Copy commands</button>
+                <span class="copy-status" id="install-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-install">REPO="$(git rev-parse --show-toplevel)"
+STATE="$REPO/.factory-kit"
+ST=(--state "$STATE/setup-state.json" --registrations "$STATE/registrations.json")</code></pre>
+            </div>
+            <p>In the same session, switch to a directory outside the target repository before cloning the kit.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-clone" aria-describedby="clone-status" hidden>Copy commands</button>
+                <span class="copy-status" id="clone-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-clone">git clone https://github.com/luongnv89/factory-kit.git
+cd factory-kit
+python3 -m factory_kit.setup --help
+python3 -m factory_kit.run --help</code></pre>
+            </div>
+          </section>
+          <section id="configure">
+            <h2>Configure</h2>
+            <p>Follow the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/references/state.md">state layout</a> to create the ignored state directory. Copy the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/examples/template.factory-kit.yml">manifest template</a> to a separate candidate file. Replace all placeholders, including the repository node ID, maintainer login, role models, test command and CI job names. The <a href="#configuration">manifest reference</a> covers the main settings and defaults.</p>
+            <ul>
+              <li><code>authorization.execution_opt_in</code> starts at <code>false</code>. Enable it only by explicit choice. Issue selection still requires authorization.</li>
+              <li><code>verification.required_checks.contexts</code> must match protected checks. The template includes Gitleaks, Semgrep and OSV-Scanner.</li>
+              <li><code>secrets.webhook_signing_key</code> refers to <code>env:FACTORY_KIT_WEBHOOK_SECRET</code>. Keep the value out of the manifest and chat.</li>
+              <li><code>endpoint.preview.provider</code> defaults to <code>none</code> in the template. <code>endpoint.merge.approval_channels</code> uses <code>[operator-cli]</code>.</li>
+            </ul>
+          </section>
+          <section id="first-run">
+            <h2>First run</h2>
+            <p>Sync the clean target using the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/SKILL.md">setup procedure</a>. Replace the candidate path, then inspect the plan.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-plan" aria-describedby="plan-status" hidden>Copy command</button>
+                <span class="copy-status" id="plan-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-plan">python3 -m factory_kit.setup plan --repo "$REPO" --state-dir "$STATE" \
+  --manifest /path/to/candidate.factory-kit.yml --out "$STATE/plan.json"</code></pre>
+            </div>
+            <p>Stop unless <code>appliable</code> is true. Review the exact digest and manifest. Only after acceptance, set <code>OPERATOR</code> to the accepting person’s identity and <code>REPO_NAME</code> to the target’s <code>owner/name</code>.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-apply" aria-describedby="apply-status" hidden>Copy command</button>
+                <span class="copy-status" id="apply-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-apply">python3 -m factory_kit.setup apply --repo "$REPO" --plan "$STATE/plan.json" \
+  --accepted-by "${OPERATOR:?Set the accepting operator}" "${ST[@]}"</code></pre>
+            </div>
+            <p>Check for <code>applied</code> or <code>idempotent</code>, an empty <code>effective_diff</code> and no unexpected preservation violations. A <code>recorded-intent</code> is not confirmation that a remote service changed.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-readiness" aria-describedby="readiness-status" hidden>Copy commands</button>
+                <span class="copy-status" id="readiness-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-readiness">python3 -m factory_kit.setup readiness --repo "$REPO" \
+  --repo-name "${REPO_NAME:?Set the target owner/name}" "${ST[@]}"
+python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.json"</code></pre>
+            </div>
+            <p>Look for <code>verdict: ready</code>, <code>dispatch: allowed</code>, <code>setup_enabled: true</code> and <code>registration.status: enabled</code> in readiness. Confirm ownership of <code>.factory-kit.yml</code> in setup status. <code>--readings</code> replays recorded evidence and writes the verdict; never use it on live state.</p>
+            <figure class="guide-diagram">
+              <p class="diagram-hint">Scroll sideways to read the full diagram.</p>
+              <a href="assets/diagrams/setup.svg" aria-label="Open full-size setup review diagram"><img width="645" height="904" src="assets/diagrams/setup.svg" alt="A conflicting plan goes back for revision. Only an accepted plan reaches apply, and failed readiness denies dispatch." loading="lazy"></a>
+              <figcaption>Review before apply. Check live readiness before dispatch. <a href="assets/diagrams/setup.svg">Open full size</a> · <a href="assets/diagrams/setup.mmd" download>Mermaid source</a></figcaption>
+            </figure>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="architecture">
+            <h2>Architecture</h2>
+            <p>Run factory-kit from a source checkout on the operator host. Keep that checkout separate from the target repository. The agent that helps you set up the project does not replace the Hermes worker.</p>
+            <figure class="guide-diagram">
+              <p class="diagram-hint">Scroll sideways to read the full diagram.</p>
+              <a href="assets/diagrams/architecture.svg" aria-label="Open full-size architecture diagram"><img width="550" height="695" src="assets/diagrams/architecture.svg" alt="The driver coordinates GitHub, local state, separate Hermes sessions and operator approval." loading="lazy"></a>
+              <figcaption>The operator host coordinates one repository. <a href="assets/diagrams/architecture.svg">Open full size</a> · <a href="assets/diagrams/architecture.mmd" download>Mermaid source</a></figcaption>
+            </figure>
+            <p>Mermaid diagrams rendered with <a href="https://github.com/obsidianmd/pele">Pele</a>.</p>
+            <dl>
+              <dt>Setup CLI</dt>
+              <dd><code>factory_kit.setup</code> compares the candidate manifest with the target, records acceptance and probes live prerequisites. The target’s own CI remains authoritative.</dd>
+              <dt>Run driver</dt>
+              <dd><code>factory_kit.run</code> reconciles GitHub with local records. It advances existing work before it dispatches a new issue. The supported configuration runs one active task on one host.</dd>
+              <dt>Hermes Kanban</dt>
+              <dd>The implementation worker edits an isolated workspace. A separate review session evaluates that commit. The driver publishes the change and checks the evidence. An authorized operator decides whether to merge.</dd>
+              <dt>GitHub and previews</dt>
+              <dd>GitHub supplies the issue, PR head, base and required check results. A configured provider publishes a preview of the verified head. Telegram can send notices to allowed chats; chat replies are not operator CLI decisions.</dd>
+            </dl>
+            <h3>Where state lives</h3>
+            <p><code>$REPO/.factory-kit.yml</code> is the reviewed policy. <code>.gitissue.yml</code> keeps the project’s IDD settings. The instructions here put local state in <code>$STATE</code> under the target, outside version control. Without explicit paths, the CLI uses <code>~/.hermes/factory-kit/</code> for the default profile. Do not mix the two layouts.</p>
+            <dl>
+              <dt><code>setup-state.json</code></dt>
+              <dd>Ownership, setup events, remote-effect intents and migration checkpoints.</dd>
+              <dt><code>registrations.json</code></dt>
+              <dd>Repository identity, authorized configuration and readiness. Registration alone does not authorize an issue.</dd>
+              <dt><code>intake.db</code></dt>
+              <dd>SQLite history for work, attempts, approvals and pending remote actions. Hermes owns its own <code>kanban.db</code>.</dd>
+              <dt><code>run.lock</code>, <code>flows/</code>, <code>workspaces/</code></dt>
+              <dd>Single-driver lock, pinned base-flow cache and worker checkouts.</dd>
+            </dl>
+            <p>Read the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/ARCHITECTURE.md">architecture document</a> and the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/references/state.md">state layout reference</a> for the full model.</p>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="workflow">
+            <h2>How an issue reaches merge</h2>
+            <figure class="guide-diagram">
+              <p class="diagram-hint">Scroll sideways to read the full diagram.</p>
+              <a href="assets/diagrams/workflow.svg" aria-label="Open full-size workflow diagram"><img width="592" height="657" src="assets/diagrams/workflow.svg" alt="A maintainer labels an issue. Two Hermes sessions implement and review it. The driver publishes the PR and checks the approved revision before merging." loading="lazy"></a>
+              <figcaption>One opted-in issue, across multiple driver passes. <a href="assets/diagrams/workflow.svg">Open full size</a> · <a href="assets/diagrams/workflow.mmd" download>Mermaid source</a></figcaption>
+            </figure>
+            <ol class="steps">
+              <li><strong>Opt in.</strong> Set <code>authorization.execution_opt_in</code> to <code>true</code> in the reviewed candidate. For an existing installation, use the <a href="#setup-commands">upgrade procedure</a>. Once live readiness passes, an authorized maintainer labels the issue <code>factory-kit</code>. A webhook delivery alone does not grant execution rights.</li>
+              <li><strong>Reconcile and claim.</strong> The driver checks GitHub against its records, then marks claimed work <code>agent:working</code> by default. Optional triage can hold an issue for confirmation. An optional planning stage can require a separate plan decision.</li>
+              <li><strong>Implement and review.</strong> A second session checks the proposed commit against the issue and any recorded plan. Changes requested can lead to another attempt. If the attempt budget runs out, work parks for an operator.</li>
+              <li><strong>Verify.</strong> The driver publishes the PR and waits for the configured checks on its current head. With previews enabled, it also verifies the deployed revision and smoke result. <code>provider: none</code> skips deployment, not review or approval.</li>
+              <li><strong>Decide.</strong> Inspect the PR and any preview. Approve the current request or reject it. A stage gate can add a decision but never replaces merge approval.</li>
+              <li><strong>Confirm.</strong> On the next pass after CLI approval, the driver rechecks the evidence, requests a squash merge against the expected head and reads the result from GitHub. It cleans up the preview after merge.</li>
+            </ol>
+            <p>After an interruption, inspect status first. The driver reconciles pending writes with remote state before retrying. An ambiguous result can park work rather than publish a second PR.</p>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="commands">
+            <h2>Commands</h2>
+            <p>Run setup and driver examples in the kit checkout, in the Bash session from <a href="#install">Install</a>. <code>REPO</code> points to the target project. <code>STATE</code> and the <code>ST</code> array keep commands on the same ledger. Select a driver state directory before the subcommand and supply <code>--repo</code> after it.</p>
+            <p>Jump to <a href="#driver-commands">Driver commands</a>, <a href="#setup-commands">Setup commands</a> or <a href="#test-guard">Test guard</a>.</p>
+            <p>Check work without starting the driver:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-status" aria-describedby="status-status" hidden>Copy command</button>
+                <span class="copy-status" id="status-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-status">python3 -m factory_kit.run --state-dir "$STATE" status --repo "$REPO"</code></pre>
+            </div>
+            <p>After verifying live integrations and authorizing execution, you can run one foreground pass. It can dispatch work. Pause any scheduled driver first.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-watch" aria-describedby="watch-status" hidden>Copy command</button>
+                <span class="copy-status" id="watch-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-watch">python3 -m factory_kit.run --state-dir "$STATE" watch --repo "$REPO" --interval 1 --max-passes 1</code></pre>
+            </div>
+            <h3 id="driver-commands">Driver commands</h3>
+            <p>Inspect the same status as JSON when you need per-work details:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-status-json" aria-describedby="status-json-status" hidden>Copy command</button>
+                <span class="copy-status" id="status-json-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-status-json">python3 -m factory_kit.run --state-dir "$STATE" status --repo "$REPO" --json</code></pre>
+            </div>
+            <p>Run a single live pass once execution is authorized and no other driver is active:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-tick" aria-describedby="tick-status" hidden>Copy command</button>
+                <span class="copy-status" id="tick-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-tick">python3 -m factory_kit.run --state-dir "$STATE" tick --repo "$REPO" --json</code></pre>
+            </div>
+            <p>Authorize a fresh generation for parked work after fixing its cause:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-retry" aria-describedby="retry-status" hidden>Copy command</button>
+                <span class="copy-status" id="retry-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-retry">python3 -m factory_kit.run --state-dir "$STATE" retry --repo "$REPO" --issue "${ISSUE:?Set the parked issue number}"</code></pre>
+            </div>
+            <dl>
+              <dt><code>status [--json]</code></dt>
+              <dd>Read-only. Inspect stage age, attempts, last event, reason and live request IDs. JSON adds per-work details.</dd>
+              <dt><code>tick [--json]</code></dt>
+              <dd>One live pass. It can dispatch an issue, publish a PR or complete a previously approved merge. A successful pass does not mean the issue finished.</dd>
+              <dt><code>watch</code></dt>
+              <dd>Repeat passes every <code>--interval</code> seconds (30 by default). <code>--max-passes</code> limits the count; <code>--until-idle</code> exits on an idle pass. Never run a second driver on the same state.</dd>
+              <dt><code>approve</code> / <code>reject</code></dt>
+              <dd>Decide a <code>--request</code> ID. Only reject accepts an optional <code>--reason</code> here. See <a href="#approvals">Approvals</a>.</dd>
+              <dt><code>retry --issue N</code></dt>
+              <dd>Authorize a fresh generation for parked work after fixing its cause. A later pass can dispatch it.</dd>
+              <dt><code>triage-confirm --issue N</code></dt>
+              <dd>Release the needs-human hold on a previously opted-in issue. It does not grant merge approval.</dd>
+              <dt><code>override --issue N --skip triage,plan --reason prototype</code></dt>
+              <dd>Operator-only exception for the current work. Skip only eligible optional stages, never a mandatory stage or gate. Allowed reasons: prototype, operator-authored, re-run.</dd>
+            </dl>
+            <p><code>--board</code> selects a Kanban board. <code>--actor</code> on decisions must match the verified GitHub login. <code>hermes cron</code> invokes <code>tools/hermes/factory-kit-tick.sh</code> for a scheduled tick; specify <code>FACTORY_KIT_CHECKOUT</code>, <code>FACTORY_KIT_REPO</code> and <code>FACTORY_KIT_STATE_DIR</code> for this guide. No scheduling is performed here. See the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/operations.md">operations</a> and <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/live-driver.md">live driver</a> recipes.</p>
+            <h3 id="setup-commands">Setup commands</h3>
+            <p>Every setup command starts with <code>python3 -m factory_kit.setup</code>. The <a href="#first-run">First run</a> walkthrough uses them in order.</p>
+            <p>Save the proposed manifest as <code>new.factory-kit.yml</code> in the kit checkout or substitute its absolute path. Sync the clean target before planning. Do not sync between the plan and migration.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-upgrade" aria-describedby="upgrade-status" hidden>Copy command</button>
+                <span class="copy-status" id="upgrade-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-upgrade">python3 -m factory_kit.setup upgrade --repo "$REPO" --manifest new.factory-kit.yml --out "$STATE/upgrade.json" "${ST[@]}" --intake-db "$STATE/intake.db"</code></pre>
+            </div>
+            <p>Stop here. Review <code>upgrade_digest</code>, the proposed entries and any conflicts, and accept the exact digest before continuing. Policy changes invalidate outstanding approvals.</p>
+            <p>Only after explicit acceptance, apply the reviewed change:</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-migrate" aria-describedby="migrate-status" hidden>Copy command</button>
+                <span class="copy-status" id="migrate-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-migrate">python3 -m factory_kit.setup migrate --repo "$REPO" --plan "$STATE/upgrade.json" --accepted-by "${OPERATOR:?Set the accepting operator}" "${ST[@]}" --intake-db "$STATE/intake.db"</code></pre>
+            </div>
+            <dl>
+              <dt><code>plan --manifest … --out …</code></dt>
+              <dd>Inspect the candidate, preserved files and conflicts without applying it. Supply <code>--state-dir</code> for the flow cache.</dd>
+              <dt><code>apply --plan … --accepted-by …</code></dt>
+              <dd>Apply only the accepted digest. Check the outcome even on a nonzero exit: partial work may exist.</dd>
+              <dt><code>readiness --repo-name owner/name</code></dt>
+              <dd>Probe live services and refresh registration. This writes state. Do not use recorded readings as proof.</dd>
+              <dt><code>status --repo … --state …</code></dt>
+              <dd>Read ownership and open migrations, not the issue queue.</dd>
+              <dt><code>upgrade</code> / <code>migrate</code></dt>
+              <dd>Plan and apply a reviewed policy change. Review <code>upgrade_digest</code> and conflicts; migrate only after explicit acceptance, then repeat live readiness. Policy changes invalidate outstanding approvals.</dd>
+              <dt><code>repair --repaired-by …</code></dt>
+              <dd>Recover an interrupted migration from its validated checkpoint. Inspect <code>open_migrations</code> first.</dd>
+              <dt><code>rollback --rolled-back-by …</code></dt>
+              <dd>Restore the previous validated configuration and registration. Both recovery commands take optional <code>--migration-id</code> and require operator approval. Recheck readiness afterwards.</dd>
+              <dt><code>uninstall</code> / <code>remove</code></dt>
+              <dd>Plan removal first. Apply with <code>--plan</code>, <code>--accepted-by</code> and explicit <code>--history</code>. See <a href="#uninstall">Uninstall</a>.</dd>
+            </dl>
+            <h3 id="test-guard">Test guard</h3>
+            <p>Test guard compares two Git revisions for removed tests, new skip or focus markers and lower assertion counts.</p>
+            <p>Run the test guard from the target working tree with the kit importable — set <code>PYTHONPATH</code> to the absolute kit checkout. The base requires a valid <code>.factory-kit.yml</code>.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-testguard" aria-describedby="testguard-status" hidden>Copy command</button>
+                <span class="copy-status" id="testguard-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-testguard">python3 -m factory_kit.verification.testguard --base "${BASE_SHA:?Set the base commit}" --head "${HEAD_SHA:?Set the head commit}"</code></pre>
+            </div>
+            <p>The JSON verdict goes to stdout and findings to stderr. Exit 0 means pass or an authorized override, 1 means findings, 2 means usage error, 3 means an invalid or missing base manifest and 4 means a Git failure. See the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/test-guard.md">test guard recipe</a>.</p>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="approvals">
+            <h2>Approvals</h2>
+            <figure class="guide-diagram">
+              <p class="diagram-hint">Scroll sideways to read the full diagram.</p>
+              <a href="assets/diagrams/approval.svg" aria-label="Open full-size approval lifecycle diagram"><img width="501" height="534" src="assets/diagrams/approval.svg" alt="Rejection parks the work. A changed revision invalidates approval, and stale smoke evidence requires another decision." loading="lazy"></a>
+              <figcaption>Operator CLI: approval and merge are separate events. <a href="assets/diagrams/approval.svg">Open full size</a> · <a href="assets/diagrams/approval.mmd" download>Mermaid source</a></figcaption>
+            </figure>
+            <p>Take <code>REQUEST</code> from status output. A <code>gate-</code> prefix means a stage gate; <code>awaiting-approval</code> requires a separate merge decision. Check the PR head and base, the required checks and the preview if one is configured — then choose only one of the two decisions. These are operator actions only.</p>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-approve" aria-describedby="approve-status" hidden>Copy command</button>
+                <span class="copy-status" id="approve-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-approve">python3 -m factory_kit.run --state-dir "$STATE" approve --repo "$REPO" --request "${REQUEST:?Set the reviewed request ID}"</code></pre>
+            </div>
+            <div class="cmd">
+              <div class="cmd-bar">
+                <button type="button" class="copy" data-copy="cmd-reject" aria-describedby="reject-status" hidden>Copy command</button>
+                <span class="copy-status" id="reject-status" aria-live="polite"></span>
+              </div>
+              <pre><code id="cmd-reject">python3 -m factory_kit.run --state-dir "$STATE" reject --repo "$REPO" --request "${REQUEST:?Set the reviewed request ID}" --reason "${REASON:?Explain the rejection}"</code></pre>
+            </div>
+            <p>Authorization is tied to the verified <code>gh</code> login on a trusted host; do not run untrusted agents under that login. A CLI approval works once. A stale smoke test requires fresh smoke evidence and a new request. A different head cannot inherit an earlier approval.</p>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="configuration">
+            <h2>Manifest reference</h2>
+            <p>The <a href="#configure">Configure</a> walkthrough creates a candidate from the starter template; this reference covers the main settings and defaults. The manifest uses a restricted YAML subset: nested maps, scalar lists and comments only — no aliases, no lists of mappings and no multiline scalars. Replace every placeholder before planning. The required groups are <code>identity</code>, <code>registration</code>, <code>authorization</code>, <code>runtime</code>, <code>skills</code>, <code>verification</code>, <code>evidence</code> and <code>endpoint</code>. No secret values belong in the manifest.</p>
+            <div class="cmd-bar">
+              <button type="button" class="copy" data-copy="manifest-template" aria-describedby="manifest-status" hidden>Copy manifest template</button>
+              <span class="copy-status" id="manifest-status" aria-live="polite"></span>
+            </div>
+            <details class="prompt">
+              <summary>View the starter manifest</summary>
+              <pre><code id="manifest-template">factory_kit: 1
+
+identity:
+  repo_id: "&lt;repository node ID&gt;"
+  owner: "&lt;owner&gt;"
+  name: "&lt;repository&gt;"
+
+registration:
+  owner: "&lt;owner&gt;"
+
+authorization:
+  execution_opt_in: false
+  github_actors: ["&lt;maintainer login&gt;"]
+  github_roles: [maintainer]
+  telegram_users: []
+  telegram_chats: []
+
+runtime:
+  name: hermes-kanban
+  roles:
+    implementation:
+      model: "&lt;implementation model&gt;"
+    review:
+      model: "&lt;review model&gt;"
+  tools:
+    allow: [git, gh, hermes]
+    deny: []
+  capabilities:
+    allow: [workspace.scratch, workspace.worktree]
+    deny: [workspace.dir-ambient]
+
+skills:
+  auto_discover: false
+  approved:
+    issue-resolver: "0.20.0"
+    issue-pr-review: "2.8.0"
+
+verification:
+  acceptance_commands:
+    - "&lt;your test command&gt;"
+  required_checks:
+    provider: github
+    contexts: ["&lt;your CI job&gt;", "Gitleaks", "Semgrep", "OSV-Scanner"]
+    conclusions: [success]
+
+limits:
+  active_tasks: 1
+  implementation_attempts: 2
+  active_worker_minutes: 60
+  wall_hours: 24
+
+evidence:
+  observation_freshness_minutes: 15
+  event_retention_days: 30
+  worker_log_retention_days: 7
+  audit_retention_days: 30
+  export:
+    aggregate_only: true
+    redact: [issue_body, code, usernames, tokens, chat_text]
+  tombstones:
+    retain_until_registration_removal: true
+
+secrets:
+  webhook_signing_key: "env:FACTORY_KIT_WEBHOOK_SECRET"
+
+endpoint:
+  preview:
+    provider: none
+  merge:
+    method: squash
+    approval_expiry_minutes: 60
+    approval_channels: [operator-cli]
+  disabled: [production_deploy, package_publish, autonomous_merge]</code></pre>
+            </details>
+            <h3>Schema and identity</h3>
+            <dl>
+              <dt><code>factory_kit</code></dt>
+              <dd><code>1</code> is the default workflow; <code>2</code> permits flow. Omitting flow retains the default.</dd>
+              <dt><code>identity.repo_id</code></dt>
+              <dd>Immutable GitHub repository node ID, not a repository name. <code>identity.owner</code> and <code>identity.name</code> are display fields. <code>registration.owner</code> identifies the local registration owner.</dd>
+            </dl>
+            <h3>Authorization</h3>
+            <dl>
+              <dt><code>authorization.execution_opt_in</code></dt>
+              <dd>Defaults to <code>false</code>. Even when true, <code>github_actors</code> and <code>github_roles</code> restrict who can opt in. <code>telegram_users</code> and <code>telegram_chats</code> accept numeric IDs; empty lists deny all.</dd>
+            </dl>
+            <h3>Runtime and skills</h3>
+            <dl>
+              <dt><code>runtime.name</code></dt>
+              <dd><code>hermes-kanban</code>. <code>runtime.roles.implementation</code> and <code>runtime.roles.review</code> each need a model and may name a profile. Triage and planning are optional roles.</dd>
+              <dt><code>runtime.tools</code> / <code>runtime.capabilities</code></dt>
+              <dd>Allow and deny lists control commands and workspace capabilities. The template allows git, gh and hermes and denies <code>workspace.dir-ambient</code>.</dd>
+              <dt><code>skills.approved</code></dt>
+              <dd>Map each approved skill to a pinned version or full commit SHA. <code>skills.auto_discover</code> must stay false.</dd>
+            </dl>
+            <h3>Verification</h3>
+            <dl>
+              <dt><code>verification.acceptance_commands</code></dt>
+              <dd>List at least one project test command. The template sets <code>verification.required_checks.provider</code> to <code>github</code>. Set <code>contexts</code> to the exact CI job names and <code>conclusions</code> to the allowed results, such as <code>[success]</code>.</dd>
+              <dt><code>verification.test_guard</code></dt>
+              <dd>Optional <code>test_globs</code>, <code>support_globs</code>, <code>skip_patterns</code>, <code>assertion_patterns</code> and <code>definition_patterns</code>. Omitted keys use the Python and JS/TS guard defaults.</dd>
+            </dl>
+            <h3>Limits</h3>
+            <dl>
+              <dt><code>limits.active_tasks</code></dt>
+              <dd>Keep <code>1</code> for supported operation.</dd>
+              <dt><code>limits.implementation_attempts</code></dt>
+              <dd>Default <code>2</code> (1–5): the first implementation attempt plus one fix. A review session does not use an implementation attempt.</dd>
+              <dt><code>limits.active_worker_minutes</code></dt>
+              <dd>Default <code>60</code> (5–480): cumulative minutes of active worker execution across all roles for the task. Waiting for CI does not count.</dd>
+              <dt><code>limits.wall_hours</code></dt>
+              <dd>Default <code>24</code> (1–168): elapsed hours since the first dispatch, including time spent waiting.</dd>
+            </dl>
+            <h3>Evidence and secrets</h3>
+            <dl>
+              <dt><code>evidence</code></dt>
+              <dd><code>observation_freshness_minutes</code> 15, <code>event_retention_days</code> 30, <code>worker_log_retention_days</code> 7, <code>audit_retention_days</code> 30. <code>export.aggregate_only</code> and <code>export.redact</code> restrict exported data; <code>tombstones.retain_until_registration_removal</code> preserves identities against replays.</dd>
+              <dt><code>secrets.webhook_signing_key</code></dt>
+              <dd>Use an <code>env:</code> reference, not a literal. Hermes holds the Telegram credentials.</dd>
+            </dl>
+            <h3>Endpoint</h3>
+            <dl>
+              <dt><code>endpoint.claim</code></dt>
+              <dd><code>label</code> defaults to <code>agent:working</code>, <code>status_comment</code> to true. Do not reuse the <code>factory-kit</code> opt-in label.</dd>
+              <dt><code>endpoint.preview.provider</code></dt>
+              <dd><code>none</code> in the template: omit all other preview keys. <code>github-pages</code> and <code>vercel</code> require <code>smoke.command</code> with <code>{url}</code>, <code>smoke.expect</code> and optional <code>smoke.marker</code>. <code>environment</code> is preview. <code>visibility</code> can be public, protected or unlisted. <code>ttl_hours</code> defaults to 24 and <code>cleanup_minutes</code> to 60. For Pages require <code>build.commands</code>, <code>build.output_dir</code>, <code>build.base_env</code> (preview path) and a site serving gh-pages at /. See the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/github-pages-preview.md">GitHub Pages preview recipe</a>.</dd>
+              <dt><code>endpoint.merge</code></dt>
+              <dd><code>method</code> squash. <code>approval_expiry_minutes</code> 60 (15–120); <code>max_smoke_age_minutes</code> 10 (1–30). <code>approval_channels</code> is <code>[operator-cli]</code> in the template, <code>[telegram]</code> if omitted. <code>github-review</code> needs a separate publication identity and an authorized approving review on the current commit after the request.</dd>
+              <dt><code>endpoint.disabled</code></dt>
+              <dd><code>production_deploy</code>, <code>package_publish</code> and <code>autonomous_merge</code> must stay disabled.</dd>
+            </dl>
+            <h3>Review, publication and flow</h3>
+            <dl>
+              <dt><code>review</code></dt>
+              <dd>Optional <code>path_rules</code> maps IDs to paths and a rule. <code>security_notes</code> apply to all reviews.</dd>
+              <dt><code>publication</code></dt>
+              <dd>Optional <code>github_login</code> for a machine account or GitHub App separate from operators. <code>token</code> is a reference; only <code>env:</code> resolves today. Omit to publish as the operator.</dd>
+              <dt><code>flow</code> (v2)</dt>
+              <dd><code>order</code>, <code>stages</code>, <code>transitions</code> and <code>gates</code> describe the workflow. <code>stages.triage.enabled</code> and <code>stages.plan.enabled</code> are optional. <code>stages.plan.approval: operator</code> pauses before implementation. Each gate names <code>before</code>, <code>require</code> and at least one matcher (<code>paths</code>, <code>labels</code>, <code>max_changed_lines</code>, <code>max_changed_files</code> or <code>when</code>). One matching condition activates it. <code>extends</code> pins a base with source, revision and digest; <code>drop</code> makes removals explicit.</dd>
+            </dl>
+            <p>See the annotated <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/examples/reference.factory-kit.yml">reference manifest</a> and the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/upgrade-repair.md">upgrade and repair recipe</a>.</p>
+            <p class="back-top"><a href="#contents">Back to contents</a></p>
+          </section>
+          <section id="troubleshooting">
+            <h2>Troubleshooting</h2>
+            <ul>
+              <li><code>base-unprotected</code> or <code>verification-contract-unmet</code>: compare branch protection with the manifest’s required checks. Resolve the mismatch before rerunning readiness.</li>
+              <li><code>skill-version-mismatch</code>: match the installed skill revisions to the approved pins.</li>
+              <li><code>driver-already-running</code>: wait for the active driver to exit or pause its schedule.</li>
+              <li><code>registration-not-enabled</code>: confirm the accepted setup and the same state paths, then re-run live readiness only on an owned manifest with no open migration.</li>
+              <li><code>pages-not-configured</code>: the project must serve the gh-pages branch at / before a Pages preview can pass its smoke test.</li>
+              <li><code>attempts-exhausted</code>: review the recorded findings and fix the cause before retrying the parked issue.</li>
+              <li><code>quarantined</code>: confirm the prior worker has stopped; do not start a replacement until the quarantine is resolved.</li>
+            </ul>
+          </section>
+          <section id="uninstall">
+            <h2>Uninstall</h2>
+            <p>Use <code>uninstall</code> to produce a removal plan. Review it and choose <code>retain</code>, <code>export</code> or <code>delete</code> for history before accepting <code>remove</code>. Pass the same state paths and <code>--intake-db "$STATE/intake.db"</code> to both commands. <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/skills/factory-setup/references/lifecycle.md">Read the removal procedure</a>.</p>
+          </section>
+        </div>
+      </div>
+    </main>
+    <footer>
+      <div class="wrap bar">
+        <a href="index.html">factory-kit</a>
+        <nav aria-label="Footer">
+          <a href="privacy.html">Privacy Policy</a>
+          <a href="changelog.html">Changelog</a>
+          <a href="docs.html" aria-current="page">Docs</a>
+          <a href="about.html">About</a>
+        </nav>
+      </div>
+    </footer>
+  </body>
+</html>

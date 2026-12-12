@@ -1,0 +1,9 @@
+stateDiagram-v2
+  [*] --> Awaiting
+  Awaiting --> Parked: Reject merge request
+  Awaiting --> Approved: Accept merge request
+  Approved --> Lapsed: Head or policy changes
+  Approved --> Recheck: Next driver pass
+  Recheck --> Awaiting: Refresh stale smoke test
+  Recheck --> Merged: Checks pass and GitHub confirms
+  Merged --> [*]
