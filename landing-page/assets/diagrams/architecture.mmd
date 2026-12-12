@@ -1,0 +1,12 @@
+flowchart TB
+  Config[Reviewed manifest] --> Setup[Setup CLI]
+  Setup --> Store[(Local state)]
+  GH[GitHub issues] --> Driver[Run driver]
+  Store <--> Driver
+  Driver --> Impl[Hermes implementation]
+  Impl --> Review[Independent review]
+  Review --> Driver
+  Driver --> PR[GitHub PR and CI]
+  PR --> Evidence[Checks and optional preview]
+  Evidence --> Decision[Operator decision]
+  Decision --> Driver

@@ -1,0 +1,20 @@
+sequenceDiagram
+  participant M as Maintainer
+  participant D as Driver
+  participant H as Hermes
+  participant G as GitHub
+  M->>G: Label issue
+  D->>G: Reconcile issue
+  D->>H: Implement
+  H-->>D: Proposed commit
+  D->>H: Review in new session
+  H-->>D: Verdict for commit
+  D->>G: Publish PR
+  G-->>D: Required check results
+  opt Preview configured
+    D->>D: Build and smoke-test
+  end
+  D-->>M: Request approval
+  M->>D: Approve this revision
+  D->>G: Recheck and squash merge
+  G-->>D: Confirm merge
