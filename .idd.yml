@@ -162,7 +162,7 @@ autopilot:
   # issues get a follow-up and the PR stays open. "conservative" never merges.
   # "aggressive" also merges partial PRs when merge_partial=true. Risky — only
   # for disposable/experimental repos.
-  mode: balanced
+  mode: conservative
 
   # Allow merging PRs that still have unresolved fixable review issues.
   # Default: false — never merge a partial PR. Honored only when mode is
@@ -175,7 +175,7 @@ autopilot:
   # The default 1 runs the sequential in-place path.
   max_parallel: 1
   review_cycles: 3
-  auto_merge: true
+  auto_merge: false
   pause_on_failure: false
   skip_labels:
     - wontfix

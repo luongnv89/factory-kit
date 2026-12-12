@@ -427,7 +427,7 @@ class VercelCliPreview(PreviewPort):
                     or "not found" in str(exc).lower():
                 return None
             raise
-        return self._map_inspect(deployment_id, out)
+        return self._map_inspect(out)
 
     def _inspect_cli(self, deployment_id):
         try:
@@ -438,24 +438,33 @@ class VercelCliPreview(PreviewPort):
             if "404" in str(exc) or "not found" in str(exc).lower():
                 return None
             raise
-        return self._map_inspect(deployment_id, out)
+        return self._map_inspect(out)
 
-    def _map_inspect(self, deployment_id, out):
+    def _map_inspect(self, out):
         """One field mapping shared by both read-back surfaces: the
         durable record binds deployment id, URL, the factory-bound
         ``head_sha``/``tree_sha`` metadata, readiness and ownership —
         never the whole provider blob."""
         if not isinstance(out, dict):
-            return None
-        dep_id = out.get("id") or out.get("uid") or deployment_id
+            raise PreviewError("vercel inspect returned malformed JSON")
+        dep_id = out.get("id") or out.get("uid")
+        if not isinstance(dep_id, str) or not dep_id.strip():
+            raise PreviewError("vercel inspect returned no deployment id")
         url = out.get("url") or out.get("deploymentUrl")
-        if not url:
-            return None
-        if not str(url).startswith("http"):
+        if not isinstance(url, str) or not url.strip():
+            raise PreviewError("vercel inspect returned no deployment URL")
+        url = url.strip()
+        if not url.startswith("http"):
             url = f"https://{url}"
-        meta = out.get("meta") or {}
-        head = meta.get("factory-head_sha") or \
-            ((out.get("meta") or {}).get("commit")) or \
+        meta = out.get("meta")
+        if meta is None:
+            meta = {}
+        if not isinstance(meta, dict):
+            raise PreviewError("vercel inspect returned malformed metadata")
+        binding = {key: str(meta[f"factory-{key}"])
+                   for key in _IDENTITY_META_KEYS
+                   if meta.get(f"factory-{key}") is not None}
+        head = meta.get("factory-head_sha") or meta.get("commit") or \
             out.get("gitCommitSha")
         return {"deployment_id": str(dep_id), "url": url,
                 "head_sha": head,
@@ -463,7 +472,8 @@ class VercelCliPreview(PreviewPort):
                 "state": str(out.get("readyState") or
                               out.get("state") or "READY").upper(),
                 "expires_epoch": None,
-                "owned": "factory-preview_id" in meta}
+                "identity": binding,
+                "owned": bool(binding.get("preview_id"))}
 
     def find_deployments(self, identity) -> list:
         argv = [self.vercel_bin, "ls"]
@@ -507,14 +517,23 @@ class VercelCliPreview(PreviewPort):
         return _contract_smoke(self, deployment_id, contract)
 
     def remove(self, deployment_id, identity) -> dict:
+        deployment_id = str(deployment_id or "").strip()
+        if not deployment_id:
+            raise PreviewError("a concrete deployment id is required")
         observed = self.inspect(deployment_id)
         if observed is None:
             return {"removed": True, "already_gone": True}
-        if not observed.get("owned", True):
+        wanted = {k: str(identity[k]) for k in _IDENTITY_META_KEYS
+                  if identity.get(k) is not None}
+        if (not wanted.get("preview_id", "").strip() or
+                not observed.get("owned") or
+                observed.get("deployment_id") != deployment_id or
+                any(observed.get("identity", {}).get(k) != v
+                    for k, v in wanted.items())):
             raise PreviewError(
-                f"refusing removal of unowned deployment "
-                f"{deployment_id!r}")
-        self._run([self.vercel_bin, "rm", str(deployment_id), "--yes"])
+                f"refusing removal of deployment {deployment_id!r} — "
+                "identity binding does not match")
+        self._run([self.vercel_bin, "rm", deployment_id, "--yes"])
         return {"removed": True}
 
 

@@ -301,6 +301,86 @@ class TestInspectAndList(unittest.TestCase):
         self.assertIn("dpl-1", rm["argv"])
         self.assertIn("--yes", rm["argv"])
 
+    def test_remove_requires_exact_identity_binding(self):
+        full_meta = {"factory-preview_id": "p1",
+                     "factory-work_key": "w1",
+                     "factory-generation": "1"}
+        full_identity = {"preview_id": "p1", "work_key": "w1",
+                         "generation": 1}
+        cases = []
+        for key, meta_key in (("preview_id", "factory-preview_id"),
+                              ("work_key", "factory-work_key"),
+                              ("generation", "factory-generation")):
+            missing = dict(full_meta)
+            del missing[meta_key]
+            cases.append((f"missing {key}", missing, full_identity))
+            mismatch = dict(full_meta, **{meta_key: "wrong"})
+            cases.append((f"mismatched {key}", mismatch, full_identity))
+        cases.append(("empty supplied identity", full_meta, {}))
+        for label, meta, identity in cases:
+            with self.subTest(case=label):
+                runner = Runner(inspect_out={
+                    "id": "dpl-1", "url": "v.test", "readyState": "READY",
+                    "meta": meta})
+                port = VercelCliPreview(str(self.repo), runner=runner)
+                with self.assertRaises(PreviewError):
+                    port.remove("dpl-1", identity)
+                self.assertFalse([c for c in runner.calls
+                                  if c["argv"][:2] == ["vercel", "rm"]])
+
+    def test_remove_requires_matching_reported_deployment_id(self):
+        meta = {"factory-preview_id": "p1"}
+        for label, output in (
+                ("wrong id", {"id": "dpl-other", "url": "v.test",
+                              "readyState": "READY", "meta": meta}),
+                ("missing id", {"url": "v.test", "readyState": "READY",
+                                "meta": meta})):
+            with self.subTest(case=label):
+                runner = Runner(inspect_out=output)
+                port = VercelCliPreview(str(self.repo), runner=runner)
+                with self.assertRaises(PreviewError):
+                    port.remove("dpl-1", {"preview_id": "p1"})
+                self.assertFalse([c for c in runner.calls
+                                  if c["argv"][:2] == ["vercel", "rm"]])
+
+    def test_remove_rejects_malformed_successful_inspect_output(self):
+        for label, output in (
+                ("non-dict", []),
+                ("missing url", {"id": "dpl-1", "meta": {}}),
+                ("non-dict meta", {"id": "dpl-1", "url": "v.test",
+                                   "meta": []})):
+            with self.subTest(case=label):
+                runner = Runner(inspect_out=output)
+                port = VercelCliPreview(str(self.repo), runner=runner)
+                with self.assertRaises(PreviewError):
+                    port.remove("dpl-1", {"preview_id": "p1"})
+                self.assertFalse([c for c in runner.calls
+                                  if c["argv"][:2] == ["vercel", "rm"]])
+
+    def test_remove_full_identity_matches_string_generation(self):
+        runner = Runner(inspect_out={
+            "id": "dpl-1", "url": "v.test", "readyState": "READY",
+            "meta": {"factory-preview_id": "p1",
+                     "factory-work_key": "w1",
+                     "factory-generation": "1"}})
+        port = VercelCliPreview(str(self.repo), runner=runner)
+        out = port.remove("dpl-1", {"preview_id": "p1", "work_key": "w1",
+                                    "generation": 1})
+        self.assertTrue(out["removed"])
+        self.assertTrue([c for c in runner.calls
+                         if c["argv"][:2] == ["vercel", "rm"]])
+
+    def test_remove_404_is_already_gone_without_rm(self):
+        calls = []
+
+        def gone(argv, env=None, timeout=None, cwd=None):
+            calls.append([str(a) for a in argv])
+            return Proc("", "Error: 404 not found", 1)
+        port = VercelCliPreview(str(self.repo), runner=gone)
+        out = port.remove("dpl-1", {"preview_id": "p1"})
+        self.assertTrue(out["already_gone"])
+        self.assertFalse([a for a in calls if a[:2] == ["vercel", "rm"]])
+
 
 if __name__ == "__main__":
     unittest.main()

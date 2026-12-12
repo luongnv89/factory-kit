@@ -382,15 +382,52 @@ class HermesKanbanWorker(WorkerPort):
 
     # -- workspace --------------------------------------------------------
 
-    def _is_worktree(self, workspace):
-        """True when ``workspace`` is already a git worktree (the fix
-        attempt reuses the implementation branch instead of re-adding)."""
+    def _is_worktree(self, workspace, branch):
+        """True when ``workspace`` is the expected linked worktree on
+        ``branch``. A missing path or empty directory is creation-
+        eligible; every other shape refuses before git can mutate it."""
         try:
-            self._invoke([self.git_bin, "-C", workspace,
-                          "rev-parse", "--git-dir"])
-        except WorkerError:
-            return False
-        return True
+            if os.path.islink(workspace):
+                raise WorkerError("workspace must not be a symlink")
+            dotgit = os.path.join(workspace, ".git")
+            if not os.path.lexists(dotgit):
+                if os.path.lexists(workspace):
+                    if not os.path.isdir(workspace):
+                        raise WorkerError(
+                            "workspace is not an empty directory")
+                    with os.scandir(workspace) as entries:
+                        if next(entries, None) is not None:
+                            raise WorkerError(
+                                "workspace is not an empty directory")
+                return False
+            if os.path.islink(dotgit) or not os.path.isfile(dotgit):
+                raise WorkerError(
+                    "workspace does not match the expected worktree and "
+                    "branch")
+            root = self._git("-C", workspace, "rev-parse",
+                             "--show-toplevel")
+            gitdir = self._git("-C", workspace, "rev-parse",
+                               "--path-format=absolute", "--git-dir")
+            common = self._git("-C", workspace, "rev-parse",
+                               "--path-format=absolute",
+                               "--git-common-dir")
+            expected = self._git("-C", self.repo_root, "rev-parse",
+                                 "--path-format=absolute",
+                                 "--git-common-dir")
+            ref = self._git("-C", workspace, "symbolic-ref", "HEAD")
+            if (os.path.realpath(root) != os.path.realpath(workspace) or
+                    os.path.realpath(gitdir) == os.path.realpath(common) or
+                    os.path.realpath(common) != os.path.realpath(expected) or
+                    os.path.realpath(workspace) ==
+                    os.path.realpath(self.repo_root) or
+                    ref != f"refs/heads/{branch}"):
+                raise WorkerError(
+                    "workspace does not match the expected worktree and "
+                    "branch")
+            return True
+        except OSError as exc:
+            raise WorkerError(
+                f"cannot inspect workspace: {exc}") from exc
 
     def _prepare_workspace(self, ctx):
         """Bind the lane's empty workspace dir to a fresh
@@ -398,7 +435,7 @@ class HermesKanbanWorker(WorkerPort):
         attempt. Returns the base SHA the branch was minted at (or is
         pinned to)."""
         branch = f"fk/issue-{ctx.issue}-g{ctx.generation}"
-        if not self._is_worktree(ctx.workspace):
+        if not self._is_worktree(ctx.workspace, branch):
             if ctx.role == "review":
                 raise WorkerError(
                     "review requires an existing worktree — "
@@ -1092,8 +1129,8 @@ class HermesKanbanWorker(WorkerPort):
         Otherwise ``reclaim`` releases any claim (a failure, e.g. no
         active claim, is tolerated) and ``block`` removes dispatch
         eligibility. The answer is decided only by the final ``show``:
-        a non-running status is ``confirmed``; a still-running status
-        or a failed read-back is ``uncertain``."""
+        a terminal status is ``confirmed``; anything else or a failed
+        read-back is ``uncertain``."""
         task_id = handle.runtime_ref
         if not task_id:
             return "uncertain"
@@ -1119,8 +1156,7 @@ class HermesKanbanWorker(WorkerPort):
             return "uncertain"
         task, _, _ = self._task_fields(out)
         status = str(task.get("status") or "").lower()
-        return "confirmed" if status not in _RUNNING_STATES \
-            else "uncertain"
+        return "confirmed" if status in _TERMINAL_STATES else "uncertain"
 
     def heartbeat(self, handle: SessionHandle) -> None:
         """Deliberate no-op: Hermes's gateway owns worker liveness — a

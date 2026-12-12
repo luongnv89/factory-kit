@@ -64,12 +64,23 @@ jobs:
       # branch's config first, before any hook the PR controls can run.
       - name: Re-run the base branch's hooks if the PR changes them
         run: |
+          set -e
           export GIT_NO_REPLACE_OBJECTS=1
           pip install pre-commit
           base="${{ github.event.pull_request.base.sha }}"
           gate="$RUNNER_TEMP/base-hook-gate.py"
-          git show "$base:scripts/base-hook-gate.py" > "$gate" 2>/dev/null || cp scripts/base-hook-gate.py "$gate"
-          python "$gate" --base "$base" ${{ matrix.stages || 'pre-commit pre-push' }}
+          present=$(git ls-tree --name-only "$base" -- scripts/base-hook-gate.py)
+          if [ -n "$present" ]; then
+            git show "$base:scripts/base-hook-gate.py" > "$gate"
+            python "$gate" --base "$base" ${{ matrix.stages || 'pre-commit pre-push' }}
+          else
+            config=$(git ls-tree --name-only "$base" -- .pre-commit-config.yaml)
+            if [ -n "$config" ]; then
+              echo '::error::Base hook policy exists but its guard is missing.'
+              exit 1
+            fi
+            echo 'No hook policy on the base branch yet.'
+          fi
 
       # The ONLY overlap with pre-commit, scoped to the diff. Every stage must
       # run in some leg: `pre-commit run` alone executes commit-stage hooks and
