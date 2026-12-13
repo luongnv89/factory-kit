@@ -100,7 +100,7 @@ class TriageEngine:
     failure into ``unknown`` answers."""
 
     #: The engine name a manifest selects — recorded as ``engine_ref``.
-    name = None
+    name: str | None = None
 
     def raw_answer(self, questions, subject):
         """The engine's raw answer mapping (question id → option, plus
@@ -158,10 +158,6 @@ class ScriptedEngine(TriageEngine):
         if script is None:
             return {q: UNKNOWN for q in asked_questions(questions)}
         return dict(script)
-
-
-def _options_line(qid):
-    return " | ".join(OPTIONS[qid] + (UNKNOWN,))
 
 
 class HermesTriageEngine(TriageEngine):

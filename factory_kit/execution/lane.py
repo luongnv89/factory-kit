@@ -709,7 +709,6 @@ class ExecutionLane:
             if live is not None and live.get("plan") is not None:
                 base = dict(base, plan=live["plan"])
         plan_binding = None
-        final = None
         # Fix rounds are bounded by ``limits.implementation_attempts``
         # alone (#84): every round — the fix state, its open findings and
         # its head — is read from the durable store, so a pause, a gate

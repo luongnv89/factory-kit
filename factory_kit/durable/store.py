@@ -223,6 +223,29 @@ def _iso_to_epoch(ts) -> float:
         return float("-inf")
 
 
+class AlertSink:
+    """Mixin for a service that holds ``store`` and an optional
+    operator-channel sink ``_alerts`` (a callable or a list)."""
+
+    def _alert(self, kind, identity, severity, detail=None):
+        """Persist the alert row (deduplicated per
+        (kind, identity, severity)) then best-effort emit on the
+        operator channel — a lost push never loses the record."""
+        result = self.store.emit_alert(kind, identity, severity, detail)
+        sink = self._alerts
+        try:
+            payload = {"kind": kind, "identity": identity,
+                       "severity": severity, "detail": detail,
+                       "outcome": result["outcome"]}
+            if callable(sink):
+                sink(payload)
+            elif sink is not None:
+                sink.append(payload)
+        except Exception:
+            pass            # the durable row is already committed
+        return result
+
+
 def _participant_hash(participant_ref) -> str:
     """The audit-safe participant identity carried in the event trail
     (Task 4.4 / A5): recomputable from the reference by someone who
@@ -1029,11 +1052,13 @@ class _EagerCursor:
     steps and corrupt both ("bad parameter or other API misuse").
     """
 
-    def __init__(self, rows, *, rowcount=-1, lastrowid=None):
+    def __init__(self, rows, *, rowcount=-1, lastrowid=None,
+                 description=None):
         self._rows = list(rows)
         self._pos = 0
         self.rowcount = rowcount
         self.lastrowid = lastrowid
+        self.description = description
 
     def fetchone(self):
         if self._pos >= len(self._rows):
@@ -1189,7 +1214,8 @@ class IntakeStore:
                 cur = self.db.execute(sql, params)
                 return _EagerCursor(cur.fetchall(),
                                     rowcount=cur.rowcount,
-                                    lastrowid=cur.lastrowid)
+                                    lastrowid=cur.lastrowid,
+                                    description=cur.description)
         except sqlite3.Error as exc:
             raise IntakeStoreError(f"intake store query failed: {exc}") \
                 from exc
@@ -4771,9 +4797,10 @@ class IntakeStore:
     # -- read accessors (inspectability + tests) --------------------------------
 
     def _rows(self, table):
-        cols = [c[1] for c in self._q(f"PRAGMA table_info({table})")]
-        return [dict(zip(cols, r))
-                for r in self._q(f"SELECT * FROM {table}")]
+        # The result's own column names: no second query for them.
+        cur = self._q(f"SELECT * FROM {table}")
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur]
 
     def work_rows(self):
         return self._rows("work")

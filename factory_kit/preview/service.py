@@ -53,7 +53,8 @@ import uuid
 from datetime import datetime, timezone
 
 from factory_kit.config import schema
-from factory_kit.durable.store import _iso_to_epoch, _utcnow
+from factory_kit.durable.store import (AlertSink, _iso_to_epoch,
+                                       _utcnow)
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 from factory_kit.preview.port import (
     PreviewAmbiguity,
@@ -84,7 +85,7 @@ _BLOCKING_FAILURES = {
 }
 
 
-class PreviewService:
+class PreviewService(AlertSink):
     """The scoped preview deployment boundary (§5.2, §6.4).
 
     - ``store`` — :class:`IntakeStore`; every verdict commits durable
@@ -130,25 +131,6 @@ class PreviewService:
         return datetime.fromtimestamp(
             self._now(), tz=timezone.utc).isoformat(
             timespec="milliseconds")
-
-    def _alert(self, kind, identity, severity, detail=None):
-        """Persist the alert row (deduplicated per
-        (kind, identity, severity)) then best-effort emit on the
-        operator channel — a lost push never loses the record."""
-        result = self.store.emit_alert(kind, identity, severity, detail)
-        sink = self._alerts
-        try:
-            if callable(sink):
-                sink({"kind": kind, "identity": identity,
-                      "severity": severity, "detail": detail,
-                      "outcome": result["outcome"]})
-            elif sink is not None:
-                sink.append({"kind": kind, "identity": identity,
-                             "severity": severity, "detail": detail,
-                             "outcome": result["outcome"]})
-        except Exception:
-            pass            # the durable row is already committed
-        return result
 
     def _effective(self, work):
         return self.configs.get(work["repo_id"])

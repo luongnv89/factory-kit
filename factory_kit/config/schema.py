@@ -35,7 +35,6 @@ from factory_kit.policy import globs as _globs
 from . import flow as _flow
 from . import flow_extends as _extends
 from . import yamlmini
-from ..policy import globs as _globs
 from ..triage import questions as _tq
 
 __all__ = [

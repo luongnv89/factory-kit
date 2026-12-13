@@ -68,7 +68,6 @@ import platform
 import re
 import subprocess
 import time
-import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -1014,6 +1013,9 @@ def _collect_model(hermes_home, hermes_bin, model_url=None):
         if "logged in" in status["out"].lower() else status["out"]
     url = out["base_url"]
     if url and url.startswith(("http://", "https://")):
+        # Imported here: only this probe needs it, and at module level it
+        # costs every other command about 20 ms of start-up.
+        import urllib.request
         try:
             req = urllib.request.Request(
                 url.rstrip("/") + "/models",

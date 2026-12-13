@@ -53,7 +53,7 @@ import time
 import uuid
 
 from factory_kit.config import schema
-from factory_kit.durable.store import _utcnow
+from factory_kit.durable.store import AlertSink, _utcnow
 from factory_kit.execution.limits import TERMINAL_WORK_STATES
 from factory_kit.publication.remote import (
     RemoteAmbiguity,
@@ -77,7 +77,7 @@ _REVOKE_ON_DENY = {
 }
 
 
-class MergeService:
+class MergeService(AlertSink):
     """The single deterministic merge owner (§5.2, §6.4, F12).
 
     - ``store`` — :class:`IntakeStore`; every intent, outcome and event
@@ -111,24 +111,6 @@ class MergeService:
     # ------------------------------------------------------------------ #
     # helpers
     # ------------------------------------------------------------------ #
-
-    def _alert(self, kind, identity, severity, detail=None):
-        """Persist the alert row (deduplicated) then best-effort emit —
-        the durable row is the local visibility (§7.3)."""
-        result = self.store.emit_alert(kind, identity, severity, detail)
-        sink = self._alerts
-        try:
-            if callable(sink):
-                sink({"kind": kind, "identity": identity,
-                      "severity": severity, "detail": detail,
-                      "outcome": result["outcome"]})
-            elif sink is not None:
-                sink.append({"kind": kind, "identity": identity,
-                             "severity": severity, "detail": detail,
-                             "outcome": result["outcome"]})
-        except Exception:
-            pass            # the durable row is already committed
-        return result
 
     def _denied(self, work_key, reason, *, request=None,
                 intent_id=None, blockers=None, revoke=False):
@@ -458,7 +440,6 @@ class MergeService:
         ``"ambiguous"`` (it raised), or ``None`` (a reconciler — the
         send may never have run; ``intent.sent_at`` is the durable
         record of whether one ever did)."""
-        work_key = intent["work_key"]
         request = self.store.get_approval_request(
             intent["request_id"]) or {}
         try:

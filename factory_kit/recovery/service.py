@@ -244,19 +244,6 @@ class RecoveryService:
         except Exception:
             self._notify_failures += 1
 
-    def _notification_destination(self, work, repo_id=None):
-        """The first allowlisted destination reference for the work's
-        repo (CFG02 restricted form) — kept for callers that need one;
-        the operator channel itself fans out to every allowlisted chat
-        (#86). Without a work row, ``repo_id`` names the repo (an
-        intake denial has no work yet, #69). ``None`` when no
-        destination is configured."""
-        repo = work["repo_id"] if work else repo_id
-        effective = self.configs.get(repo) if repo else None
-        chats = ((effective or {}).get("authorization") or {}).get(
-            "telegram_chats") or []
-        return f"telegram:{chats[0]}" if chats else None
-
     def _recovered_event(self, work_key, source, action, *, reason,
                          task_id=None, attempt_id=None,
                          reused_identity=None):

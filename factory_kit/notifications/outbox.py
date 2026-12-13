@@ -113,10 +113,6 @@ def sanitize_body(text):
     return text
 
 
-#: Back-compat name for the body sanitizer.
-_redact_text = sanitize_body
-
-
 class NotificationService:
     """Durable outbox + bounded retry driver over the intake store.
 

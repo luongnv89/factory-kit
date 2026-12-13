@@ -42,6 +42,8 @@ _FLOAT_RE = re.compile(r"-?[0-9]+\.[0-9]+")
 
 def _strip_comment(line: str) -> str:
     """Remove a trailing `` # comment`` outside quotes."""
+    if "#" not in line:
+        return line.rstrip()
     quote = None
     for i, char in enumerate(line):
         if quote is None:
@@ -99,7 +101,9 @@ def _scalar(value: str, line_no: int):
 
 def _split_inline(inner: str):
     """Split ``a, "b,c", d`` honouring quotes."""
-    parts, buf, quote = [], [], None
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = None
     for char in inner:
         if quote is None and char in "\"'":
             quote = char
@@ -117,8 +121,14 @@ def _split_inline(inner: str):
 def _logical_lines(text: str):
     """Yield ``(indent, content, line_no)`` for meaningful lines."""
     for line_no, raw in enumerate(text.splitlines(), start=1):
-        if "\t" in raw[: len(raw) - len(raw.lstrip())]:
+        body = raw.lstrip()
+        lead = len(raw) - len(body)
+        if "\t" in raw[:lead]:
             raise ParseError(f"line {line_no}: tab indentation is unsupported")
+        # Blank and comment-only lines (most of a manifest) need no scan.
+        if not body or (body[0] == "#"
+                        and (lead == 0 or raw[lead - 1] == " ")):
+            continue
         stripped = _strip_comment(raw)
         if not stripped.strip():
             continue
