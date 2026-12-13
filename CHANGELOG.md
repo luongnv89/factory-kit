@@ -12,10 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `factorykit` command line (#175, #176, #177, #178), run as
   `python3 -m factory_kit`. Global options `--profile`, `--state-dir`,
   `--repo`, `--format text|json` (`--json`), `--no-color` and `-v`/`-q`
-  work before or after the subcommand, and each one resolves as flag,
-  then a `FACTORYKIT_PROFILE`, `FACTORYKIT_STATE_DIR`, `FACTORYKIT_REPO`
-  or `FACTORYKIT_FORMAT` variable, then an optional `cli:` group in
-  `.factory-kit.yml`, then the default. A standard-library style module
+  work before or after the subcommand. `--profile` and `--format`
+  resolve as flag, then `FACTORYKIT_PROFILE` or `FACTORYKIT_FORMAT`,
+  then an optional `cli:` group in `.factory-kit.yml`, then the default
+  (`default`, `text`); `--state-dir` resolves as flag, then
+  `FACTORYKIT_STATE_DIR`, then `cli.state_dir` (ignored when the
+  profile came from a flag or variable), then the profile's state
+  directory; `--repo` resolves as flag, then `FACTORYKIT_REPO`, then
+  the working directory. `--no-color` and `-v`/`-q` are flags only.
+  A standard-library style module
   in the btop look draws the frames, meters, tables and status symbols
   at 80, 60, 40 and 24 columns, styles only a terminal (or
   `FORCE_COLOR`), and honours `NO_COLOR`, `--no-color` and

@@ -30,6 +30,8 @@ handler, so ``factorykit --help`` and ``--version`` never load them.
 
 import argparse
 import json
+import os
+import shlex
 import sys
 
 from .. import style
@@ -38,12 +40,9 @@ from ..options import Options
 
 __all__ = ["cmd_status", "register"]
 
-_SETUP = "python3 -m factory_kit.setup readiness"
-
 #: How to fix each refusal that is not an input error.
+#: ``registration-not-enabled`` is built per call by :func:`_hint`.
 _HINTS = {
-    "registration-not-enabled":
-        f"register the repo and pass readiness with '{_SETUP}'",
     "identity-unreadable": "check 'gh auth status' and the network",
     "identity-mismatch":
         "identity.repo_id in .factory-kit.yml must name this GitHub "
@@ -67,14 +66,44 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
     parser.set_defaults(func=cmd_status)
 
 
-def _input_hint(reason: str, repo: str) -> str:
+def _readiness_command(opts: Options) -> str:
+    """The ``factory_kit.setup readiness`` command line for the repo and
+    state this status run read, shell-quoted.
+
+    ``--repo`` is required by ``setup readiness``. ``--profile`` is a
+    root option of ``factory_kit.setup``, so it goes before
+    ``readiness``; it is named only when the profile did not come from
+    the default. A state directory that is not the profile's own is
+    passed as ``--state-dir`` (the flow.extends base cache) and
+    ``--registrations`` inside it, since ``setup`` otherwise writes the
+    registration under the profile and status would not find it."""
+    argv = ["python3", "-m", "factory_kit.setup"]
+    if opts.sources.get("profile") != "default":
+        argv += ["--profile", opts.profile]
+    argv += ["readiness", "--repo", opts.repo]
+    if opts.sources.get("state_dir") != "profile":
+        argv += ["--state-dir", opts.state_dir, "--registrations",
+                 os.path.join(opts.state_dir, "registrations.json")]
+    return shlex.join(argv)
+
+
+def _hint(reason: str, opts: Options) -> str | None:
+    if reason == "registration-not-enabled":
+        return ("register the repo and pass readiness: "
+                + _readiness_command(opts))
+    return _HINTS.get(reason)
+
+
+def _input_hint(reason: str, opts: Options) -> str:
+    repo = opts.repo
     if reason == "manifest-invalid":
         return f"fix {repo}/.factory-kit.yml"
     if reason.startswith("manifest-"):
         # A missing file is reported as manifest-unreadable too.
         return (f"pass --repo <the repository root>; "
                 f"{repo}/.factory-kit.yml must exist and be readable")
-    return f"refresh the cached flow.extends base with '{_SETUP}'"
+    return ("refresh the cached flow.extends base: "
+            + _readiness_command(opts))
 
 
 def cmd_status(args: argparse.Namespace, opts: Options) -> int:
@@ -94,15 +123,15 @@ def cmd_status(args: argparse.Namespace, opts: Options) -> int:
         if exc.reason.startswith("manifest-") or \
                 exc.reason in FLOW_BASE_CODES:
             raise InputError(message,
-                             hint=_input_hint(exc.reason, opts.repo))
+                             hint=_input_hint(exc.reason, opts))
         if exc.reason == "identity-unreadable":
             raise UnableError(message, hint=_HINTS[exc.reason])
         mode = style.decide(sys.stderr, fmt=opts.format,
                             no_color=opts.no_color)
         print(style.error_line(message, mode), file=sys.stderr)
-        if exc.reason in _HINTS:
-            print(style.hint_line(_HINTS[exc.reason], mode),
-                  file=sys.stderr)
+        hint = _hint(exc.reason, opts)
+        if hint is not None:
+            print(style.hint_line(hint, mode), file=sys.stderr)
         return ExitCode.NO
     payload = run_cli.status_payload(driver)
     if opts.format == "json":
