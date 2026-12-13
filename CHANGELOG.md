@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `factorykit` command line (#175, #176, #177, #178), run as
+  `python3 -m factory_kit`. Global options `--profile`, `--state-dir`,
+  `--repo`, `--format text|json` (`--json`), `--no-color` and `-v`/`-q`
+  work before or after the subcommand, and each one resolves as flag,
+  then a `FACTORYKIT_PROFILE`, `FACTORYKIT_STATE_DIR`, `FACTORYKIT_REPO`
+  or `FACTORYKIT_FORMAT` variable, then an optional `cli:` group in
+  `.factory-kit.yml`, then the default. A standard-library style module
+  in the btop look draws the frames, meters, tables and status symbols
+  at 80, 60, 40 and 24 columns, styles only a terminal (or
+  `FORCE_COLOR`), and honours `NO_COLOR`, `--no-color` and
+  `TERM=dumb`. Every command shares one exit-code table: 0 ok, 1 no or
+  refused, 2 usage, 3 input error, 4 unable, 130 interrupted.
+  `factorykit status` is the first subcommand: the `run status` data
+  as one box with a share meter per stage, the work and checks tables
+  and the stuck items, tab-separated records when piped, and with
+  `--format json` the same payload as `python3 -m factory_kit.run status
+  --json`. `python3 -m factory_kit.run` keeps its output.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts
