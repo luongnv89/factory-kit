@@ -54,8 +54,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
-    return exitcodes.run_guarded(
-        lambda: args.func(args, options.resolve(args)),
-        verbose=getattr(args, "verbose", 0),
-        fmt=getattr(args, "format", "text"),
+    verbose = getattr(args, "verbose", 0)
+    # Two guarded steps: an error from resolve() itself is styled with
+    # the raw flags; everything after it with the resolved options, so
+    # json from FACTORYKIT_FORMAT or the manifest keeps stderr plain.
+    resolved: list[options.Options] = []
+
+    def resolve() -> int:
+        resolved.append(options.resolve(args))
+        return exitcodes.ExitCode.OK
+
+    code = exitcodes.run_guarded(
+        resolve, verbose=verbose, fmt=getattr(args, "format", "text"),
         no_color=getattr(args, "no_color", False))
+    if not resolved:
+        return code
+    opts = resolved[0]
+    return exitcodes.run_guarded(
+        lambda: args.func(args, opts), verbose=verbose, fmt=opts.format,
+        no_color=opts.no_color)

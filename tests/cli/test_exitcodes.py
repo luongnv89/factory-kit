@@ -191,6 +191,18 @@ class ExitUnable(_Child):
         proc = self.run_harness("crash", "--no-color", FORCE_COLOR="1")
         self.assert_error(proc, 4, "ZeroDivisionError: division by zero")
 
+    def test_json_from_the_variable_keeps_stderr_plain(self):
+        # The guard styles with the resolved format, not the raw flag.
+        proc = self.run_harness("crash", FACTORYKIT_FORMAT="json",
+                                FORCE_COLOR="1")
+        self.assert_error(proc, 4, "ZeroDivisionError: division by zero")
+
+    def test_json_from_the_manifest_keeps_stderr_plain(self):
+        (self.cwd / ".factory-kit.yml").write_text(
+            "cli:\n  format: json\n", encoding="utf-8")
+        proc = self.run_harness("crash", FORCE_COLOR="1")
+        self.assert_error(proc, 4, "ZeroDivisionError: division by zero")
+
     def test_text_format_under_force_color_styles_stderr(self):
         proc = self.run_harness("crash", FORCE_COLOR="1")
         self.assertEqual(proc.returncode, 4, proc.stderr)
