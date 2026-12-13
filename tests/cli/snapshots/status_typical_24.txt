@@ -1,0 +1,255 @@
+factory-demo
+repo
+/srv/repos/factory-demo
+6 work, 0 stuck; flow:
+implement, review,
+publish, verify,
+preview, approve, merge
+remote fresh since
+2027-01-15T07:55:00+00:0
+0; last success
+2027-01-15T07:55:00+00:0
+0
+
+stages
+stage:  implement
+count:  2
+share:  ■■■········ 33%
+oldest: 2h
+
+stage:  review
+count:  1
+share:  ■·········· 17%
+oldest: 25m
+
+stage:  publish
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  verify
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  preview
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  approve
+count:  1
+share:  ■·········· 17%
+oldest: 50m
+
+stage:  merge
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  paused
+count:  1
+share:  ■·········· 17%
+oldest: unknown
+
+stage:  completed
+count:  1
+share:  ■·········· 17%
+oldest: 24h
+
+work
+issue:      ● #11
+stage:      implement
+state:      active
+age:        10m
+last event: attempt_star
+            ted 90s ago
+tries:      impl 1/2, re
+            view 0
+reason:     -
+work key:   gh:R_1#11-g1
+queue:      queued
+gates:      none
+plan gate:  no
+stuck:      none
+override:   -
+
+issue:      ▲ #14
+stage:      implement
+state:      pending
+age:        2h
+last event: gate_request
+            ed, age unkn
+            own
+tries:      impl 0/2, re
+            view 0
+reason:     awaiting pla
+            n approval
+work key:   gh:R_1#14-g1
+queue:      awaiting-gat
+            e
+gates:      gate-plan-ap
+            proval-14-1
+plan gate:  yes
+stuck:      none
+override:   -
+
+issue:      ● #12
+stage:      review
+state:      active
+age:        25m
+last event: review_recor
+            ded 5m ago
+tries:      impl 2/2, re
+            view 1
+reason:     -
+work key:   gh:R_1#12-g1
+queue:      reviewed
+gates:      none
+plan gate:  no
+stuck:      none
+override:   -
+
+issue:      ● #15
+stage:      approve
+state:      active
+age:        50m
+last event: approval_req
+            uested 48m a
+            go
+tries:      impl 1/2, re
+            view 1
+reason:     -
+work key:   gh:R_1#15-g1
+queue:      awaiting-app
+            roval
+gates:      none
+plan gate:  no
+stuck:      none
+override:   skips triage
+            , plan (prot
+            otype, activ
+            e) ovr-15-1
+            by gh:operat
+            or-1
+
+issue:      ▲ #16
+stage:      paused
+state:      paused
+age:        unknown
+last event: unknown
+tries:      impl 0/2, re
+            view 0
+reason:     operator pau
+            se
+work key:   gh:R_1#16-g1
+queue:      paused
+gates:      none
+plan gate:  no
+stuck:      none
+override:   -
+
+issue:      ● #10
+stage:      completed
+state:      completed
+age:        24h
+last event: merge_confir
+            med 60m ago
+tries:      impl 1/2, re
+            view 1
+reason:     -
+work key:   gh:R_1#10-g1
+queue:      completed
+gates:      none
+plan gate:  no
+stuck:      none
+override:   -
+
+checks
+issue:      #10
+head:       9f2c4e1a7b3d
+            5f6e8a0b1c2d
+            3e4f5a6b7c8d
+            9e0f
+pr:         #101
+verify:     passed
+preview:    ready, https
+            ://preview.e
+            xample.inval
+            id/pr-101, s
+            moke 2m ago
+approval:   approved, mr
+            -10-1, expir
+            es 2027-01-1
+            5T05:13:20+0
+            0:00
+merge:      merged, 1a2b
+            3c4d5e6f7a8b
+            9c0d1e2f3a4b
+            5c6d7e8f9a0b
+queue note: -
+
+issue:      #11
+head:       -
+pr:         -
+verify:     -
+preview:    -
+approval:   -
+merge:      -
+queue note: -
+
+issue:      #12
+head:       4b5c6d7e8f9a
+            0b1c2d3e4f5a
+            6b7c8d9e0f1a
+            2b3c
+pr:         #102
+verify:     pending: req
+            uired checks
+             running
+preview:    pending, -,
+            -
+approval:   -
+merge:      -
+queue note: -
+
+issue:      #14
+head:       -
+pr:         -
+verify:     -
+preview:    -
+approval:   -
+merge:      -
+queue note: awaiting pla
+            n approval
+
+issue:      #15
+head:       7e8f9a0b1c2d
+            3e4f5a6b7c8d
+            9e0f1a2b3c4d
+            5e6f
+pr:         #103
+verify:     passed
+preview:    ready, https
+            ://preview.e
+            xample.inval
+            id/pr-103, s
+            moke 45s ago
+approval:   awaiting, mr
+            -15-1, expir
+            es 2027-01-1
+            5T09:00:00+0
+            0:00
+merge:      -
+queue note: -
+
+issue:      #16
+head:       -
+pr:         -
+verify:     -
+preview:    -
+approval:   -
+merge:      -
+queue note: operator pau
+            se
+stuck: none

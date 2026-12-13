@@ -1,0 +1,43 @@
+╭─┐a-repository-with-a-rather-long-directory-name┌─────────────────────────────╮
+│ remote stale since 2027-01-15T06:00:00+00:00 — evidence stages paused until  │
+│ reconciliation succeeds                                                      │
+│ repo /srv/repos/a-repository-with-a-rather-long-directory-name               │
+│ 4 work, 4 stuck; flow: implement, review, publish, verify, preview, approve, │
+│ merge                                                                        │
+│ remote stale since 2027-01-15T06:00:00+00:00; last success                   │
+│ 2027-01-15T04:00:00+00:00                                                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ stages                                                                       │
+│ stage        count  share                      oldest                        │
+│ implement    0      ···················· 0%    -                             │
+│ review       0      ···················· 0%    -                             │
+│ publish      0      ···················· 0%    -                             │
+│ verify       1      ■■■■■··············· 25%   40m                           │
+│ preview      0      ···················· 0%    -                             │
+│ approve      1      ■■■■■··············· 25%   2h                            │
+│ merge        0      ···················· 0%    -                             │
+│ parked       1      ■■■■■··············· 25%   25h                           │
+│ quarantined  1      ■■■■■··············· 25%   83m                           │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ work                                                                         │
+│ issue  stage      state      age  last event  tries     reason     work key  │
+│ ✗ #23  verify     active     40m  pr_publis…  impl 1/…  -          gh:R_1#2… │
+│ ✗ #24  approve    active     2h   approval_…  impl 1/…  -          gh:R_1#2… │
+│ ✗ #21  parked     parked     25h  work_park…  impl 2/…  [redacte…  gh:R_kgD… │
+│ ✗ #22  quaranti…  quaranti…  83m  work_quar…  impl 1/…  レビュー…  gh:R_1#2… │
+│ hidden: queue, gates, plan gate, stuck, override · all fields: --format json │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ checks                                                                       │
+│ issue  head       pr    verify     preview     approval    merge  queue note │
+│ #21    0123abcd…  #211  failed: …  -           -           -      [redacted… │
+│ #22    fedcba98…  #222  failed: …  failed, h…  -           -      tab\there… │
+│ #23    a1b2c3d4…  #233  pending    -           -           -      -          │
+│ #24    b1c2d3e4…  #244  passed     ready, ht…  expired, …  -      -          │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ stuck                                                                        │
+│ issue  stage        reasons                  work key                        │
+│ #21    parked       parked, no-recent-event  gh:R_kgDOLongRepositoryIdentif… │
+│ #22    quarantined  quarantined              gh:R_1#22-g1                    │
+│ #23    verify       checks-overdue           gh:R_1#23-g2                    │
+│ #24    approve      approval-expired         gh:R_1#24-g1                    │
+╰─┘stuck: #21, #22, #23, #24└──────────────────────────────────────────────────╯

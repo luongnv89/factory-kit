@@ -1,0 +1,381 @@
+{
+  "banner": "remote stale since 2027-01-15T06:00:00+00:00 — evidence stages paused until reconciliation succeeds",
+  "flow": [
+    "implement",
+    "review",
+    "publish",
+    "verify",
+    "preview",
+    "approve",
+    "merge"
+  ],
+  "now_epoch": 1800000000.0,
+  "remote": {
+    "last_success_epoch": 1799985600.0,
+    "remote_state": "stale",
+    "since": "2027-01-15T06:00:00+00:00"
+  },
+  "repo": "/srv/repos/a-repository-with-a-rather-long-directory-name",
+  "rules": {
+    "check_grace_s": 900.0,
+    "implementation_attempts": 2,
+    "observation_freshness_minutes": 15
+  },
+  "stages": [
+    {
+      "count": 0,
+      "items": [],
+      "stage": "implement"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "review"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "publish"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 2400,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 1
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 23,
+          "last_event": {
+            "age_s": 2400,
+            "kind": "pr_published"
+          },
+          "queue_state": "reviewed",
+          "stage": "verify",
+          "state": "active",
+          "state_reason": null,
+          "stuck": [
+            "checks-overdue"
+          ],
+          "work_key": "gh:R_1#23-g2"
+        }
+      ],
+      "stage": "verify"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "preview"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 7200,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 1
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 24,
+          "last_event": {
+            "age_s": 7100,
+            "kind": "approval_requested"
+          },
+          "queue_state": "awaiting-approval",
+          "stage": "approve",
+          "state": "active",
+          "state_reason": null,
+          "stuck": [
+            "approval-expired"
+          ],
+          "work_key": "gh:R_1#24-g1"
+        }
+      ],
+      "stage": "approve"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "merge"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "paused"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 90000,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 2
+            },
+            "review": {
+              "limit": null,
+              "used": 2
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 21,
+          "last_event": {
+            "age_s": 89000,
+            "kind": "work_parked"
+          },
+          "queue_state": "parked",
+          "stage": "parked",
+          "state": "parked",
+          "state_reason": "<canary 0> review-verdict-missing",
+          "stuck": [
+            "parked",
+            "no-recent-event"
+          ],
+          "work_key": "gh:R_kgDOLongRepositoryIdentifier#21-g3-retry-after-quarantine-release"
+        }
+      ],
+      "stage": "parked"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 5000,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 0
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 22,
+          "last_event": {
+            "age_s": 4990,
+            "kind": "work_quarantined"
+          },
+          "queue_state": "quarantined",
+          "stage": "quarantined",
+          "state": "quarantined",
+          "state_reason": "レビュー待ちの作業 — 全角テキスト",
+          "stuck": [
+            "quarantined"
+          ],
+          "work_key": "gh:R_1#22-g1"
+        }
+      ],
+      "stage": "quarantined"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "blocked"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "completed"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "canceled"
+    }
+  ],
+  "stuck": [
+    {
+      "issue": 21,
+      "reasons": [
+        "parked",
+        "no-recent-event"
+      ],
+      "stage": "parked",
+      "work_key": "gh:R_kgDOLongRepositoryIdentifier#21-g3-retry-after-quarantine-release"
+    },
+    {
+      "issue": 22,
+      "reasons": [
+        "quarantined"
+      ],
+      "stage": "quarantined",
+      "work_key": "gh:R_1#22-g1"
+    },
+    {
+      "issue": 23,
+      "reasons": [
+        "checks-overdue"
+      ],
+      "stage": "verify",
+      "work_key": "gh:R_1#23-g2"
+    },
+    {
+      "issue": 24,
+      "reasons": [
+        "approval-expired"
+      ],
+      "stage": "approve",
+      "work_key": "gh:R_1#24-g1"
+    }
+  ],
+  "work": [
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 2,
+        "review": 2
+      },
+      "flow_override": null,
+      "head_sha": "0123abcd4567ef890123abcd4567ef890123abcd",
+      "issue": 21,
+      "linked_pr": 211,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": null,
+        "url": null
+      },
+      "queue_reason": "<canary 7> review-verdict-missing",
+      "queue_state": "parked",
+      "state": "parked",
+      "state_reason": "<canary 0> review-verdict-missing",
+      "verification": {
+        "reason": "<canary 4> leaked in a check log",
+        "status": "failed"
+      },
+      "work_key": "gh:R_kgDOLongRepositoryIdentifier#21-g3-retry-after-quarantine-release"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 0
+      },
+      "flow_override": null,
+      "head_sha": "fedcba9876543210fedcba9876543210fedcba98",
+      "issue": 22,
+      "linked_pr": 222,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": 7000,
+        "state": "failed",
+        "url": "https://preview-222.example.invalid/factory-kit/pull/222/very/long/path/segment/that/needs/wrapping/index.html"
+      },
+      "queue_reason": "tab\there and a newline\nhere",
+      "queue_state": "quarantined",
+      "state": "quarantined",
+      "state_reason": "レビュー待ちの作業 — 全角テキスト",
+      "verification": {
+        "reason": "テスト失敗",
+        "status": "failed"
+      },
+      "work_key": "gh:R_1#22-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 1
+      },
+      "flow_override": null,
+      "head_sha": "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0",
+      "issue": 23,
+      "linked_pr": 233,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": null,
+        "url": null
+      },
+      "queue_reason": null,
+      "queue_state": "reviewed",
+      "state": "active",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": "pending"
+      },
+      "work_key": "gh:R_1#23-g2"
+    },
+    {
+      "approval": {
+        "expires_epoch": 1799996400.0,
+        "request_id": "mr-24-1",
+        "state": "expired"
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 1
+      },
+      "flow_override": null,
+      "head_sha": "b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0",
+      "issue": 24,
+      "linked_pr": 244,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": 7000,
+        "state": "ready",
+        "url": "https://preview.example.invalid/pr-244"
+      },
+      "queue_reason": null,
+      "queue_state": "awaiting-approval",
+      "state": "active",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": "passed"
+      },
+      "work_key": "gh:R_1#24-g1"
+    }
+  ]
+}

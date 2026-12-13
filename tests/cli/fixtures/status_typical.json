@@ -1,0 +1,476 @@
+{
+  "banner": null,
+  "flow": [
+    "implement",
+    "review",
+    "publish",
+    "verify",
+    "preview",
+    "approve",
+    "merge"
+  ],
+  "now_epoch": 1800000000.0,
+  "remote": {
+    "last_success_epoch": 1799999700.0,
+    "remote_state": "fresh",
+    "since": "2027-01-15T07:55:00+00:00"
+  },
+  "repo": "/srv/repos/factory-demo",
+  "rules": {
+    "check_grace_s": 900.0,
+    "implementation_attempts": 2,
+    "observation_freshness_minutes": 15
+  },
+  "stages": [
+    {
+      "count": 2,
+      "items": [
+        {
+          "age_in_stage_s": 600,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 0
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 11,
+          "last_event": {
+            "age_s": 90,
+            "kind": "attempt_started"
+          },
+          "queue_state": "queued",
+          "stage": "implement",
+          "state": "active",
+          "state_reason": null,
+          "stuck": [],
+          "work_key": "gh:R_1#11-g1"
+        },
+        {
+          "age_in_stage_s": 7300,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 0
+            },
+            "review": {
+              "limit": null,
+              "used": 0
+            }
+          },
+          "awaiting_plan_approval": true,
+          "flow_override": null,
+          "gate_requests": [
+            "gate-plan-approval-14-1"
+          ],
+          "issue": 14,
+          "last_event": {
+            "age_s": null,
+            "kind": "gate_requested"
+          },
+          "queue_state": "awaiting-gate",
+          "stage": "implement",
+          "state": "pending",
+          "state_reason": "awaiting plan approval",
+          "stuck": [],
+          "work_key": "gh:R_1#14-g1"
+        }
+      ],
+      "stage": "implement"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 1500,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 2
+            },
+            "review": {
+              "limit": null,
+              "used": 1
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 12,
+          "last_event": {
+            "age_s": 300,
+            "kind": "review_recorded"
+          },
+          "queue_state": "reviewed",
+          "stage": "review",
+          "state": "active",
+          "state_reason": null,
+          "stuck": [],
+          "work_key": "gh:R_1#12-g1"
+        }
+      ],
+      "stage": "review"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "publish"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "verify"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "preview"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 3000,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 1
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": {
+            "actor_ref": "gh:operator-1",
+            "override_id": "ovr-15-1",
+            "override_reason": "prototype",
+            "skipped_stages": [
+              "triage",
+              "plan"
+            ],
+            "state": "active"
+          },
+          "gate_requests": [],
+          "issue": 15,
+          "last_event": {
+            "age_s": 2900,
+            "kind": "approval_requested"
+          },
+          "queue_state": "awaiting-approval",
+          "stage": "approve",
+          "state": "active",
+          "state_reason": null,
+          "stuck": [],
+          "work_key": "gh:R_1#15-g1"
+        }
+      ],
+      "stage": "approve"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "merge"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": null,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 0
+            },
+            "review": {
+              "limit": null,
+              "used": 0
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 16,
+          "last_event": null,
+          "queue_state": "paused",
+          "stage": "paused",
+          "state": "paused",
+          "state_reason": "operator pause",
+          "stuck": [],
+          "work_key": "gh:R_1#16-g1"
+        }
+      ],
+      "stage": "paused"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "parked"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "quarantined"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "blocked"
+    },
+    {
+      "count": 1,
+      "items": [
+        {
+          "age_in_stage_s": 86400,
+          "attempts": {
+            "implementation": {
+              "limit": 2,
+              "used": 1
+            },
+            "review": {
+              "limit": null,
+              "used": 1
+            }
+          },
+          "awaiting_plan_approval": false,
+          "flow_override": null,
+          "gate_requests": [],
+          "issue": 10,
+          "last_event": {
+            "age_s": 3600,
+            "kind": "merge_confirmed"
+          },
+          "queue_state": "completed",
+          "stage": "completed",
+          "state": "completed",
+          "state_reason": null,
+          "stuck": [],
+          "work_key": "gh:R_1#10-g1"
+        }
+      ],
+      "stage": "completed"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "canceled"
+    }
+  ],
+  "stuck": [],
+  "work": [
+    {
+      "approval": {
+        "expires_epoch": 1799990000.0,
+        "request_id": "mr-10-1",
+        "state": "approved"
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 1
+      },
+      "flow_override": null,
+      "head_sha": "9f2c4e1a7b3d5f6e8a0b1c2d3e4f5a6b7c8d9e0f",
+      "issue": 10,
+      "linked_pr": 101,
+      "merge": {
+        "merge_sha": "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+        "state": "merged"
+      },
+      "preview": {
+        "smoke_age_s": 120,
+        "state": "ready",
+        "url": "https://preview.example.invalid/pr-101"
+      },
+      "queue_reason": null,
+      "queue_state": "completed",
+      "state": "completed",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": "passed"
+      },
+      "work_key": "gh:R_1#10-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 0
+      },
+      "flow_override": null,
+      "head_sha": null,
+      "issue": 11,
+      "linked_pr": null,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": null,
+        "url": null
+      },
+      "queue_reason": null,
+      "queue_state": "queued",
+      "state": "active",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": null
+      },
+      "work_key": "gh:R_1#11-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 2,
+        "review": 1
+      },
+      "flow_override": null,
+      "head_sha": "4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c",
+      "issue": 12,
+      "linked_pr": 102,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": "pending",
+        "url": null
+      },
+      "queue_reason": null,
+      "queue_state": "reviewed",
+      "state": "active",
+      "state_reason": null,
+      "verification": {
+        "reason": "required checks running",
+        "status": "pending"
+      },
+      "work_key": "gh:R_1#12-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 0,
+        "review": 0
+      },
+      "flow_override": null,
+      "head_sha": null,
+      "issue": 14,
+      "linked_pr": null,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": null,
+        "url": null
+      },
+      "queue_reason": "awaiting plan approval",
+      "queue_state": "awaiting-gate",
+      "state": "pending",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": null
+      },
+      "work_key": "gh:R_1#14-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": 1800003600.0,
+        "request_id": "mr-15-1",
+        "state": "awaiting"
+      },
+      "attempts": {
+        "implementation": 1,
+        "review": 1
+      },
+      "flow_override": {
+        "actor_ref": "gh:operator-1",
+        "override_id": "ovr-15-1",
+        "override_reason": "prototype",
+        "skipped_stages": [
+          "triage",
+          "plan"
+        ],
+        "state": "active"
+      },
+      "head_sha": "7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f",
+      "issue": 15,
+      "linked_pr": 103,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": 45,
+        "state": "ready",
+        "url": "https://preview.example.invalid/pr-103"
+      },
+      "queue_reason": null,
+      "queue_state": "awaiting-approval",
+      "state": "active",
+      "state_reason": null,
+      "verification": {
+        "reason": null,
+        "status": "passed"
+      },
+      "work_key": "gh:R_1#15-g1"
+    },
+    {
+      "approval": {
+        "expires_epoch": null,
+        "request_id": null,
+        "state": null
+      },
+      "attempts": {
+        "implementation": 0,
+        "review": 0
+      },
+      "flow_override": null,
+      "head_sha": null,
+      "issue": 16,
+      "linked_pr": null,
+      "merge": {
+        "merge_sha": null,
+        "state": null
+      },
+      "preview": {
+        "smoke_age_s": null,
+        "state": null,
+        "url": null
+      },
+      "queue_reason": "operator pause",
+      "queue_state": "paused",
+      "state": "paused",
+      "state_reason": "operator pause",
+      "verification": {
+        "reason": null,
+        "status": null
+      },
+      "work_key": "gh:R_1#16-g1"
+    }
+  ]
+}

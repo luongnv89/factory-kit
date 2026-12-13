@@ -1,0 +1,89 @@
+{
+  "banner": "remote unknown since unknown — evidence stages paused until reconciliation succeeds",
+  "flow": [
+    "implement",
+    "review",
+    "publish",
+    "verify",
+    "preview",
+    "approve",
+    "merge"
+  ],
+  "now_epoch": 1800000000.0,
+  "remote": null,
+  "repo": "/srv/repos/empty-repo",
+  "rules": {
+    "check_grace_s": 900.0,
+    "implementation_attempts": 2,
+    "observation_freshness_minutes": 15
+  },
+  "stages": [
+    {
+      "count": 0,
+      "items": [],
+      "stage": "implement"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "review"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "publish"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "verify"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "preview"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "approve"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "merge"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "paused"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "parked"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "quarantined"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "blocked"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "completed"
+    },
+    {
+      "count": 0,
+      "items": [],
+      "stage": "canceled"
+    }
+  ],
+  "stuck": [],
+  "work": []
+}

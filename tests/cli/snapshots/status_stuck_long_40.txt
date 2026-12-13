@@ -1,0 +1,199 @@
+╭─┐a-repository-with-a-rather-long-d…┌─╮
+│ remote stale since                   │
+│ 2027-01-15T06:00:00+00:00 — evidence │
+│ stages paused until reconciliation   │
+│ succeeds                             │
+│ repo                                 │
+│ /srv/repos/a-repository-with-a-rathe │
+│ r-long-directory-name                │
+│ 4 work, 4 stuck; flow: implement,    │
+│ review, publish, verify, preview,    │
+│ approve, merge                       │
+│ remote stale since                   │
+│ 2027-01-15T06:00:00+00:00; last      │
+│ success 2027-01-15T04:00:00+00:00    │
+├──────────────────────────────────────┤
+│ stages                               │
+│ stage:  implement                    │
+│ count:  0                            │
+│ share:  ···················· 0%      │
+│ oldest: -                            │
+├──────────────────────────────────────┤
+│ stage:  review                       │
+│ count:  0                            │
+│ share:  ···················· 0%      │
+│ oldest: -                            │
+├──────────────────────────────────────┤
+│ stage:  publish                      │
+│ count:  0                            │
+│ share:  ···················· 0%      │
+│ oldest: -                            │
+├──────────────────────────────────────┤
+│ stage:  verify                       │
+│ count:  1                            │
+│ share:  ■■■■■··············· 25%     │
+│ oldest: 40m                          │
+├──────────────────────────────────────┤
+│ stage:  preview                      │
+│ count:  0                            │
+│ share:  ···················· 0%      │
+│ oldest: -                            │
+├──────────────────────────────────────┤
+│ stage:  approve                      │
+│ count:  1                            │
+│ share:  ■■■■■··············· 25%     │
+│ oldest: 2h                           │
+├──────────────────────────────────────┤
+│ stage:  merge                        │
+│ count:  0                            │
+│ share:  ···················· 0%      │
+│ oldest: -                            │
+├──────────────────────────────────────┤
+│ stage:  parked                       │
+│ count:  1                            │
+│ share:  ■■■■■··············· 25%     │
+│ oldest: 25h                          │
+├──────────────────────────────────────┤
+│ stage:  quarantined                  │
+│ count:  1                            │
+│ share:  ■■■■■··············· 25%     │
+│ oldest: 83m                          │
+├──────────────────────────────────────┤
+│ work                                 │
+│ issue:      ✗ #23                    │
+│ stage:      verify                   │
+│ state:      active                   │
+│ age:        40m                      │
+│ last event: pr_published 40m ago     │
+│ tries:      impl 1/2, review 1       │
+│ reason:     -                        │
+│ work key:   gh:R_1#23-g2             │
+│ queue:      reviewed                 │
+│ gates:      none                     │
+│ plan gate:  no                       │
+│ stuck:      checks-overdue           │
+│ override:   -                        │
+├──────────────────────────────────────┤
+│ issue:      ✗ #24                    │
+│ stage:      approve                  │
+│ state:      active                   │
+│ age:        2h                       │
+│ last event: approval_requested 118m  │
+│             ago                      │
+│ tries:      impl 1/2, review 1       │
+│ reason:     -                        │
+│ work key:   gh:R_1#24-g1             │
+│ queue:      awaiting-approval        │
+│ gates:      none                     │
+│ plan gate:  no                       │
+│ stuck:      approval-expired         │
+│ override:   -                        │
+├──────────────────────────────────────┤
+│ issue:      ✗ #21                    │
+│ stage:      parked                   │
+│ state:      parked                   │
+│ age:        25h                      │
+│ last event: work_parked 24h ago      │
+│ tries:      impl 2/2, review 2       │
+│ reason:     [redacted] review-verdic │
+│             t-missing                │
+│ work key:   gh:R_kgDOLongRepositoryI │
+│             dentifier#21-g3-retry-af │
+│             ter-quarantine-release   │
+│ queue:      parked                   │
+│ gates:      none                     │
+│ plan gate:  no                       │
+│ stuck:      parked, no-recent-event  │
+│ override:   -                        │
+├──────────────────────────────────────┤
+│ issue:      ✗ #22                    │
+│ stage:      quarantined              │
+│ state:      quarantined              │
+│ age:        83m                      │
+│ last event: work_quarantined 83m ago │
+│ tries:      impl 1/2, review 0       │
+│ reason:     レビュー待ちの作業 — 全  │
+│             角テキスト               │
+│ work key:   gh:R_1#22-g1             │
+│ queue:      quarantined              │
+│ gates:      none                     │
+│ plan gate:  no                       │
+│ stuck:      quarantined              │
+│ override:   -                        │
+├──────────────────────────────────────┤
+│ checks                               │
+│ issue:      #21                      │
+│ head:       0123abcd4567ef890123abcd │
+│             4567ef890123abcd         │
+│ pr:         #211                     │
+│ verify:     failed: [redacted] leake │
+│             d in a check log         │
+│ preview:    -                        │
+│ approval:   -                        │
+│ merge:      -                        │
+│ queue note: [redacted] review-verdic │
+│             t-missing                │
+├──────────────────────────────────────┤
+│ issue:      #22                      │
+│ head:       fedcba9876543210fedcba98 │
+│             76543210fedcba98         │
+│ pr:         #222                     │
+│ verify:     failed: テスト失敗       │
+│ preview:    failed, https://preview- │
+│             222.example.invalid/fact │
+│             ory-kit/pull/222/very/lo │
+│             ng/path/segment/that/nee │
+│             ds/wrapping/index.html,  │
+│             smoke 116m ago           │
+│ approval:   -                        │
+│ merge:      -                        │
+│ queue note: tab\there and a newline\ │
+│             nhere                    │
+├──────────────────────────────────────┤
+│ issue:      #23                      │
+│ head:       a1b2c3d4e5f6a7b8c9d0e1f2 │
+│             a3b4c5d6e7f8a9b0         │
+│ pr:         #233                     │
+│ verify:     pending                  │
+│ preview:    -                        │
+│ approval:   -                        │
+│ merge:      -                        │
+│ queue note: -                        │
+├──────────────────────────────────────┤
+│ issue:      #24                      │
+│ head:       b1c2d3e4f5a6b7c8d9e0f1a2 │
+│             b3c4d5e6f7a8b9c0         │
+│ pr:         #244                     │
+│ verify:     passed                   │
+│ preview:    ready, https://preview.e │
+│             xample.invalid/pr-244, s │
+│             moke 116m ago            │
+│ approval:   expired, mr-24-1, expire │
+│             s 2027-01-15T07:00:00+00 │
+│             :00                      │
+│ merge:      -                        │
+│ queue note: -                        │
+├──────────────────────────────────────┤
+│ stuck                                │
+│ issue:    #21                        │
+│ stage:    parked                     │
+│ reasons:  parked, no-recent-event    │
+│ work key: gh:R_kgDOLongRepositoryIde │
+│           ntifier#21-g3-retry-after- │
+│           quarantine-release         │
+├──────────────────────────────────────┤
+│ issue:    #22                        │
+│ stage:    quarantined                │
+│ reasons:  quarantined                │
+│ work key: gh:R_1#22-g1               │
+├──────────────────────────────────────┤
+│ issue:    #23                        │
+│ stage:    verify                     │
+│ reasons:  checks-overdue             │
+│ work key: gh:R_1#23-g2               │
+├──────────────────────────────────────┤
+│ issue:    #24                        │
+│ stage:    approve                    │
+│ reasons:  approval-expired           │
+│ work key: gh:R_1#24-g1               │
+╰─┘stuck: #21, #22, #23, #24└──────────╯
