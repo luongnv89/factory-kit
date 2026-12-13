@@ -47,7 +47,8 @@ __all__ = [
 
 #: Top-level groups owned by ``.factory-kit.yml`` (schema v1; ``flow``
 #: is the schema-v2 declared flow, #88; ``publication`` is the optional
-#: publication identity, #144).
+#: publication identity, #144; ``cli`` holds the factorykit CLI's
+#: display defaults, #175).
 FACTORY_OWNED = (
     "factory_kit",
     "identity",
@@ -62,6 +63,7 @@ FACTORY_OWNED = (
     "endpoint",
     "flow",
     "publication",
+    "cli",
 )
 
 #: First-segment namespaces owned by IDD inside ``.gitissue.yml``.
