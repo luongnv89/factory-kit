@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="FactoryKit">
+  <rect width="16" height="16" rx="1" fill="#0A0A0A"/>
+  <g transform="scale(0.25)">
+    <path fill="#FAFAFA" d="M4 4H60L48 16H20V24H40L28 36H20V56H4Z"/>
+    <path fill="#00FF41" d="M28 48L34 42L40 48L54 34L60 40L40 60Z"/>
+  </g>
+</svg>

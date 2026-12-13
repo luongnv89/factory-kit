@@ -33,6 +33,7 @@ from dataclasses import dataclass
 
 from . import findings as _findings
 from . import plan as _plan
+from ..events import schema as _schema
 from ..policy import review_rules as _review_rules
 
 __all__ = [
@@ -243,6 +244,11 @@ def _result_metadata(role, metadata, observed_head=None):
     return out or None
 
 
+def _is_number(value):
+    return isinstance(value, (int, float)) and \
+        not isinstance(value, bool)
+
+
 def _shape(values):
     return "|".join(f'"{v}"' for v in values)
 
@@ -376,15 +382,52 @@ class HermesKanbanWorker(WorkerPort):
 
     # -- workspace --------------------------------------------------------
 
-    def _is_worktree(self, workspace):
-        """True when ``workspace`` is already a git worktree (the fix
-        attempt reuses the implementation branch instead of re-adding)."""
+    def _is_worktree(self, workspace, branch):
+        """True when ``workspace`` is the expected linked worktree on
+        ``branch``. A missing path or empty directory is creation-
+        eligible; every other shape refuses before git can mutate it."""
         try:
-            self._invoke([self.git_bin, "-C", workspace,
-                          "rev-parse", "--git-dir"])
-        except WorkerError:
-            return False
-        return True
+            if os.path.islink(workspace):
+                raise WorkerError("workspace must not be a symlink")
+            dotgit = os.path.join(workspace, ".git")
+            if not os.path.lexists(dotgit):
+                if os.path.lexists(workspace):
+                    if not os.path.isdir(workspace):
+                        raise WorkerError(
+                            "workspace is not an empty directory")
+                    with os.scandir(workspace) as entries:
+                        if next(entries, None) is not None:
+                            raise WorkerError(
+                                "workspace is not an empty directory")
+                return False
+            if os.path.islink(dotgit) or not os.path.isfile(dotgit):
+                raise WorkerError(
+                    "workspace does not match the expected worktree and "
+                    "branch")
+            root = self._git("-C", workspace, "rev-parse",
+                             "--show-toplevel")
+            gitdir = self._git("-C", workspace, "rev-parse",
+                               "--path-format=absolute", "--git-dir")
+            common = self._git("-C", workspace, "rev-parse",
+                               "--path-format=absolute",
+                               "--git-common-dir")
+            expected = self._git("-C", self.repo_root, "rev-parse",
+                                 "--path-format=absolute",
+                                 "--git-common-dir")
+            ref = self._git("-C", workspace, "symbolic-ref", "HEAD")
+            if (os.path.realpath(root) != os.path.realpath(workspace) or
+                    os.path.realpath(gitdir) == os.path.realpath(common) or
+                    os.path.realpath(common) != os.path.realpath(expected) or
+                    os.path.realpath(workspace) ==
+                    os.path.realpath(self.repo_root) or
+                    ref != f"refs/heads/{branch}"):
+                raise WorkerError(
+                    "workspace does not match the expected worktree and "
+                    "branch")
+            return True
+        except OSError as exc:
+            raise WorkerError(
+                f"cannot inspect workspace: {exc}") from exc
 
     def _prepare_workspace(self, ctx):
         """Bind the lane's empty workspace dir to a fresh
@@ -392,7 +435,7 @@ class HermesKanbanWorker(WorkerPort):
         attempt. Returns the base SHA the branch was minted at (or is
         pinned to)."""
         branch = f"fk/issue-{ctx.issue}-g{ctx.generation}"
-        if not self._is_worktree(ctx.workspace):
+        if not self._is_worktree(ctx.workspace, branch):
             if ctx.role == "review":
                 raise WorkerError(
                     "review requires an existing worktree — "
@@ -835,6 +878,46 @@ class HermesKanbanWorker(WorkerPort):
                 seen = True
         return total if seen else None
 
+    def _usage_from_runs(self, runs):
+        """The latest run row's runtime-reported usage, or ``None``.
+
+        Hermes 0.21.5 run rows carry no usage field at all, so on the
+        live path this is ``None`` and the attempt stays *unknown*.
+        Only a top-level ``usage`` object is read: ``metadata`` is
+        whatever the worker chose to report, not a runtime measurement.
+        A row whose usage holds no numeric token count, billed amount
+        or quota figure is unknown too — the store marks any non-None
+        usage as measured, so a hollow shape must never reach it."""
+        latest = runs[-1] if runs else None
+        if not isinstance(latest, dict):
+            return None
+        usage = latest.get("usage")
+        if isinstance(usage, str):
+            try:
+                usage = json.loads(usage)
+            except ValueError:
+                return None
+        if not isinstance(usage, dict):
+            return None
+        norm = _schema.normalize_usage(usage)
+        # A token list with any numeric count is kept whole: an entry
+        # without one makes the total partial, which the report reads
+        # as unknown rather than as a smaller count.
+        tokens = norm["tokens"] if any(
+            _is_number(t.get("count")) for t in norm["tokens"] or []) \
+            else None
+        billed = norm["billed"] if norm["billed"] and \
+            _is_number(norm["billed"].get("amount")) else None
+        quota = norm["quota"] if norm["quota"] and any(
+            _is_number(norm["quota"].get(k))
+            for k in ("used", "limit", "remaining")) else None
+        if not (tokens or billed or quota):
+            return None
+        # Only the recognized pieces: ``extra`` would carry free-form
+        # runtime fields into the attempt_finished event.
+        return {"tokens": tokens, "billed": billed,
+                "quota": quota, "durations": norm["durations"]}
+
     def _block_reason(self, out):
         """The worker's ``kanban_block`` reason — from the task row's
         failure field or the last ``blocked`` event payload."""
@@ -929,6 +1012,7 @@ class HermesKanbanWorker(WorkerPort):
                               detail=detail or summary,
                               active_seconds=
                               self._elapsed_seconds(runs),
+                              usage=self._usage_from_runs(runs),
                               summary=summary, metadata=metadata)
 
     def _map_verdict(self, role, summary, metadata):
@@ -944,8 +1028,8 @@ class HermesKanbanWorker(WorkerPort):
         return "completed", str(summary or "")[:400]
 
     def _remember(self, ctx, handle, task_id, out, *, verdict,
-                  detail="", active_seconds=None, summary=None,
-                  metadata=None):
+                  detail="", active_seconds=None, usage=None,
+                  summary=None, metadata=None):
         """Commit the attempt's terminal result to the adapter cache —
         the durable ``result_for`` re-read key — bound to the observed
         worktree head so the driver's review-record stage can pin the
@@ -964,7 +1048,7 @@ class HermesKanbanWorker(WorkerPort):
         result = WorkerResult(verdict=verdict,
                               detail=str(detail or "")[:400],
                               active_seconds=active_seconds,
-                              usage=None,
+                              usage=usage,
                               metadata=_result_metadata(handle.role,
                                                         metadata,
                                                         observed_head))
@@ -1030,7 +1114,7 @@ class HermesKanbanWorker(WorkerPort):
         result = WorkerResult(verdict=verdict,
                               detail=str(detail or "")[:400],
                               active_seconds=self._elapsed_seconds(runs),
-                              usage=None,
+                              usage=self._usage_from_runs(runs),
                               metadata=_result_metadata(role, metadata))
         return {"kanban_task_id": str(task_id),
                 "status": task.get("status"),
@@ -1045,8 +1129,8 @@ class HermesKanbanWorker(WorkerPort):
         Otherwise ``reclaim`` releases any claim (a failure, e.g. no
         active claim, is tolerated) and ``block`` removes dispatch
         eligibility. The answer is decided only by the final ``show``:
-        a non-running status is ``confirmed``; a still-running status
-        or a failed read-back is ``uncertain``."""
+        a terminal status is ``confirmed``; anything else or a failed
+        read-back is ``uncertain``."""
         task_id = handle.runtime_ref
         if not task_id:
             return "uncertain"
@@ -1072,8 +1156,7 @@ class HermesKanbanWorker(WorkerPort):
             return "uncertain"
         task, _, _ = self._task_fields(out)
         status = str(task.get("status") or "").lower()
-        return "confirmed" if status not in _RUNNING_STATES \
-            else "uncertain"
+        return "confirmed" if status in _TERMINAL_STATES else "uncertain"
 
     def heartbeat(self, handle: SessionHandle) -> None:
         """Deliberate no-op: Hermes's gateway owns worker liveness — a

@@ -23,6 +23,8 @@ Run:  python3 -m unittest discover -s tests -v
   or: python3 tests/recovery/test_reconcile.py
 """
 
+import math
+import random
 import sys
 import tempfile
 import time
@@ -377,6 +379,168 @@ class TestA5Backoff(ReconcileFixture):
         self.assertEqual(wm["remote_state"], "fresh")
         self.assertEqual(wm["consecutive_failures"], 0)
         self.assertIsNotNone(wm["last_success_epoch"])
+
+
+# ---------------------------------------------------------------------------
+# #151 — BackoffPolicy.delay is total: a long outage (1,024+ failed
+#         passes) never overflows the exponential term
+# ---------------------------------------------------------------------------
+
+def reference_delay(base_s, factor, cap_s, failures, retry_after_s=None):
+    """The pre-#151 ``delay`` expression, verbatim — the oracle for
+    every input that did not raise before the fix."""
+    failures = max(1, int(failures))
+    delay = min(cap_s, base_s * factor ** (failures - 1))
+    if retry_after_s is not None:
+        try:
+            guidance = float(retry_after_s)
+        except (TypeError, ValueError):
+            guidance = None
+        if guidance is not None and guidance > delay:
+            delay = guidance
+    return delay
+
+
+def random_policy(rng):
+    """A valid ``(base_s, factor, cap_s)`` — log-uniform base and cap,
+    with factor exactly 1, barely above 1, or anywhere up to 10."""
+    base_s = 10 ** rng.uniform(-10, 3)
+    factor = rng.choice((1.0, 1 + 10 ** rng.uniform(-9, -1),
+                         rng.uniform(1, 10)))
+    cap_s = 10 ** rng.uniform(-3, 300)
+    return base_s, factor, cap_s
+
+
+class TestBackoffTotal151(unittest.TestCase):
+    """#151 A1/A2/A4 — ``delay`` returns a bounded value for every
+    ``failures >= 1`` and keeps every value it returned before."""
+
+    def test_delay_never_overflows_past_1024_failures(self):
+        # A1 — in (0, cap_s] without guidance, never OverflowError.
+        cases = [
+            (BackoffPolicy(), "1025", 1025, BACKOFF_CAP_S),
+            (BackoffPolicy(), "1030", 1030, BACKOFF_CAP_S),
+            (BackoffPolicy(), "10**6", 10 ** 6, BACKOFF_CAP_S),
+            (BackoffPolicy(), "10**400", 10 ** 400, BACKOFF_CAP_S),
+            # factor 1 never grows: the true delay is base_s forever.
+            (BackoffPolicy(5.0, 1.0, 300.0), "10**400", 10 ** 400, 5.0),
+            (BackoffPolicy(5.0, 1.0000001, 300.0), "10**400", 10 ** 400,
+             300.0),
+        ]
+        for pol, label, failures, expected in cases:
+            with self.subTest(base=pol.base_s, factor=pol.factor,
+                              failures=label):
+                got = pol.delay(failures)
+                self.assertIsInstance(got, float)
+                self.assertEqual(got, expected)
+        # A tiny base overflows the power before the product reaches
+        # the cap; the result still stays inside (0, cap_s].
+        tiny = BackoffPolicy(1e-10, 2.0, 1e300)
+        for failures in (1025, 2000, 10 ** 6):
+            with self.subTest(tiny_base=failures):
+                got = tiny.delay(failures)
+                self.assertGreater(got, 0.0)
+                self.assertLessEqual(got, 1e300)
+        # Upstream guidance above the cap still wins past the overflow.
+        self.assertEqual(BackoffPolicy().delay(10 ** 6, 900), 900.0)
+        self.assertEqual(BackoffPolicy().delay(10 ** 6, 30),
+                         BACKOFF_CAP_S)
+
+    def test_values_returned_before_are_unchanged(self):
+        # A2 — pinned values from before #151.
+        pol = BackoffPolicy()
+        for args, expected in [
+                ((1,), 1.0), ((2,), 2.0), ((9,), 256.0),
+                ((10,), 300.0), ((20,), 300.0), ((1024,), 300.0),
+                ((1, 900), 900.0), ((9, 30), 256.0),
+                ((1, "junk"), 1.0)]:
+            with self.subTest(args=args):
+                self.assertEqual(pol.delay(*args), expected)
+        thirds = BackoffPolicy(0.1, 3.0, 0.7)
+        self.assertEqual([thirds.delay(n) for n in (1, 2, 3)],
+                         [0.1, 0.30000000000000004, 0.7])
+        # A factor this close to 1 is far from the cap at 10**6.
+        self.assertEqual(BackoffPolicy(1.0, 1.0000001, 300.0)
+                         .delay(10 ** 6),
+                         1.0 * 1.0000001 ** (10 ** 6 - 1))
+        self.assertEqual(BackoffPolicy(5.0, 1.0, 300.0).delay(2 ** 63),
+                         5.0)
+        # min(cap, nan) is the cap — argument order is behaviour.
+        self.assertEqual(BackoffPolicy(math.nan).delay(3), BACKOFF_CAP_S)
+
+    def test_matches_old_expression_wherever_it_returned(self):
+        # A2 — differential against the pre-#151 expression.
+        rng = random.Random(151)
+        compared = 0
+        for _ in range(3000):
+            base_s, factor, cap_s = random_policy(rng)
+            failures = rng.choice((rng.randint(1, 60),
+                                   rng.randint(1, 2000), 10 ** 6))
+            retry_after_s = rng.choice((None, None, "junk",
+                                        rng.uniform(0, 2 * cap_s)))
+            try:
+                want = reference_delay(base_s, factor, cap_s, failures,
+                                       retry_after_s)
+            except OverflowError:
+                continue
+            compared += 1
+            got = BackoffPolicy(base_s, factor, cap_s).delay(
+                failures, retry_after_s)
+            self.assertEqual(
+                got, want,
+                (base_s, factor, cap_s, failures, retry_after_s))
+        self.assertGreater(compared, 2000)
+
+    def test_non_decreasing_and_capped_from_first_cap(self):
+        # A4 — property over random valid policies.
+        rng = random.Random(1024)
+        tail = (2000, 10 ** 4, 10 ** 6, 10 ** 400)
+        capped = 0
+        for _ in range(300):
+            base_s, factor, cap_s = random_policy(rng)
+            pol = BackoffPolicy(base_s, factor, cap_s)
+            seq = [pol.delay(n) for n in range(1, 1101)]
+            seq += [pol.delay(n) for n in tail]
+            policy = (base_s, factor, cap_s)
+            for prev, cur in zip(seq, seq[1:]):
+                self.assertLessEqual(prev, cur, policy)
+            if cap_s in seq:
+                capped += 1
+                first = seq.index(cap_s)
+                self.assertEqual(seq[first:],
+                                 [cap_s] * (len(seq) - first), policy)
+            self.assertTrue(all(0 < d <= cap_s for d in seq), policy)
+        # Most draws reach the cap, so the cap-absorbing check runs.
+        self.assertGreater(capped, 150)
+
+
+class TestLongOutage151(unittest.TestCase):
+    """#151 A3 — 1,030 consecutive failed passes: every tick commits its
+    failure and moves ``next_due_epoch`` forward by the bounded delay."""
+
+    def test_reconcile_survives_1030_failed_passes(self):
+        clock = [1_000_000.0]
+        store = durable.IntakeStore(":memory:")
+        self.addCleanup(store.close)
+        source = ScriptedIssueSource(
+            "repo", "owner/name",
+            faults={"poll": "down", "observe": "down"})
+        recovery = RecoveryService(
+            store, None, {}, intake=object(), issue_source=source,
+            now=lambda: clock[0])
+        previous_due = None
+        for failures in range(1, 1031):
+            recovery.tick()
+            wm = store.reconcile_watermark()
+            self.assertEqual(wm["consecutive_failures"], failures)
+            # 1, 2, 4 … 64s, then the 120s self-imposed discovery bound.
+            expected = (2.0 ** (failures - 1) if failures <= 7
+                        else DISCOVERY_BOUND_S)
+            self.assertEqual(wm["next_due_epoch"] - clock[0], expected)
+            if previous_due is not None:
+                self.assertGreater(wm["next_due_epoch"], previous_due)
+            previous_due = wm["next_due_epoch"]
+            clock[0] += DISCOVERY_BOUND_S + 1
 
 
 # ---------------------------------------------------------------------------

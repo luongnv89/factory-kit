@@ -10,7 +10,6 @@ semantics instead of a mock's opinion of them.
 """
 
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.events import schema  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     DispatchContext, HermesKanbanWorker, WorkerError)
 
@@ -247,6 +248,32 @@ class TestArgvShape(unittest.TestCase):
         worker = self._worker()
         with self.assertRaises(WorkerError):
             worker.start(ctx(self.ws, role="review"))
+
+    def test_review_in_ordinary_repo_subdirectory_refused(self):
+        ordinary = Path(self.repo) / "ordinary-subdir"
+        ordinary.mkdir()
+        worker = self._worker()
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(ordinary, role="review"))
+        self.assertEqual(self.runner.created, 0)
+
+    def test_wrong_branch_existing_worktree_refused(self):
+        worker = self._worker()
+        worker.start(ctx(self.ws))
+        original = _git(self.ws, "rev-parse", "--abbrev-ref", "HEAD")
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(self.ws, issue=8,
+                             attempt="fk-task-000001-a02"))
+        self.assertEqual(_git(self.ws, "rev-parse", "--abbrev-ref", "HEAD"),
+                         original)
+
+    def test_foreign_checkout_on_matching_branch_refused(self):
+        subprocess.run(["git", "clone", str(self.origin), str(self.ws)],
+                       capture_output=True, check=True)
+        _git(self.ws, "checkout", "-B", "fk/issue-7-g1")
+        worker = self._worker()
+        with self.assertRaises(WorkerError):
+            worker.start(ctx(self.ws))
 
     def test_review_reuses_worktree_and_maps_skill(self):
         worker = self._worker()
@@ -517,6 +544,182 @@ class TestCollectMapping(unittest.TestCase):
         self.assertEqual(info["metadata"]["head_sha"], "a" * 40)
         self.assertEqual(info["metadata"]["npm"], "11.19.0")
 
+    def test_live_0215_run_row_reports_unknown_usage(self):
+        """#159: the 0.21.5 run row fields (id, profile, status,
+        outcome, started_at, ended_at, summary, error, metadata,
+        worker_pid, step_key) carry no usage, so the attempt's usage
+        stays unknown — None, never an empty or zero-filled shape."""
+        worker, handle = self._dispatch()
+        self.runner.shows = [{
+            "task": {"id": "t_0001", "status": "done"},
+            "latest_summary": "smoke ok", "events": []}]
+        self.runner.runs = [{
+            "id": 1, "profile": "fk-impl", "status": "done",
+            "outcome": "completed",
+            "started_at": 1791275911, "ended_at": 1791276036,
+            "summary": "smoke ok", "error": None,
+            "metadata": {"head_sha": "a" * 40},
+            "worker_pid": 39392, "step_key": None}]
+        result = worker.collect(handle)
+        self.assertEqual(result.active_seconds, 125.0)
+        self.assertIsNone(result.usage)
+
+    def test_run_row_usage_is_measured(self):
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[{
+            "summary": "x", "metadata": {"head_sha": "abc"},
+            "elapsed_seconds": 5.0,
+            "usage": {"tokens": [{"count": 1200,
+                                  "provider": "openai-codex"}],
+                      "billed": {"amount": 0.42, "currency": "USD"},
+                      "note": "free-form runtime text"}}])]
+        result = worker.collect(handle)
+        self.assertEqual(result.usage["tokens"],
+                         [{"count": 1200, "provider": "openai-codex",
+                           "unit": "tokens"}])
+        self.assertEqual(result.usage["billed"],
+                         {"amount": 0.42, "currency": "USD"})
+        self.assertNotIn("extra", result.usage)
+        # The store normalizes again; the shape survives unchanged.
+        self.assertEqual(schema.normalize_usage(result.usage),
+                         result.usage)
+
+    def test_metadata_usage_self_report_is_unknown(self):
+        """A worker-asserted count in metadata is not a runtime
+        measurement — usage stays unknown."""
+        worker, handle = self._dispatch()
+        self.runner.shows = [show(
+            "done", summary="x",
+            metadata={"usage": {"tokens": 900}, "tokens": 900})]
+        result = worker.collect(handle)
+        self.assertIsNone(result.usage)
+
+    def test_hollow_or_malformed_usage_is_unknown(self):
+        for usage in ({}, "not json", "[1, 2]", 7, ["x"],
+                      {"tokens": "abc"}, {"tokens": [{"count": None}]},
+                      {"tokens": [{"count": True}]},
+                      {"billed": "x"}, {"quota": {"kind": "monthly"}},
+                      {"queue_seconds": 3.0}, {"note": "only text"}):
+            with self.subTest(usage=usage):
+                worker, handle = self._dispatch()
+                self.runner.shows = [show("done", summary="x", runs=[{
+                    "summary": "x", "metadata": {"head_sha": "abc"},
+                    "elapsed_seconds": 5.0, "usage": usage}])]
+                self.assertIsNone(worker.collect(handle).usage)
+
+    def test_partial_token_list_is_kept_whole(self):
+        """An entry without a count is kept, so the report can see the
+        total is partial instead of reading a smaller complete count."""
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[{
+            "summary": "x", "metadata": {"head_sha": "abc"},
+            "elapsed_seconds": 5.0,
+            "usage": {"tokens": [{"count": 1200, "provider": "a"},
+                                 {"provider": "b"}]}}])]
+        tokens = worker.collect(handle).usage["tokens"]
+        self.assertEqual(tokens, [
+            {"count": 1200, "provider": "a", "unit": "tokens"},
+            {"count": None, "provider": "b", "unit": "tokens"}])
+
+    def test_usage_read_from_the_latest_run_row(self):
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[
+            {"summary": "old", "elapsed_seconds": 2.0,
+             "usage": {"tokens": 50}},
+            {"summary": "x", "metadata": {"head_sha": "abc"},
+             "elapsed_seconds": 3.0}])]
+        self.assertIsNone(worker.collect(handle).usage)
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[
+            {"summary": "old", "elapsed_seconds": 2.0},
+            {"summary": "x", "metadata": {"head_sha": "abc"},
+             "elapsed_seconds": 3.0,
+             "usage": json.dumps({"quota": {"used": 4, "limit": 10}})}])]
+        usage = worker.collect(handle).usage
+        self.assertEqual(usage["quota"], {"kind": None, "used": 4,
+                                          "limit": 10,
+                                          "remaining": None})
+        self.assertIsNone(usage["tokens"])
+
+    def test_result_for_rebuild_maps_run_row_usage(self):
+        worker = self._worker()
+        self.runner.lists = [[
+            {"id": "t_78", "title": "fk o/r#7 implementation "
+                                    "fk-task-000001-a03"}]]
+        self.runner.shows = [show("done", summary="ok", runs=[{
+            "summary": "ok", "metadata": {"head_sha": "c" * 40},
+            "elapsed_seconds": 9.0, "usage": {"tokens": 321}}])]
+        info = worker.result_for("fk-task-000001-a03")
+        self.assertEqual(info["result"].usage["tokens"][0]["count"],
+                         321)
+        self.runner.lists = [[
+            {"id": "t_79", "title": "fk o/r#7 implementation "
+                                    "fk-task-000001-a04"}]]
+        self.runner.shows = [show("done", summary="ok",
+                                  metadata={"head_sha": "d" * 40})]
+        info = worker.result_for("fk-task-000001-a04")
+        self.assertIsNone(info["result"].usage)
+
+    def _finish_in_store(self, result):
+        """Persist a collected result the way the lane does — through
+        ``finish_execution_attempt`` on a real store."""
+        store = durable.IntakeStore(Path(self.tmp.name) / "i.db")
+        self.addCleanup(store.close)
+        key = durable.work_key_for("gh:R_1", 7, 1)
+        store.insert_work(key, "gh:R_1", "R_1", 7, 1, "task-7",
+                          "pending", "fp", "rev-7", "{}", "cfgd", "pold")
+        store.set_work_state(key, "active")
+        store.begin_execution_attempt(
+            key, attempt_id="att-1", role="implementation",
+            task_id="task-7", generation=1, session_id="sess-1",
+            runtime="hermes", model=MODEL, skills="{}",
+            config_digest="cfgd", policy_digest="pold",
+            workspace=str(self.ws), limits="{}", now_epoch=1000.0)
+        store.finish_execution_attempt(
+            "att-1", verdict=result.verdict, outcome="completed",
+            active_seconds=result.active_seconds, usage=result.usage,
+            duration_s=10.0)
+        record = store.attempt_record_rows(key)[0]
+        usage_row = store._rows("attempt_usage")[0]
+        return record["usage_state"], usage_row["usage"]
+
+    def test_measured_run_row_usage_lands_measured_in_store(self):
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[{
+            "summary": "x", "metadata": {"head_sha": "abc"},
+            "elapsed_seconds": 5.0,
+            "usage": {"tokens": [{"count": 1200, "provider": "p"}]}}])]
+        state, usage = self._finish_in_store(worker.collect(handle))
+        self.assertEqual(state, "measured")
+        stored = json.loads(usage)
+        self.assertEqual(stored["tokens"],
+                         [{"count": 1200, "provider": "p",
+                           "unit": "tokens"}])
+        self.assertIsNone(stored["billed"])
+
+    def test_live_run_row_lands_unknown_in_store(self):
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[{
+            "id": 1, "profile": "fk-impl", "status": "done",
+            "outcome": "completed", "started_at": 100, "ended_at": 160,
+            "summary": "x", "error": None,
+            "metadata": {"head_sha": "abc", "tokens": 900,
+                         "usage": {"tokens": 900}},
+            "worker_pid": 1, "step_key": None}])]
+        state, usage = self._finish_in_store(worker.collect(handle))
+        self.assertEqual(state, "unknown")
+        self.assertIsNone(usage)
+
+    def test_result_for_cached_keeps_usage(self):
+        worker, handle = self._dispatch()
+        self.runner.shows = [show("done", summary="x", runs=[{
+            "summary": "x", "metadata": {"head_sha": "abc"},
+            "elapsed_seconds": 5.0, "usage": {"tokens": 77}}])]
+        collected = worker.collect(handle)
+        info = worker.result_for("fk-task-000001-a01")
+        self.assertEqual(info["result"].usage, collected.usage)
+        self.assertEqual(info["result"].usage["tokens"][0]["count"], 77)
+
     def test_done_review_verdict_from_metadata(self):
         worker, handle = self._dispatch()
         # Dispatch as review: reuse the impl worktree.
@@ -632,6 +835,13 @@ class TestCollectMapping(unittest.TestCase):
         worker, handle = self._dispatch()
         self.runner.shows = [show("running")]
         self.assertEqual(worker.terminate(handle), "uncertain")
+
+    def test_terminate_uncertain_unless_final_state_is_terminal(self):
+        for last in ({}, [], show("unknown"), show("scheduled")):
+            with self.subTest(final=last):
+                worker, handle = self._dispatch()
+                self.runner.shows = [show("running"), last]
+                self.assertEqual(worker.terminate(handle), "uncertain")
 
     def test_terminate_uncertain_when_final_show_fails(self):
         worker, handle = self._dispatch()

@@ -25,6 +25,8 @@ the §5.1 bounds are asserted on exact values, so no jitter is applied.
 
 from __future__ import annotations
 
+import math
+
 __all__ = [
     "BACKOFF_CAP_S",
     "DISCOVERY_BOUND_S",
@@ -47,7 +49,9 @@ class BackoffPolicy:
     ``delay(failures, retry_after_s)`` returns:
 
     - ``min(cap_s, base_s * factor ** (failures - 1))`` — bounded, never
-      above the nominal 5-minute cap;
+      above the nominal 5-minute cap; a term too large for a float
+      yields ``cap_s`` (``base_s`` when ``factor`` is 1), so every
+      ``failures >= 1`` returns a value;
     - raised to ``retry_after_s`` when the remote supplied guidance —
       upstream may ask *longer* than the cap, and that wins (§5.1);
     - ``failures`` counts consecutive failed observations, starting at 1.
@@ -62,8 +66,14 @@ class BackoffPolicy:
 
     def delay(self, failures, retry_after_s=None):
         failures = max(1, int(failures))
-        delay = min(self.cap_s,
-                    self.base_s * self.factor ** (failures - 1))
+        try:
+            term = self.base_s * self.factor ** (failures - 1)
+        except OverflowError:
+            # A long outage overflows the float power (2.0 ** 1024 at
+            # the 1,025th failure, #151): treat the term as unbounded so
+            # the cap applies — unless factor 1 keeps it at base_s.
+            term = math.inf if self.factor > 1 else self.base_s
+        delay = min(self.cap_s, term)
         if retry_after_s is not None:
             try:
                 guidance = float(retry_after_s)

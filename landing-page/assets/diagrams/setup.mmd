@@ -1,0 +1,10 @@
+flowchart TD
+  P[Inspect candidate] --> A{Plan appliable?}
+  A -->|No| Fix[Resolve conflicts]
+  Fix --> P
+  A -->|Yes| B{Operator accepts digest?}
+  B -->|No| Stop[Stop before apply]
+  B -->|Yes| Apply[Apply reviewed plan]
+  Apply --> R{Live readiness passes?}
+  R -->|No| Block[Dispatch denied]
+  R -->|Yes| Status[Check registration and status]

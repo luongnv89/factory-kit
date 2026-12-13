@@ -273,7 +273,10 @@ def build(args, *, log=None, recover=True):
                 state_dir, "pages", effective["identity"]["name"]),
             build_commands=build_cfg.get("commands") or (),
             output_dir=build_cfg.get("output_dir"),
-            base_env=build_cfg.get("base_env"))
+            base_env=build_cfg.get("base_env"),
+            # #156: a declared publication identity pushes gh-pages under
+            # its own token; reads, ``_site`` included, stay operator's.
+            publisher=None if publication is None else remote)
         try:
             preview_port._site()
         except PreviewError as exc:

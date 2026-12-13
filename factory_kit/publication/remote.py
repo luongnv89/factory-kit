@@ -37,6 +37,13 @@ with ``publication_login`` and ``token_ref`` (the manifest's
 ``publication`` group), every call runs under that credential alone and
 fails closed — no ambient fallback — when it cannot be resolved or
 authenticates as anyone but the declared login.
+
+Issue #156 extends that seam. :meth:`GhCliRemote.push_ref` is the
+identity-checked push the GitHub Pages preview publishes through, and a
+``<slug>[bot]`` login — a GitHub App installation token — resolves
+through GraphQL ``viewer`` instead of ``gh api user``, which an
+installation token cannot call. The path is chosen from the declared
+login's shape, never by falling back after an error.
 """
 
 from __future__ import annotations
@@ -50,6 +57,7 @@ import subprocess
 import tempfile
 import urllib.parse
 
+from factory_kit.config.schema import is_app_login
 from factory_kit.triage.questions import OPT_IN_LABEL
 
 from .credentials import SecretUnavailable, resolve_secret_ref
@@ -57,6 +65,7 @@ from .credentials import SecretUnavailable, resolve_secret_ref
 __all__ = [
     "RemoteError",
     "RemoteAmbiguity",
+    "RemoteIdentityError",
     "LabelRefused",
     "RemotePort",
     "GhCliRemote",
@@ -86,6 +95,13 @@ class RemoteAmbiguity(RemoteError):
     landed (crash-after-create, timed-out response). An ambiguous
     outcome must be reconciled by identity, never retried blindly (A5).
     """
+
+
+class RemoteIdentityError(RemoteError):
+    """The publication credential is unavailable, does not authenticate
+    as the declared login, or could not be verified to (#156). Nothing
+    was written: the caller waits for the operator to fix the
+    credential, and never retries under another identity."""
 
 
 class LabelRefused(ValueError):
@@ -267,6 +283,14 @@ class RemotePort:
         (F12 A7)."""
         raise NotImplementedError
 
+    def pr_merged_by_rest(self, number):
+        """PR ``number``'s merging login in REST spelling (#156) —
+        ``<slug>[bot]`` for a GitHub App, which :meth:`read_pr`'s
+        ``merged_by`` may not carry. ``None`` when it cannot be told;
+        a port without the read answers ``None`` and the merge actor is
+        then recorded as unknown, never as external."""
+        return None
+
     def upsert_issue_comment(self, issue, marker, body, *,
                              comment_id=None) -> dict:
         """Keep one kit comment on ``issue`` (#103): find the kit's own
@@ -347,6 +371,25 @@ def _tokened_git_config(gh_bin):
             "-c", "core.fsmonitor=false",
             "-c", "protocol.allow=never",
             "-c", "protocol.https.allow=always"]
+
+
+#: A branch :meth:`GhCliRemote.push_ref` may update: a plain name under
+#: ``refs/heads/``, never a full ref, a flag or a path escape.
+_PUSH_REF_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
+_PUSH_SHA_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+
+#: ``git push`` refusals meaning another writer moved the branch first.
+_PUSH_NON_FF_MARKERS = ("[rejected]", "non-fast-forward", "fetch first")
+
+#: ``git push`` refusals meaning the credential itself is invalid (an
+#: expired or revoked token), as opposed to a valid credential lacking
+#: permission, which stays a plain :class:`RemoteError`.
+_PUSH_CREDENTIAL_MARKERS = ("authentication failed", "bad credentials",
+                            "http 401", "invalid username or token")
+
+#: The pull-request and issue endpoints readiness probes for an App
+#: installation's write permission (#156).
+_WRITE_PROBES = ("pulls", "issues")
 
 
 def _isolated_git_dir(path, objects):
@@ -453,7 +496,7 @@ class GhCliRemote(RemotePort):
         try:
             token = resolve_secret_ref(self._token_ref, self._environ)
         except SecretUnavailable as exc:
-            raise RemoteError(
+            raise RemoteIdentityError(
                 f"publication credential unavailable: {exc}") from None
         env = {key: os.environ[key] for key in _TOKENED_ENV_KEEP
                if os.environ.get(key)}
@@ -474,22 +517,28 @@ class GhCliRemote(RemotePort):
 
     def _exec(self, argv, *, cwd=None) -> str:
         """One subprocess call; its stdout. Errors map as in :meth:`_run`."""
+        return self._stdout(argv, self._spawn(argv, cwd=cwd))
+
+    def _spawn(self, argv, *, cwd=None, timeout=None):
+        """Run ``argv`` and return the completed process whatever its
+        exit; a timeout is :class:`RemoteAmbiguity`, a missing binary a
+        :class:`RemoteError`."""
         env = self._tokened_env()
         cwd = self.cwd if cwd is None else cwd
+        timeout = self.timeout_s if timeout is None else timeout
         try:
             if self._runner is not None:
                 kw = {} if env is None else {"env": env}
-                proc = self._runner(argv, cwd=cwd,
-                                    timeout=self.timeout_s, **kw)
-            else:
-                proc = subprocess.run(argv, capture_output=True,
-                                      text=True,
-                                      timeout=self.timeout_s,
-                                      cwd=cwd, env=env)
+                return self._runner(argv, cwd=cwd, timeout=timeout, **kw)
+            return subprocess.run(argv, capture_output=True, text=True,
+                                  timeout=timeout, cwd=cwd, env=env)
         except subprocess.TimeoutExpired as exc:
             raise RemoteAmbiguity(f"{argv[0]} timed out: {exc}") from exc
         except OSError as exc:
             raise RemoteError(f"{argv[0]}: {exc}") from exc
+
+    @staticmethod
+    def _stdout(argv, proc) -> str:
         if proc.returncode != 0:
             raise RemoteError(
                 f"{' '.join(argv[:2])} exited {proc.returncode}: "
@@ -515,18 +564,79 @@ class GhCliRemote(RemotePort):
         A tokened push (#144) runs from a throwaway bare repository that
         borrows the checkout's objects, so no repo-local config, hook or
         URL rewrite applies to the publication credential."""
-        url = f"https://github.com/{self._identity['full_name']}.git"
         refspec = f"{sha}:refs/heads/{branch}"
         if self._token_ref is None:
-            self._run([self.git_bin, "push", url, refspec])
+            self._run([self.git_bin, "push", self._push_url(), refspec])
             return {"branch": branch, "sha": sha}
         objects = _object_store(self.cwd or os.getcwd())
+        self._stdout(*self._tokened_push(refspec, objects))
+        return {"branch": branch, "sha": sha}
+
+    def _push_url(self):
+        return f"https://github.com/{self._identity['full_name']}.git"
+
+    def _tokened_push(self, refspec, objects, *, timeout=None):
+        """Push ``refspec`` under the publication token from a throwaway
+        bare repository borrowing ``objects``; returns ``(argv, proc)``
+        and leaves reading the exit to the caller."""
         with tempfile.TemporaryDirectory(prefix="factory-kit-push-") as gd:
             _isolated_git_dir(gd, objects)
-            self._run([self.git_bin, f"--git-dir={gd}",
-                       *_tokened_git_config(self.gh_bin),
-                       "push", "--no-verify", url, refspec], cwd=gd)
-        return {"branch": branch, "sha": sha}
+            argv = [self.git_bin, f"--git-dir={gd}",
+                    *_tokened_git_config(self.gh_bin),
+                    "push", "--no-verify", self._push_url(), refspec]
+            return argv, self._spawn(argv, cwd=gd, timeout=timeout)
+
+    def push_ref(self, ref, sha, *, objects_root, timeout_s=None) -> dict:
+        """Fast-forward branch ``ref`` to ``sha`` under the publication
+        token (#156) — the GitHub Pages preview's only write. Never a
+        force push, and never under the ambient credential.
+
+        The declared login is re-read before every push. Any failure of
+        that check, a timeout included, is :class:`RemoteIdentityError`:
+        nothing was sent. A push the remote refuses as another writer's
+        is a :class:`RemoteError` whose message starts with
+        ``non-fast-forward``; one refused for an invalid credential is
+        :class:`RemoteIdentityError`; a permission refusal stays a plain
+        :class:`RemoteError`. Only a push that times out is ambiguous.
+        ``objects_root`` is the checkout (or linked worktree) holding
+        ``sha``; ``timeout_s`` bounds the push alone."""
+        if not isinstance(ref, str) or not _PUSH_REF_RE.fullmatch(ref) \
+                or ref.startswith("refs/") or ".." in ref or "//" in ref \
+                or ref.endswith(("/", ".", ".lock")):
+            raise ValueError(f"push_ref needs a plain branch name, got "
+                             f"{ref!r}")
+        if not isinstance(sha, str) or not _PUSH_SHA_RE.fullmatch(sha):
+            raise ValueError(f"push_ref needs a full commit sha, got "
+                             f"{sha!r}")
+        if self.publication_login is None:
+            raise RemoteIdentityError(
+                "push_ref runs only under a declared publication identity "
+                "— it never pushes with the ambient credential")
+        try:
+            self.check_publication_identity()
+        except RemoteIdentityError:
+            raise
+        except RemoteError as exc:
+            raise RemoteIdentityError(
+                f"publication identity unverified: {exc}") from exc
+        objects = _object_store(objects_root)
+        argv, proc = self._tokened_push(f"{sha}:refs/heads/{ref}", objects,
+                                        timeout=timeout_s)
+        if proc.returncode == 0:
+            return {"ref": ref, "sha": sha}
+        # Classified on the whole stderr: the 200-character cut the other
+        # calls apply can drop the marker that tells these cases apart.
+        stderr = proc.stderr or ""
+        tail = stderr.strip()[:200]
+        if any(m in stderr for m in _PUSH_NON_FF_MARKERS):
+            raise RemoteError(f"non-fast-forward: refs/heads/{ref} moved "
+                              f"on the remote — {tail}")
+        folded = stderr.casefold()
+        if any(m in folded for m in _PUSH_CREDENTIAL_MARKERS):
+            raise RemoteIdentityError(
+                f"publication credential refused by the push: {tail}")
+        raise RemoteError(f"git push exited {proc.returncode}: {tail}",
+                          retry_after=_retry_after_hint(stderr))
 
     def open_pr(self, head, base, title, identity) -> dict:
         body = (f"factory-kit publication intent {identity['intent_id']}"
@@ -699,7 +809,12 @@ class GhCliRemote(RemotePort):
         ``X-OAuth-Scopes`` header of ``gh api user``), sorted, or
         ``None`` when the header is absent: a fine-grained token has no
         scopes, only per-repository grants. Only the header block is
-        read, so a response body can never pose as a header."""
+        read, so a response body can never pose as a header.
+
+        An App installation token (#156) carries no OAuth scopes and
+        cannot call ``user``, so a ``[bot]`` login reads nothing."""
+        if is_app_login(self.publication_login):
+            return None
         stdout = self._exec([self.gh_bin, "api", "--include", "user"])
         head = re.split(r"\r?\n\r?\n", stdout, maxsplit=1)[0]
         for line in head.splitlines()[1:]:
@@ -716,28 +831,139 @@ class GhCliRemote(RemotePort):
         is unreadable, or it is not the declared publication login
         (compared casefolded). The returned spelling is always GitHub's,
         never the manifest's: comment ownership and merge attribution
-        compare it exactly against logins GitHub reports."""
-        out = self._run([self.gh_bin, "api", "user"])
-        login = out.get("login")
+        compare it exactly against logins GitHub reports.
+
+        A declared ``<slug>[bot]`` login (#156) is read from GraphQL
+        ``viewer`` instead, because ``gh api user`` refuses an App
+        installation token. The comparison stays strict: a bare
+        ``<slug>`` never stands in for ``<slug>[bot]``, since a user
+        account of that name could otherwise pass as the App."""
+        if is_app_login(self.publication_login):
+            login = self._viewer_login()
+        else:
+            login = self._run([self.gh_bin, "api", "user"]).get("login")
         if self.publication_login is None:
             return {"login": login}
         if not isinstance(login, str) or not login:
-            raise RemoteError("publication identity unresolved — the "
-                              "credential's login is unreadable")
+            raise RemoteIdentityError("publication identity unresolved — "
+                                      "the credential's login is "
+                                      "unreadable")
         if login.casefold() != self.publication_login.casefold():
-            raise RemoteError(
+            raise RemoteIdentityError(
                 f"publication identity mismatch — the credential "
                 f"authenticates as {login!r}, the manifest declares "
                 f"{self.publication_login!r}")
         return {"login": login}
 
-    def _check_publication_identity(self):
+    def _viewer_login(self):
+        """The login GraphQL ``viewer`` reports for the credential, or
+        ``None`` when the answer carries none."""
+        out = self._run([self.gh_bin, "api", "graphql",
+                         "-f", "query={viewer{login}}"])
+        data = out.get("data") if isinstance(out, dict) else None
+        viewer = data.get("viewer") if isinstance(data, dict) else None
+        return viewer.get("login") if isinstance(viewer, dict) else None
+
+    def check_publication_identity(self):
         """On a tokened remote, re-read the credential's login before a
         write and raise :class:`RemoteError` unless it is the declared
         one — never cached, so a rotated token is checked again. An
         ambient remote runs nothing here."""
         if self.publication_login is not None:
             self.actor_identity()
+
+    def installation_repository_permissions(self):
+        """The permissions an App installation token holds on this
+        repository (#156), read from ``installation/repositories`` — the
+        documented installation surface — as booleans keyed like
+        :meth:`repository_permissions`. ``None`` when the repository is
+        not among the installation's, i.e. the App is not installed on
+        it. An unparsable answer is a :class:`RemoteError`, never
+        "absent"."""
+        stdout = self._exec([
+            self.gh_bin, "api", "installation/repositories?per_page=100",
+            "--paginate",
+            "--jq", ".repositories[] | {full_name, permissions} | @json"])
+        wanted = self._identity["full_name"].casefold()
+        for line in stdout.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                row = _json.loads(line)
+            except ValueError as exc:
+                raise RemoteError("installation repositories unparsable") \
+                    from exc
+            if not isinstance(row, dict) or \
+                    not isinstance(row.get("full_name"), str):
+                raise RemoteError("installation repository without a "
+                                  "full_name")
+            if row["full_name"].casefold() != wanted:
+                continue
+            perms = row.get("permissions")
+            if not isinstance(perms, dict):
+                raise RemoteError(f"installation repository "
+                                  f"{row['full_name']} carries no "
+                                  "permissions")
+            return {key: bool(perms.get(key))
+                    for key in ("admin", "maintain", "push", "triage",
+                                "pull")}
+        return None
+
+    def branch_protection_readable(self, base):
+        """Whether the credential may read ``base``'s branch protection
+        (#156) — what the merge guard reads, which an App needs
+        Administration: read for. A protected branch, or GitHub's
+        ``Branch not protected`` answer, is readable; HTTP 403 is not.
+        Anything else is a :class:`RemoteError`."""
+        try:
+            self._run([self.gh_bin, "api",
+                       f"repos/{self._identity['full_name']}"
+                       f"/branches/{base}/protection"])
+        except RemoteAmbiguity:
+            raise
+        except RemoteError as exc:
+            if "Branch not protected" in str(exc):
+                return True
+            if "HTTP 403" in str(exc):
+                return False
+            raise
+        return True
+
+    def write_permission_probe(self, kind):
+        """Whether the credential may create pull requests
+        (``kind="pulls"``) or write issues (``kind="issues"``) — #156's
+        installation-token check, which a repository role cannot answer.
+        It POSTs a body without the endpoint's required fields, so
+        nothing is ever created: GitHub answers HTTP 422 once the
+        permission is granted (``"granted"``) and HTTP 403 when it is
+        not (``"denied"``). Any other answer is a :class:`RemoteError`."""
+        if kind not in _WRITE_PROBES:
+            raise ValueError(f"no write probe for {kind!r}")
+        try:
+            self._run([self.gh_bin, "api", "-X", "POST",
+                       f"repos/{self._identity['full_name']}/{kind}",
+                       "-f", "factory_kit_probe=readiness"])
+        except RemoteAmbiguity:
+            raise
+        except RemoteError as exc:
+            if "HTTP 422" in str(exc):
+                return "granted"
+            if "HTTP 403" in str(exc):
+                return "denied"
+            raise
+        raise RemoteError(f"the {kind} write probe was accepted — "
+                          "expected a validation refusal")
+
+    def pr_merged_by_rest(self, number):
+        """PR ``number``'s merging login as the REST API spells it
+        (#156): ``<slug>[bot]`` for an App, where ``gh pr view`` reports
+        GraphQL's bare slug. ``None`` when the PR records no merger."""
+        out = self._exec([self.gh_bin, "api",
+                          f"repos/{self._identity['full_name']}"
+                          f"/pulls/{int(number)}",
+                          "--jq", ".merged_by.login"]).strip()
+        return None if out in ("", "null") else out
 
     def _issue_comments(self, issue):
         """Every comment on ``issue`` as ``{"id", "author", "body"}`` —
@@ -790,7 +1016,7 @@ class GhCliRemote(RemotePort):
     def write_triage_labels(self, issue, *, add=(), remove=(),
                             allowed=()) -> dict:
         add, remove = check_triage_labels(add, remove, allowed)
-        self._check_publication_identity()
+        self.check_publication_identity()
         full = self._identity["full_name"]
         for label in add:
             self._run([self.gh_bin, "api", "-X", "POST",
@@ -815,7 +1041,7 @@ class GhCliRemote(RemotePort):
 
     def write_claim_label(self, issue, label, *, add) -> dict:
         _check_claim_label(label)
-        self._check_publication_identity()
+        self.check_publication_identity()
         full = self._identity["full_name"]
         if add:
             self._run([self.gh_bin, "api", "-X", "POST",
@@ -889,6 +1115,9 @@ class ScriptedRemote(RemotePort):
     - ``reviews`` maps a PR number (string) to its review dicts in
       :meth:`RemotePort.read_pr_reviews` shape (#147); a row without
       ``submitted_at`` is pending and reads back absent.
+    - ``rest_merged_by`` maps a PR number (string) to the merging login
+      :meth:`RemotePort.pr_merged_by_rest` reports (#156); unset, it is
+      the merger :meth:`read_pr` reports.
     """
 
     def __init__(self, repo_id, full_name, *, faults=None):
@@ -901,6 +1130,7 @@ class ScriptedRemote(RemotePort):
         self.pr_drafts = set()             # PR numbers reported draft
         self.pr_states = {}                # PR number -> state override
         self.reviews = {}                  # str(number) -> [review dicts]
+        self.rest_merged_by = {}           # str(number) -> REST login
         # Task 3.3 seams — the guarded merge's remote contract:
         # ``mergeable``/``merge_state`` ride ``read_pr`` for the guard's
         # mergeability check; ``auto_merge`` arms a competing-owner
@@ -1057,6 +1287,14 @@ class ScriptedRemote(RemotePort):
         def apply(**kw):
             return {"login": self.actor_login}
         return self._call("actor-read", apply)
+
+    def pr_merged_by_rest(self, number):
+        def apply(**kw):
+            num = str(kw["number"])
+            if num in self.rest_merged_by:
+                return self.rest_merged_by[num]
+            return (self.mergers.get(num) or {}).get("by")
+        return self._call("merged-by-read", apply, number=number)
 
     def upsert_issue_comment(self, issue, marker, body, *,
                              comment_id=None) -> dict:

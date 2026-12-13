@@ -22,7 +22,8 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factory_kit.publication.remote import (  # noqa: E402
-    GhCliRemote, LabelRefused, RemoteAmbiguity, RemoteError, ScriptedRemote)
+    GhCliRemote, LabelRefused, RemoteAmbiguity, RemoteError,
+    RemoteIdentityError, ScriptedRemote)
 
 REPO = "luongnv89/factory-kit-website"
 REPO_ID = "R_kgDOx"
@@ -766,6 +767,357 @@ class TestPublicationTokenSeam(unittest.TestCase):
                          ["git", "push", f"https://github.com/{REPO}.git",
                           f"{SHA}:refs/heads/fk/b"])
         self.assertEqual(runner.calls[0]["kw"], {})
+
+
+class ScriptRunner:
+    """Answers each call with ``script(argv)`` — a :class:`Proc`, or an
+    exception to raise — and records argv, cwd, timeout and env."""
+
+    def __init__(self, script, during=None):
+        self.script = script
+        self.during = during
+        self.calls = []
+
+    def __call__(self, argv, cwd=None, timeout=None, **kw):
+        argv = [str(a) for a in argv]
+        call = {"argv": argv, "cwd": cwd, "timeout": timeout,
+                "kw": dict(kw)}
+        self.calls.append(call)
+        if self.during is not None and argv[0] == "git":
+            self.during(call)
+        out = self.script(argv)
+        if isinstance(out, BaseException):
+            raise out
+        return out
+
+
+def _identity_then(push, login="factory-bot"):
+    """A script answering ``gh api user`` with ``login`` and every git
+    call with ``push`` (a :class:`Proc` or an exception)."""
+    def script(argv):
+        if argv[0] == "gh":
+            return Proc(json.dumps({"login": login}))
+        return push
+    return script
+
+
+APP = "factory-kit[bot]"
+
+
+def _viewer(login):
+    return Proc(json.dumps({"data": {"viewer": {"login": login}}}))
+
+
+class TestPushRef(unittest.TestCase):
+    """#156: push_ref re-checks the publication identity before every
+    push, pushes from an isolated git dir under the token alone, and
+    never falls back to the ambient credential."""
+
+    _checkout = TestPublicationTokenSeam._checkout
+
+    def setUp(self):
+        self.repo, self.sha, self.env = self._checkout()
+
+    def _remote(self, runner, *, environ=TOKEN_ENV, login="factory-bot"):
+        return GhCliRemote(REPO_ID, REPO, cwd=str(self.repo),
+                           runner=runner, publication_login=login,
+                           token_ref=TOKEN_REF, environ=environ)
+
+    def _push(self, runner, **kw):
+        return self._remote(runner, **kw).push_ref(
+            "gh-pages", self.sha, objects_root=str(self.repo),
+            timeout_s=120)
+
+    def _pushes(self, runner):
+        return [c for c in runner.calls if c["argv"][0] == "git"]
+
+    def test_the_identity_is_read_before_an_isolated_tokened_push(self):
+        seen = {}
+
+        def during(call):
+            gitdir = call["argv"][1].split("=", 1)[1]
+            seen["alternates"] = Path(
+                gitdir, "objects", "info", "alternates").read_text()
+
+        runner = ScriptRunner(_identity_then(Proc()), during=during)
+        self.assertEqual(self._push(runner),
+                         {"ref": "gh-pages", "sha": self.sha})
+        identity, push = runner.calls
+        self.assertEqual(identity["argv"], ["gh", "api", "user"])
+        argv = push["argv"]
+        self.assertTrue(argv[1].startswith("--git-dir="))
+        self.assertEqual(push["cwd"], argv[1].split("=", 1)[1])
+        self.assertEqual(argv[argv.index("push"):], [
+            "push", "--no-verify", f"https://github.com/{REPO}.git",
+            f"{self.sha}:refs/heads/gh-pages"])
+        self.assertNotIn("--force", argv)
+        self.assertIn("credential.helper=!gh auth git-credential", argv)
+        self.assertEqual(seen["alternates"].strip(),
+                         os.path.realpath(self.repo / ".git" / "objects"))
+        self.assertEqual(push["timeout"], 120)
+        for call in runner.calls:
+            self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+            self.assertNotIn(TOKEN, " ".join(call["argv"]))
+
+    def test_each_push_rechecks_the_identity(self):
+        runner = ScriptRunner(_identity_then(Proc()))
+        self._push(runner)
+        self._push(runner)
+        self.assertEqual([c["argv"][0] for c in runner.calls],
+                         ["gh", "git", "gh", "git"])
+
+    def test_another_login_pushes_nothing(self):
+        runner = ScriptRunner(_identity_then(Proc(), login="luongnv89"))
+        with self.assertRaises(RemoteIdentityError) as cm:
+            self._push(runner)
+        self.assertIn("mismatch", str(cm.exception))
+        self.assertEqual(self._pushes(runner), [])
+
+    def test_a_missing_token_runs_nothing(self):
+        runner = ScriptRunner(_identity_then(Proc()))
+        with self.assertRaises(RemoteIdentityError) as cm:
+            self._push(runner, environ={})
+        self.assertIn("publication credential unavailable",
+                      str(cm.exception))
+        self.assertEqual(runner.calls, [])
+
+    def test_an_ambient_remote_never_pushes(self):
+        runner = ScriptRunner(_identity_then(Proc()))
+        remote = GhCliRemote(REPO_ID, REPO, cwd=str(self.repo),
+                             runner=runner)
+        with self.assertRaises(RemoteIdentityError):
+            remote.push_ref("gh-pages", self.sha,
+                            objects_root=str(self.repo))
+        self.assertEqual(runner.calls, [])
+
+    def test_a_failed_identity_check_is_an_identity_error(self):
+        """B2/B5: a refused or timed-out check sent nothing — it is an
+        identity error, never an ambiguity."""
+        for name, answer in (
+                ("401", Proc("", "gh: Bad credentials (HTTP 401)", 1)),
+                ("timeout", subprocess.TimeoutExpired(["gh"], 60))):
+            with self.subTest(check=name):
+                def script(argv, answer=answer):
+                    return answer if argv[0] == "gh" else Proc()
+                runner = ScriptRunner(script)
+                with self.assertRaises(RemoteIdentityError) as cm:
+                    self._push(runner)
+                self.assertNotIsInstance(cm.exception, RemoteAmbiguity)
+                self.assertEqual(self._pushes(runner), [])
+
+    def test_a_linked_worktree_pushes_from_the_common_object_store(self):
+        wt = self.repo.parent / "pages-wt"
+        _git(self.repo, "worktree", "add", "-q", "--detach", str(wt),
+             self.sha, env=self.env)
+        seen = {}
+
+        def during(call):
+            gitdir = call["argv"][1].split("=", 1)[1]
+            seen["alternates"] = Path(
+                gitdir, "objects", "info", "alternates").read_text()
+
+        runner = ScriptRunner(_identity_then(Proc()), during=during)
+        self._remote(runner).push_ref("gh-pages", self.sha,
+                                      objects_root=str(wt))
+        self.assertEqual(seen["alternates"].strip(),
+                         os.path.realpath(self.repo / ".git" / "objects"))
+
+    def test_a_long_non_ff_refusal_still_reads_as_non_fast_forward(self):
+        """The marker sits past the 200 characters an error message
+        keeps; push_ref classifies on the whole stderr."""
+        stderr = ("remote: " + "x" * 300 + "\n ! [rejected] gh-pages -> "
+                  "gh-pages (fetch first)\n")
+        runner = ScriptRunner(_identity_then(Proc("", stderr, 1)))
+        with self.assertRaises(RemoteError) as cm:
+            self._push(runner)
+        self.assertNotIsInstance(cm.exception, RemoteIdentityError)
+        self.assertTrue(str(cm.exception).startswith("non-fast-forward"),
+                        str(cm.exception))
+
+    def test_a_credential_refusal_is_an_identity_error(self):
+        for stderr in ("remote: Invalid username or token.\nfatal: "
+                       "Authentication failed for 'https://github.com/'",
+                       "fatal: unable to access: The requested URL "
+                       "returned error: HTTP 401"):
+            with self.subTest(stderr=stderr):
+                runner = ScriptRunner(_identity_then(Proc("", stderr, 128)))
+                with self.assertRaises(RemoteIdentityError):
+                    self._push(runner)
+
+    def test_a_permission_refusal_stays_a_plain_remote_error(self):
+        stderr = ("remote: Permission to o/r.git denied to factory-bot.\n"
+                  "fatal: unable to access: The requested URL returned "
+                  "error: 403")
+        runner = ScriptRunner(_identity_then(Proc("", stderr, 128)))
+        with self.assertRaises(RemoteError) as cm:
+            self._push(runner)
+        self.assertNotIsInstance(cm.exception, RemoteIdentityError)
+        self.assertNotIsInstance(cm.exception, RemoteAmbiguity)
+        self.assertIn("403", str(cm.exception))
+
+    def test_a_push_timeout_is_ambiguous(self):
+        runner = ScriptRunner(_identity_then(
+            subprocess.TimeoutExpired(["git"], 120)))
+        with self.assertRaises(RemoteAmbiguity):
+            self._push(runner)
+
+    def test_a_bad_ref_or_sha_is_refused_before_anything_runs(self):
+        runner = ScriptRunner(_identity_then(Proc()))
+        remote = self._remote(runner)
+        for ref, sha in (("refs/heads/gh-pages", self.sha),
+                         ("--force", self.sha), ("+gh-pages", self.sha),
+                         ("a..b", self.sha), ("gh-pages", "HEAD"),
+                         ("gh-pages", self.sha[:12])):
+            with self.subTest(ref=ref, sha=sha):
+                with self.assertRaises(ValueError):
+                    remote.push_ref(ref, sha, objects_root=str(self.repo))
+        self.assertEqual(runner.calls, [])
+
+
+class TestAppInstallationToken(unittest.TestCase):
+    """#156: a declared ``<slug>[bot]`` login resolves through GraphQL
+    viewer, compared strictly, and reads the installation surface."""
+
+    def _remote(self, runner, *, login=APP):
+        return GhCliRemote(REPO_ID, REPO, runner=runner,
+                           publication_login=login, token_ref=TOKEN_REF,
+                           environ=TOKEN_ENV)
+
+    def test_an_app_login_resolves_through_graphql_viewer(self):
+        for declared in (APP, "Factory-Kit[bot]"):
+            with self.subTest(declared=declared):
+                runner = ScriptRunner(lambda argv: _viewer(APP))
+                self.assertEqual(
+                    self._remote(runner, login=declared).actor_identity(),
+                    {"login": APP})
+                call, = runner.calls
+                self.assertEqual(call["argv"], [
+                    "gh", "api", "graphql", "-f", "query={viewer{login}}"])
+                self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_only_the_declared_app_login_passes(self):
+        """Q2: no suffix normalization — a bare slug (a user account of
+        that name) or another App never passes as the declared App."""
+        answers = (_viewer("factory-kit"), _viewer("other-app[bot]"),
+                   _viewer(""), _viewer(None), Proc('{"data": {}}'),
+                   Proc('{"data": {"viewer": null}}'), Proc("not json"),
+                   Proc(json.dumps({"login": APP})))
+        for answer in answers:
+            with self.subTest(answer=answer.stdout):
+                runner = ScriptRunner(lambda argv, a=answer: a)
+                with self.assertRaises(RemoteIdentityError):
+                    self._remote(runner).actor_identity()
+
+    def test_a_user_login_still_reads_gh_api_user(self):
+        runner = ScriptRunner(
+            lambda argv: Proc(json.dumps({"login": "factory-bot"})))
+        self._remote(runner, login="factory-bot").actor_identity()
+        self.assertEqual(runner.calls[0]["argv"], ["gh", "api", "user"])
+
+    def test_an_app_token_has_no_scopes_to_read(self):
+        runner = ScriptRunner(lambda argv: Proc())
+        self.assertIsNone(self._remote(runner).token_scopes())
+        self.assertEqual(runner.calls, [])
+
+    def test_installation_permissions_select_this_repository(self):
+        """B3: one line per repository across pages; the repository is
+        matched case-insensitively."""
+        lines = [{"full_name": "luongnv89/other", "permissions": {
+                     "admin": True, "push": True, "pull": True}},
+                 {"full_name": REPO.upper(), "permissions": {
+                     "admin": False, "maintain": False, "push": True,
+                     "triage": True, "pull": True}}]
+        out = "\n".join(json.dumps(line) for line in lines) + "\n"
+        runner = ScriptRunner(lambda argv: Proc(out))
+        self.assertEqual(
+            self._remote(runner).installation_repository_permissions(),
+            {"admin": False, "maintain": False, "push": True,
+             "triage": True, "pull": True})
+        call, = runner.calls
+        self.assertEqual(call["argv"], [
+            "gh", "api", "installation/repositories?per_page=100",
+            "--paginate", "--jq",
+            ".repositories[] | {full_name, permissions} | @json"])
+        self.assertEqual(call["kw"]["env"]["GH_TOKEN"], TOKEN)
+
+    def test_a_repository_outside_the_installation_is_none(self):
+        out = json.dumps({"full_name": "luongnv89/other",
+                          "permissions": {"push": True}}) + "\n"
+        for stdout in (out, ""):
+            with self.subTest(stdout=stdout):
+                runner = ScriptRunner(lambda argv, o=stdout: Proc(o))
+                self.assertIsNone(self._remote(
+                    runner).installation_repository_permissions())
+
+    def test_an_unparsable_installation_answer_is_an_error(self):
+        for stdout in ("{not json}\n", "[]\n",
+                       json.dumps({"full_name": REPO}) + "\n"):
+            with self.subTest(stdout=stdout):
+                runner = ScriptRunner(lambda argv, o=stdout: Proc(o))
+                with self.assertRaises(RemoteError):
+                    self._remote(
+                        runner).installation_repository_permissions()
+
+    def test_branch_protection_readability(self):
+        cases = ((Proc("{}"), True),
+                 (Proc("", "gh: Branch not protected (HTTP 404)", 1), True),
+                 (Proc("", "gh: Resource not accessible by integration "
+                           "(HTTP 403)", 1), False))
+        for answer, expected in cases:
+            with self.subTest(answer=answer.stderr):
+                runner = ScriptRunner(lambda argv, a=answer: a)
+                self.assertIs(self._remote(
+                    runner).branch_protection_readable("main"), expected)
+                self.assertEqual(runner.calls[0]["argv"], [
+                    "gh", "api", f"repos/{REPO}/branches/main/protection"])
+        runner = ScriptRunner(
+            lambda argv: Proc("", "gh: Server Error (HTTP 500)", 1))
+        with self.assertRaises(RemoteError):
+            self._remote(runner).branch_protection_readable("main")
+
+    def test_write_probes_read_422_as_granted_and_403_as_denied(self):
+        for kind in ("pulls", "issues"):
+            for stderr, code, expected in (
+                    ("gh: Validation Failed (HTTP 422)", 1, "granted"),
+                    ("gh: Resource not accessible by integration "
+                     "(HTTP 403)", 1, "denied")):
+                with self.subTest(kind=kind, expected=expected):
+                    runner = ScriptRunner(
+                        lambda argv, e=stderr, c=code: Proc("", e, c))
+                    self.assertEqual(self._remote(
+                        runner).write_permission_probe(kind), expected)
+                    self.assertEqual(runner.calls[0]["argv"], [
+                        "gh", "api", "-X", "POST", f"repos/{REPO}/{kind}",
+                        "-f", "factory_kit_probe=readiness"])
+
+    def test_any_other_probe_answer_is_an_error(self):
+        for answer in (Proc('{"number": 1}'),
+                       Proc("", "gh: Not Found (HTTP 404)", 1)):
+            with self.subTest(answer=answer.stdout or answer.stderr):
+                runner = ScriptRunner(lambda argv, a=answer: a)
+                with self.assertRaises(RemoteError):
+                    self._remote(runner).write_permission_probe("pulls")
+        with self.assertRaises(ValueError):
+            self._remote(ScriptRunner(lambda argv: Proc())) \
+                .write_permission_probe("labels")
+
+    def test_merged_by_reads_the_rest_spelling(self):
+        for stdout, expected in ((f"{APP}\n", APP), ("null\n", None),
+                                 ("", None)):
+            with self.subTest(stdout=stdout):
+                runner = ScriptRunner(lambda argv, o=stdout: Proc(o))
+                self.assertEqual(
+                    self._remote(runner).pr_merged_by_rest("17"), expected)
+                self.assertEqual(runner.calls[0]["argv"], [
+                    "gh", "api", f"repos/{REPO}/pulls/17",
+                    "--jq", ".merged_by.login"])
+
+    def test_the_scripted_remote_reads_the_merger_by_default(self):
+        remote = ScriptedRemote(REPO_ID, REPO)
+        remote.mergers["17"] = {"sha": "m", "by": "app/factory-kit"}
+        self.assertEqual(remote.pr_merged_by_rest("17"), "app/factory-kit")
+        remote.rest_merged_by["17"] = APP
+        self.assertEqual(remote.pr_merged_by_rest(17), APP)
 
 if __name__ == "__main__":
     unittest.main()

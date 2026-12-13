@@ -131,7 +131,11 @@ with `verdict: not-ready`, `dispatch: denied` and the named code:
 | Another automation owner present | `conflicting-task-owner` |
 | Base lacks required-check enforcement | `base-unprotected`, `verification-contract-unmet` |
 | Kanban intake/cancellation surface missing | `unsupported-interface`, `cancellation-inadequate` |
-| Manifest outside schema `factory_kit: 1` | non-appliable plan, named conflicts |
+| Manifest outside schemas `factory_kit: 1` and `2` | non-appliable plan, named conflicts |
+
+A `factory_kit: 1` manifest moves to `factory_kit: 2` through the
+registered `1 → 2` migration (`MIGRATIONS`); see
+[upgrade-repair.md](upgrade-repair.md).
 
 ## Exit-code vocabulary (all commands)
 
@@ -144,7 +148,8 @@ not-ready, tampered digest) · `2` usage error · `3` invalid input ·
 The exercised endpoint is one opted-in issue delivery: `factory-kit`
 label → HMAC-verified webhook/intake normalization → durable work
 identity (`tests/test_endpoint_walkthrough.py`,
-`tests/test_fenced_effects.py`, `test_backup_restore.py` redelivery leg).
+`tests/test_fenced_effects.py`, `tests/recovery/test_backup_restore.py`
+redelivery leg).
 The full issue→preview→approved-merge endpoint run is Task 3.10 scope and
 is **not** claimed here. After readiness passes, run the driver with
 [live-driver.md](live-driver.md); for a GitHub Pages preview, see

@@ -35,16 +35,16 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factory_kit.approval import ApprovalService  # noqa: E402
 from factory_kit.config import (  # noqa: E402
     flow_extends, registration, schema)
 from factory_kit.durable import store as durable  # noqa: E402
+from factory_kit.events import schema as event_schema  # noqa: E402
 from factory_kit.execution import plan as fkplan  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle, WorkerResult, WorkerPort)
-from factory_kit.intake import service as intake_service  # noqa: E402
 from factory_kit.preview import ScriptedPreview  # noqa: E402
 from factory_kit.preview.port import PreviewError  # noqa: E402
+from factory_kit.publication import OPERATION_PR_PUBLISH  # noqa: E402
 from factory_kit.publication.remote import (  # noqa: E402
     RemoteError, ScriptedRemote)
 from factory_kit.recovery.poller import ScriptedIssueSource  # noqa: E402
@@ -83,7 +83,6 @@ PENDING = [dict(r, status="in_progress", conclusion=None)
 
 
 def _git(repo, *argv):
-    env = dict(os.environ) if False else None
     proc = subprocess.run(["git", "-C", str(repo), *argv],
                           capture_output=True, text=True,
                           env=_GIT_ENV)
@@ -91,7 +90,6 @@ def _git(repo, *argv):
     return proc.stdout.strip()
 
 
-import os  # noqa: E402
 _GIT_ENV = dict(os.environ, GIT_AUTHOR_NAME="fk", GIT_AUTHOR_EMAIL="f@f",
                 GIT_COMMITTER_NAME="fk", GIT_COMMITTER_EMAIL="f@f")
 
@@ -372,6 +370,42 @@ class TestLifecycle(DriverWorld):
         return self.store.attempt_record_rows(work_key)
 
 
+class TestLaneScoreSweep(DriverWorld):
+    """#160 — every tick records the deterministic scores of each lane
+    that reached a scored state, once, and never raises."""
+
+    def test_tick_scores_a_finished_lane_once(self):
+        work_key = self._accept(42)
+        report = self.driver.tick()
+        self.assertEqual(report["scored"], [])
+        self.assertEqual(self.store.event_rows("lane_scored"), [])
+        self.store.set_work_state(work_key, "parked",
+                                  reason="deploy-ambiguous")
+        self.assertEqual(self.driver.tick()["scored"], [work_key])
+        events = self.store.event_rows("lane_scored")
+        self.assertEqual(
+            sorted(json.loads(e["detail"])["scorer"] for e in events),
+            ["efficiency", "scope-discipline", "test-signal"])
+        for e in events:
+            self.assertEqual(e["work_key"], work_key)
+            detail = json.loads(e["detail"])
+            self.assertTrue(event_schema.validate_event(
+                "lane_scored", dict(detail, work_key=work_key))["ok"])
+        self.assertEqual(self.driver.tick()["scored"], [])
+        self.assertEqual(len(self.store.event_rows("lane_scored")), 3)
+
+    def test_sweep_failure_is_reported_not_raised(self):
+        with mock.patch(
+                "factory_kit.diagnostics.scorers."
+                "record_terminal_lane_scores",
+                side_effect=durable.IntakeStoreError("disk full")):
+            report = self.driver.tick()
+        self.assertEqual(report["scored"], [])
+        self.assertIn({"stage": "lane-scores",
+                       "error": "IntakeStoreError", "detail": "disk full"},
+                      report["errors"])
+
+
 class TestClaimThroughTheDriver(DriverWorld):
     """#83 — the live composition claims the issue it dispatches and
     releases it after the merge; a refused label write never stops the
@@ -640,7 +674,7 @@ class TestCheckGrace(DriverWorld):
     def test_partial_runs_wait(self):
         work_key = self._accept(42)
         self.driver.tick()
-        head = self._head(work_key)
+        self._head(work_key)
         self.remote.check_runs = lambda sha: [
             GREEN[0], {**PENDING[1], "name": "Security Scan"}]
         self.driver.tick()
@@ -651,7 +685,7 @@ class TestCheckGrace(DriverWorld):
     def test_red_completed_runs_verify_and_park(self):
         work_key = self._accept(42)
         self.driver.tick()
-        head = self._head(work_key)
+        self._head(work_key)
         red = {**GREEN[1], "conclusion": "failure"}
         self.remote.check_runs = lambda sha: [dict(GREEN[0]),
                                               dict(red)]
@@ -666,7 +700,14 @@ class TestCheckGrace(DriverWorld):
         work_key = self._accept(42)
         self.driver.tick()           # published; checks pending → wait
         self.remote.check_runs = lambda sha: []   # never registered
-        self.clock[0] += 901         # past check_grace_s (900)
+        # Grace runs from the pr-publish intent's created_at, which the
+        # store stamps from the real wall clock, not self.clock: anchor
+        # there so a slow setUp → publish cannot eat the margin.
+        stamps = [durable._iso_to_epoch(intent["created_at"])
+                  for intent in self.store.intent_rows(work_key)
+                  if intent.get("operation") == OPERATION_PR_PUBLISH]
+        self.assertTrue(stamps, "no pr-publish intent to anchor grace")
+        self.clock[0] = min(stamps) + 901   # past check_grace_s (900)
         self.driver.tick()
         ev = self.store.latest_evidence(work_key)
         self.assertEqual(ev["status"], "failed")
@@ -785,7 +826,7 @@ class TestErrorTails(DriverWorld):
     _CANARY = "ghp_" + "x" * 24        # schema.SECRET_CANARY_RES hit
 
     def test_checks_gate_logs_redacted_tail(self):
-        work_key = self._accept(42)
+        self._accept(42)
         self.driver.tick()
 
         def boom(sha):
@@ -2230,6 +2271,42 @@ class TestPublicationBuild(unittest.TestCase):
         self.assertEqual(len(self.constructed), 1)
         self.assertIs(driver.remote, driver.operator_remote)
         self.assertIn(PUBLICATION_ENV, os.environ)
+
+    def _pages_build(self, *, publication):
+        """build() over a github-pages manifest; returns the patched
+        GitHubPagesPreview class."""
+        manifest = Path(self.args.repo) / ".factory-kit.yml"
+        text = MANIFEST.read_text(encoding="utf-8").replace(
+            "provider: vercel", "provider: github-pages").replace(
+            "    smoke:",
+            "    build:\n"
+            "      commands: [\"npm run build\"]\n"
+            "      output_dir: dist\n"
+            "      base_env: SITE_BASE\n"
+            "    smoke:", 1)
+        manifest.write_text(text + (PUBLICATION_BLOCK if publication
+                                    else ""))
+        eff = schema.load_manifest_file(manifest)
+        registration.RegistrationStore(
+            Path(self.args.state_dir) / "registrations.json").register(
+                eff, readiness=READY, supported_versions=VERSIONS)
+        with mock.patch.object(run_cli, "GitHubPagesPreview") as pages:
+            pages.return_value.provider_name.return_value = "github-pages"
+            run_cli.build(self.args, recover=False)
+        return pages
+
+    def test_pages_previews_push_through_the_publication_remote(self):
+        """#156 AC1: the gh-pages push gets the tokened remote."""
+        pages = self._pages_build(publication=True)
+        self.assertIs(pages.call_args.kwargs["publisher"], self.publication)
+        # The Pages site read stays on the port's operator credential.
+        pages.return_value._site.assert_called_once_with()
+
+    def test_pages_previews_without_publication_have_no_publisher(self):
+        """#156 AC2: nothing declared, the ambient push is unchanged."""
+        pages = self._pages_build(publication=False)
+        self.assertIsNone(pages.call_args.kwargs["publisher"])
+        self.assertEqual(len(self.constructed), 1)
 
 if __name__ == "__main__":
     unittest.main()

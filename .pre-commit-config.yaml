@@ -1,0 +1,74 @@
+# Local quality gates. Install both hook types once per clone:
+#   pre-commit install && pre-commit install --hook-type pre-push
+# The "Pre-commit guard" workflow re-runs both stages over every pull request's
+# diff, so a commit made with --no-verify still meets these hooks.
+#
+# Declare multi-stage hooks explicitly so the base gate can compare stages without fetching manifests.
+default_stages: [pre-commit]
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+        stages: [pre-commit, pre-push, manual]
+      - id: end-of-file-fixer
+        stages: [pre-commit, pre-push, manual]
+        # Recorded evidence archives stay byte-for-byte as generated.
+        exclude: ^docs/.*\.json$
+      - id: check-yaml
+      - id: check-json
+      - id: check-added-large-files
+        stages: [pre-commit, pre-push, manual]
+        args: [--enforce-all]
+      - id: debug-statements
+
+  # Rules live in ruff.toml.
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.17.3
+    hooks:
+      - id: ruff-check
+        args: [--config, ruff.toml, --fix]
+
+  # The kit only: tools/ and tests/ are not type-checked yet.
+  # --follow-imports=silent reports errors in the files passed, not in the
+  # modules they import.
+  - repo: https://github.com/pre-commit/mirrors-mypy
+    rev: v2.4.1
+    hooks:
+      - id: mypy
+        files: ^factory_kit/
+        args: [--ignore-missing-imports, --follow-imports=silent, --python-version=3.14]
+
+  - repo: local
+    hooks:
+      # The unittest modules named after the changed files. On pre-push, not
+      # on commit: on an 11-file commit it took 12s, past the 10s commit budget
+      # (measured 2026-12-11).
+      - id: unittest-related
+        name: unittest (related to changed files)
+        entry: python3 scripts/related-tests.py --tests tests
+        language: system
+        types: [python]
+        require_serial: true
+        stages: [pre-push]
+
+      # The whole suite takes about 5 minutes, past the 60-second push budget,
+      # so the push runs the test areas the pushed range touches, and the whole
+      # suite when it deletes code or touches code no area owns. CI's
+      # "Unit tests" job still runs the whole suite on every pull request.
+      # always_run: a deletion-only push passes no file, and would skip it.
+      - id: unittest-affected
+        name: unittest (affected areas)
+        entry: python3 scripts/affected-tests.py
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
+      - id: e2e-cli
+        name: CLI end-to-end tests
+        entry: bash scripts/e2e_test.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]

@@ -878,6 +878,59 @@ class TestPublicationIdentityPermit(PublicationFixture):
         self.assertEqual(self.remote.calls, [])
 
 
+APP_BLOCK = PUBLICATION_BLOCK.replace("factory-bot",
+                                      "\"factory-kit[bot]\"")
+
+
+class TestAppPublicationIdentity(TestPublicationIdentityPermit):
+    """#156 AC3: a GitHub App's ``<slug>[bot]`` login passes the
+    broker's actor shape and is the one identity it permits."""
+
+    def setUp(self):
+        super().setUp()
+        self.eff = schema.load_manifest(
+            MANIFEST.read_text(encoding="utf-8") + APP_BLOCK)
+        self.registrations = registration.RegistrationStore(
+            Path(self.tmp.name) / "registration-app.json")
+        self.registrations.register(self.eff, readiness=READY,
+                                    supported_versions=VERSIONS)
+        self.service = service.IntakeService(
+            self.store, self.registrations, {self.repo_id: self.eff},
+            signing_secret="s", opt_in_label="factory-kit",
+            factory_actors=schema.factory_actors(self.eff))
+
+    def test_the_publication_identity_is_permitted(self):
+        work_key = self._accept(311)
+        out = self._broker().publish(
+            work_key, self._request(work_key=work_key,
+                                    actor_ref="factory-kit[bot]"))
+        self.assertEqual(out["outcome"], "applied", out)
+        intent, = self._intents(work_key)
+        self.assertEqual(intent["actor_ref"], "factory-kit[bot]")
+
+    def test_an_undeclared_app_or_the_bare_slug_is_denied(self):
+        for n, actor in enumerate(("other-kit[bot]", "factory-kit")):
+            with self.subTest(actor=actor):
+                work_key = self._accept(312 + n)
+                out = self._broker().publish(
+                    work_key, self._request(work_key=work_key,
+                                            actor_ref=actor))
+                self.assertEqual(out["outcome"], "denied")
+                self.assertEqual(out["reason"], "actor-revoked")
+        self.assertEqual(self.remote.calls, [])
+
+    def test_the_actor_shape_takes_one_trailing_bot_suffix_only(self):
+        ok = verify_request(self._request(actor_ref="factory-kit[bot]"))
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(ok["value"]["actor_ref"], "factory-kit[bot]")
+        for actor in ("[bot]", "a[b]", "[bot]x", "x[bot][bot]", "x[BOT]",
+                      "x [bot]", "x" * 101 + "[bot]"):
+            with self.subTest(actor=actor):
+                self.assertEqual(
+                    verify_request(self._request(actor_ref=actor)),
+                    {"ok": False, "reason": "bad-actor"})
+
+
 class TestNoPublicationIdentity(PublicationFixture):
     """Without the group the broker's permit is unchanged: the operator
     publishes and a would-be bot login is denied."""

@@ -22,6 +22,17 @@ Code: `factory_kit/preview/pages.py` (`GitHubPagesPreview`); tests:
 - The `gh` credential on the operator host can push to `gh-pages`. The
   push goes to `https://github.com/<owner>/<name>.git` through the `gh`
   credential helper; no token is passed in argv or the environment.
+- With a declared `publication` identity (#156) the push runs under that
+  identity instead, and the operator's credential is never used for it.
+  The publication login or GitHub App needs push access to `gh-pages`
+  (Contents: write for an App). Its token reaches only an isolated
+  `git push`, as `GH_TOKEN` through gh's credential helper, and the login
+  is re-read before every push. A token for another login, a missing
+  token or an expired App installation token (they last 60 minutes;
+  restart `factory-run` with a fresh one) makes the preview wait with
+  `actor-unresolved`. The preview's reads (`git fetch`, the Pages,
+  builds, contents and commits API calls) still use the operator's `gh`,
+  and the `gh-pages` commits keep the operator's git author.
 - `curl` is on the driver's `PATH` (serve check and smoke), along with
   the tools your build commands need (for example `node`/`npm`).
 

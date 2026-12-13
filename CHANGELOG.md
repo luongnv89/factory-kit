@@ -9,6 +9,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
+  grades each finished lane from rows and events the store already
+  holds, with no model call. Efficiency reads implementation attempts
+  against the bound `limits.implementation_attempts`, review rounds,
+  reopened findings, required-check failures before the first verified
+  head and a retried generation. Scope discipline reads out-of-plan
+  files, `declined` dispositions and reviewer `scope` findings. Test
+  signal reads `tests` findings and `Test guard` failures. Each scorer
+  declares its labels, scores, passing score (0.7) and reason codes in
+  code, so `policy_digest` is unchanged. Missing inputs give
+  `insufficient-evidence`, which passes. The run driver records one
+  `lane_scored` event per scorer, once, for every lane that is
+  completed, parked, blocked, quarantined or canceled. The event holds
+  closed values only. `diagnostic_report` has a new `scorers` section
+  with each scorer's pass rate and the most frequent reason codes. The
+  rate divides by the lanes with evidence (`evaluated`), and
+  `insufficient-evidence` lanes are counted beside it; with none
+  evaluated the rate is `None`.
+- Cost per merged PR in the diagnostic report (#159).
+  `diagnostic_report` has a new `per_merged_pr` section. A merged PR is
+  one whose merge intent the remote confirmed. The section reports
+  implementation, review and plan attempts per merged PR, plus active
+  worker seconds and tokens per merged PR. Seconds and tokens divide only
+  by the merged PRs whose every attempt measured them. Each figure
+  publishes that count and the count of merged PRs with unknown usage.
+  With no merged PR, or none with known usage, the ratio is `None`.
+  The Hermes worker now records usage when the latest run row carries a
+  top-level `usage` object with a numeric token count, billed amount or
+  quota figure. Hermes 0.21.5 run rows carry no such field, so live
+  attempt usage stays unknown; see `docs/recipes/support-matrix.md`.
+- Publication identity for previews and GitHub Apps (#156). With a
+  declared `publication` group, the GitHub Pages preview push to
+  `gh-pages` runs under the publication token through the publication
+  remote, which re-reads the login before every push and never falls
+  back to the operator's credential. An unverified identity makes the
+  preview wait with `actor-unresolved` instead of blocking the work.
+  Reads and Vercel deploys are unchanged, and so is everything without
+  the group, digests included. `publication.github_login` may now be a
+  GitHub App's `<slug>[bot]` login backed by an installation token
+  (quote it in YAML): the schema, the broker's actor check, identity
+  resolution (GraphQL `viewer`) and readiness accept it. Readiness checks
+  the App's installation permissions, pull-request creation, issue
+  writes, branch-protection read and the base branch's app push
+  restrictions. A merge by the App is recorded as `factory` through a
+  REST read of the merger. See `docs/decisions/credential-mechanism.md`.
 - GitHub PR review approval channel (#147): `github-review` in
   `endpoint.merge.approval_channels`, accepted only beside a declared
   `publication` identity. While a request is awaiting, the driver reads
@@ -33,8 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The login becomes the intake loop guard's `factory_actors`, compared
     case-insensitively.
 
-  Preview writes still use the operator's or provider's credentials, and
-  GitHub App `[bot]` logins are not supported yet. See
+  Vercel preview deploys still use the provider's credential (#156 moved
+  the GitHub Pages push and added App logins). See
   `docs/decisions/credential-mechanism.md`.
 - Readiness checks the publication identity (#145): when the manifest
   declares a `publication` group, `factory-setup readiness` reads the
@@ -443,6 +488,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `profiles` and `preview` sections.
 
 ### Fixed
+
+- The driver's check-grace test no longer errors on a slow host (#153).
+  `TestCheckGrace.test_grace_elapsed_records_the_failure` moved its fake
+  clock 901 s past the `setUp` seed, but the driver measures grace from
+  the pr-publish intent's `created_at`, which the store stamps from the
+  real wall clock. When `setUp` and the first tick took a second or
+  more, the grace window had not elapsed, no evidence was written and
+  the test raised `TypeError`. It now anchors the clock at that
+  intent's timestamp plus 901 s, with its assertions unchanged. The
+  failure depended on machine speed, not on the Python version.
+
+- The recovery reconcile pass no longer crashes after 1,024 consecutive
+  failed passes (#151). `BackoffPolicy.delay` computed
+  `base_s * factor ** (failures - 1)` before applying the cap, and with
+  the default factor of 2 the power overflowed a float on the 1,025th
+  failure, about 34 hours into a GitHub outage. `RecoveryService.tick()`
+  then raised `OverflowError` on every tick, never committed the failed
+  pass, and retried the remote on every driver tick instead of backing
+  off. `delay` now returns `cap_s` when the term overflows (`base_s` when
+  `factor` is 1). Every value it returned before is unchanged, and
+  `Retry-After` guidance above the cap still wins.
 
 - The operator CLI authority check (`operator_permit`) now asks the
   execution policy about the `authorization.github_actors` entry that

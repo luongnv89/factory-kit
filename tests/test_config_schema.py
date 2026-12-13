@@ -1051,13 +1051,47 @@ class PublicationIdentityTests(unittest.TestCase):
         self.assertEqual(paths(publication_problems(scopes=["repo"])),
                          {"publication.scopes"})
 
-    def test_a_bot_login_or_malformed_login_is_refused(self):
-        for login in ("factory-kit[bot]", "-bot", "bot_name", "a" * 40,
-                      "bot name", ""):
+    def test_a_malformed_login_is_refused(self):
+        for login in ("-bot", "bot_name", "a" * 40, "bot name", ""):
             with self.subTest(login=login):
                 self.assertEqual(
                     paths(publication_problems(github_login=login)),
                     {"publication.github_login"})
+
+    def test_a_github_app_login_validates(self):
+        """#156 AC3: an App installation token's ``<slug>[bot]`` login."""
+        for login in ("factory-kit[bot]", "Factory-Kit[bot]",
+                      "a" * 34 + "[bot]", "x[BOT]"):
+            with self.subTest(login=login):
+                effective = schema.validate(
+                    publication_raw(github_login=login))
+                self.assertEqual(
+                    schema.publication_identity(effective)["github_login"],
+                    login)
+
+    def test_a_malformed_app_login_is_refused(self):
+        for login in ("[bot]", "a[b]", "x[bot][bot]", "a" * 35 + "[bot]",
+                      "Factory Kit[bot]", "-kit[bot]", "kit_x[bot]",
+                      "kit[bot]\n", "[bot]kit"):
+            with self.subTest(login=login):
+                problems = publication_problems(github_login=login)
+                self.assertEqual(paths(problems),
+                                 {"publication.github_login"})
+
+    def test_an_app_login_is_publication_authorized(self):
+        declared = schema.validate(
+            publication_raw(github_login="factory-kit[bot]"))
+        for actor, expected in (("factory-kit[bot]", True),
+                                ("Factory-Kit[BOT]", True),
+                                ("factory-kit", False),
+                                ("app/factory-kit", False),
+                                ("other-kit[bot]", False),
+                                ("factory-bot", False)):
+            with self.subTest(actor=actor):
+                self.assertIs(schema.is_publication_authorized(
+                    declared, github_actor=actor), expected)
+        self.assertEqual(schema.factory_actors(declared),
+                         ("factory-kit[bot]",))
 
     def test_publication_authorization_truth_table(self):
         """#144 AC3: a separate deny-by-default check."""
@@ -1135,6 +1169,17 @@ class PublicationIdentityTests(unittest.TestCase):
         effective = schema.validate(publication_raw())
         effective["publication"]["github_login"] = "LuongNV89"
         self.assertEqual(schema.factory_actors(effective), ())
+
+    def test_the_addendum_lists_only_the_vercel_gap(self):
+        """#156 AC5: the publication addendum's "Not covered yet" bullet
+        no longer lists App tokens or the Pages push."""
+        doc = (ROOT / "docs" / "decisions" / "credential-mechanism.md") \
+            .read_text(encoding="utf-8")
+        bullet = doc.split("- **Not covered yet.**", 1)[1] \
+            .split("\n## ", 1)[0]
+        self.assertIn("Vercel", bullet)
+        for gap in ("[bot]", "App", "Pages", "#156"):
+            self.assertNotIn(gap, bullet)
 
     def test_reference_example_parses_when_uncommented(self):
         """The commented example in the reference manifest is valid."""

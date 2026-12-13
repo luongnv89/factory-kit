@@ -184,8 +184,10 @@ endpoint:
 #     - "src/lib/billing/ moves money."
 
 # Publication identity (#144). Optional: the GitHub machine account the
-# factory publishes as (branches, PRs, labels, comments, merges), distinct
-# from every operator in authorization.github_actors. Its login must not
+# factory publishes as (branches, PRs, labels, comments, merges, GitHub
+# Pages previews), distinct from every operator in
+# authorization.github_actors. A GitHub App works too (#156): its quoted
+# "<slug>[bot]" login with an installation token. Its login must not
 # match an operator (case-insensitive) and becomes the intake loop guard's
 # factory actor, so the factory's own events never open work. token is an
 # approved secret reference. Only env: resolves today, and gh's own
