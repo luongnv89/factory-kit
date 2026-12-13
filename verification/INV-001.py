@@ -2,7 +2,7 @@
 """INV-001 — a self-imposed backoff delay is positive and never above the cap.
 
 Statement: for a BackoffPolicy built with base_s > 0, factor >= 1 and
-cap_s > 0 (the constructor's guard, factory_kit/recovery/backoff.py:57),
+cap_s > 0 (the constructor's guard, factory_kit/recovery/backoff.py:61),
 ``delay(failures)`` without upstream guidance satisfies
 ``0 < delay <= cap_s`` for every failures >= 1.
 
@@ -11,15 +11,16 @@ RecoveryService relies on it at factory_kit/recovery/service.py:812-817:
 the nominal cap.
 
 Model -> code (factory_kit/recovery/backoff.py):
-  base, factor, cap    constructor arguments, guard at line 57
-  growth               factor ** (failures - 1), line 66; the model only
+  base, factor, cap    constructor arguments, guard at line 61
+  growth               factor ** (failures - 1), line 70; the model only
                        assumes growth >= 1, which holds for factor >= 1
-                       and an exponent >= 0 (failures = max(1, ...), line 64)
-  delay                min(cap, base * growth), lines 65-66
+                       and an exponent >= 0 (failures = max(1, ...), line 68)
+  delay                min(cap, term), line 76 (term = base * growth, line 70)
 
 Scope and assumptions: real arithmetic, not IEEE floats. Float overflow
-of factor ** (failures - 1) is outside this model: it is INV-002, which
-has a counterexample. Upstream retry_after guidance is excluded (it may
+of factor ** (failures - 1) is outside this model: it is INV-002, whose
+counterexample was resolved by #151 (an overflowing term now yields the
+cap, lines 71-75). Upstream retry_after guidance is excluded (it may
 exceed the cap by design).
 
 Verifier: python3 verification/INV-001.py          -> exit 0 when proved
@@ -36,7 +37,7 @@ def main(argv):
     mutate = "--mutate" in argv
     base, factor, cap, growth = z3.Reals("base factor cap growth")
     solver = z3.Solver()
-    # Constructor guard (backoff.py:57).
+    # Constructor guard (backoff.py:61).
     solver.add(base > 0, factor >= 1)
     if not mutate:
         solver.add(cap > 0)
