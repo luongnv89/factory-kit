@@ -6,16 +6,17 @@ builds the root parser with the global options of
 hook in :data:`COMMANDS`. ``--help`` and ``--version`` exit inside
 argparse, before :func:`main` resolves any option, so they never read
 the manifest or touch the state directory. With no subcommand,
-``factorykit`` prints its help and exits 0.
+``factorykit`` prints its help and exits 0. Everything after parsing
+runs inside :func:`~factory_kit.cli.exitcodes.run_guarded`, which maps
+errors, Ctrl+C and crashes to the shared exit codes (issue #177).
 """
 
 import argparse
-import sys
 from collections.abc import Callable, Sequence
 
 from factory_kit import VERSION
 
-from . import options, style
+from . import exitcodes, options
 
 __all__ = ["COMMANDS", "build_parser", "main"]
 
@@ -23,13 +24,10 @@ __all__ = ["COMMANDS", "build_parser", "main"]
 #: A hook adds its parser with ``parents=[parent]`` and sets
 #: ``func=handler``; :func:`main` calls ``handler(args, opts)`` with the
 #: resolved :class:`~factory_kit.cli.options.Options` and exits with the
-#: int it returns.
+#: int it returns (see :class:`~factory_kit.cli.exitcodes.ExitCode`).
 COMMANDS: list[Callable[
     ["argparse._SubParsersAction[argparse.ArgumentParser]",
      argparse.ArgumentParser], None]] = []
-
-#: Exit status for an input error: a bad variable or manifest value.
-EXIT_INPUT = 3
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -55,13 +53,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command is None:
         parser.print_help()
         return 0
-    try:
-        opts = options.resolve(args)
-    except options.OptionError as exc:
-        mode = style.decide(sys.stderr,
-                            no_color=getattr(args, "no_color", False))
-        print(style.error_line(exc.message, mode), file=sys.stderr)
-        if exc.hint:
-            print(style.hint_line(exc.hint, mode), file=sys.stderr)
-        return EXIT_INPUT
-    return args.func(args, opts)
+    return exitcodes.run_guarded(
+        lambda: args.func(args, options.resolve(args)),
+        verbose=getattr(args, "verbose", 0),
+        fmt=getattr(args, "format", "text"),
+        no_color=getattr(args, "no_color", False))

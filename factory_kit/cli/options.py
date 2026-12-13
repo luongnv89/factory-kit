@@ -38,6 +38,8 @@ from types import MappingProxyType
 
 from factory_kit.config import paths, yamlmini
 
+from .exitcodes import InputError
+
 __all__ = [
     "ENV_VARS",
     "FORMATS",
@@ -64,15 +66,10 @@ ENV_VARS = {
 }
 
 
-class OptionError(ValueError):
+class OptionError(InputError, ValueError):
     """A bad option value from the environment or the manifest — an
     input error (exit 3), unlike a bad flag, which argparse rejects as a
     usage error (exit 2)."""
-
-    def __init__(self, message: str, hint: str | None = None) -> None:
-        super().__init__(message)
-        self.message = message
-        self.hint = hint
 
 
 @dataclass(frozen=True)
