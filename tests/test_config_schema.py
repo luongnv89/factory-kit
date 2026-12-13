@@ -1191,5 +1191,71 @@ class PublicationIdentityTests(unittest.TestCase):
         self.assertEqual(effective["publication"]["github_login"],
                          "factory-bot")
 
+
+CLI_BLOCK = """cli:
+  profile: "ops"
+  state_dir: "/srv/factory-kit/ops"
+  format: json
+"""
+
+
+def cli_problems(cli):
+    return paths(problems_of(lambda r: r.update(cli=cli)))
+
+
+class CliGroupTests(unittest.TestCase):
+    """#175: the optional ``cli`` group holds the factorykit CLI's
+    display defaults. It validates like any group, and stays out of the
+    effective config so neither digest moves."""
+
+    def test_declared_group_validates_from_manifest_text(self):
+        text = MANIFEST.read_text(encoding="utf-8")
+        effective = schema.load_manifest(text + "\n" + CLI_BLOCK)
+        self.assertEqual(effective["factory_kit"], 1)
+
+    def test_group_keeps_both_digests(self):
+        """With and without the group, byte for byte — and both equal
+        the reference values the shipped manifest is pinned to."""
+        text = MANIFEST.read_text(encoding="utf-8")
+        without = schema.load_manifest(text)
+        declared = schema.load_manifest(text + "\n" + CLI_BLOCK)
+        self.assertNotIn("cli", declared)
+        self.assertEqual(schema.effective_digest(declared),
+                         schema.effective_digest(without))
+        self.assertEqual(schema.policy_digest(declared),
+                         schema.policy_digest(without))
+        self.assertEqual(schema.effective_digest(declared),
+                         REFERENCE_EFFECTIVE_DIGEST)
+        self.assertEqual(schema.policy_digest(declared),
+                         REFERENCE_POLICY_DIGEST)
+
+    def test_each_key_is_optional(self):
+        for cli in ({}, {"profile": "ops"}, {"state_dir": "/srv/fk"},
+                    {"format": "text"}, {"format": "json"}):
+            raw = load_valid()
+            raw["cli"] = cli
+            self.assertEqual(schema.validate(raw)["factory_kit"], 1)
+
+    def test_format_outside_text_json_rejected(self):
+        self.assertEqual(cli_problems({"format": "xml"}), {"cli.format"})
+        self.assertEqual(cli_problems({"format": "JSON"}), {"cli.format"})
+
+    def test_unknown_cli_key_rejected(self):
+        self.assertEqual(cli_problems({"color": False}), {"cli.color"})
+
+    def test_wrong_types_rejected(self):
+        self.assertEqual(cli_problems({"profile": 3}), {"cli.profile"})
+        self.assertEqual(cli_problems({"state_dir": ""}),
+                         {"cli.state_dir"})
+        self.assertEqual(cli_problems({"format": True}), {"cli.format"})
+
+    def test_group_must_be_a_mapping(self):
+        self.assertEqual(cli_problems("json"), {"cli"})
+
+    def test_unknown_field_message_lists_cli(self):
+        problems = problems_of(lambda r: r.update(clii={}))
+        self.assertIn("'cli'", problems[0]["message"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

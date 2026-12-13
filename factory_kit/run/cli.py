@@ -122,7 +122,7 @@ def _manifest(repo, state_dir):
 #: Publication secrets moved out of the process environment (#144), kept
 #: for the publication remote alone. Module-level, so a second build() in
 #: the same process still resolves the token after the first moved it.
-_CAPTURED_ENV = {}
+_CAPTURED_ENV: dict[str, str] = {}
 
 
 def _capture_publication_env(publication):
@@ -350,7 +350,7 @@ def _locked(args, log):
 
 
 def cmd_tick(args):
-    lock_fd = _locked(args, None)
+    _locked(args, None)
     driver = build(args, log=_log)
     report = driver.tick()
     if args.json:
@@ -360,7 +360,7 @@ def cmd_tick(args):
 
 
 def cmd_watch(args):
-    lock_fd = _locked(args, None)
+    _locked(args, None)
     driver = build(args, log=_log)
     passes = 0
     while True:
@@ -398,6 +398,18 @@ def _redacted_work(blocks):
     return out
 
 
+def status_payload(driver):
+    """The ``run status --json`` payload: ``driver.stage_view()``
+    updated with ``driver.status()`` (``repo`` and the per-work
+    blocks under ``work``, their reasons passed through
+    :func:`_redacted_work`). ``factorykit status`` renders the same
+    dict, so both commands keep one shape."""
+    out = dict(driver.stage_view())
+    status = driver.status()             # "repo" and "work" blocks
+    out.update(status, work=_redacted_work(status["work"]))
+    return out
+
+
 def cmd_status(args):
     """Where each work is in the flow, how long it has been there, what
     happened last and what is stuck — plain text by default; ``--json``
@@ -407,14 +419,11 @@ def cmd_status(args):
     recovery pass a live ``watch`` already owns under the run lock,
     and it writes no store row."""
     driver = build(args, recover=False)
-    view = driver.stage_view()
     if getattr(args, "json", False):
-        out = dict(view)
-        status = driver.status()             # "repo" and "work" blocks
-        out.update(status, work=_redacted_work(status["work"]))
-        print(json.dumps(out, indent=2, sort_keys=True, default=str))
+        print(json.dumps(status_payload(driver), indent=2, sort_keys=True,
+                         default=str))
     else:
-        print(views.render_stage_text(view))
+        print(views.render_stage_text(driver.stage_view()))
     return 0
 
 

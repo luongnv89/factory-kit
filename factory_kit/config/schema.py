@@ -244,6 +244,7 @@ _TOP_LEVEL_KEYS = {
     "flow",
     "review",
     "publication",
+    "cli",
 }
 _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
@@ -260,6 +261,7 @@ _GROUP_KEYS = {
     "endpoint": {"preview", "merge", "disabled", "claim"},
     "review": {"path_rules", "security_notes"},
     "publication": {"github_login", "token"},
+    "cli": {"profile", "state_dir", "format"},
 }
 _SUB_KEYS = {
     "runtime.roles": {"model", "profile"},
@@ -787,6 +789,30 @@ def _v_github_review_channel(problems, raw):
                  "its own login and an operator can approve them")
 
 
+#: ``cli.format`` values — the factorykit CLI's output formats (#175).
+_CLI_FORMATS = ("text", "json")
+
+
+def _v_cli(problems, node):
+    """The optional ``cli`` group (#175): the factorykit CLI's
+    display defaults for this repo — ``profile``, ``state_dir`` and
+    ``format``, each overridden by a flag or a ``FACTORYKIT_*``
+    variable. They are not policy, so :func:`validate` checks them and
+    never copies them into the effective config: declaring the group
+    leaves both digests unchanged, and no approval lapses."""
+    node = _require_map(problems, node, "cli")
+    if node is None:
+        return
+    _check_unknown(problems, node, "cli", _GROUP_KEYS["cli"])
+    for key in ("profile", "state_dir"):
+        if key in node:
+            _require_str(problems, node[key], f"cli.{key}")
+    if "format" in node and node["format"] not in _CLI_FORMATS:
+        _err(problems, "cli.format",
+             f"must be one of {list(_CLI_FORMATS)}, got "
+             f"{node['format']!r}")
+
+
 def _v_review(problems, node):
     """The optional ``review`` group (#85): repo-reviewed rules for the
     independent review. ``path_rules`` is an id-keyed map because
@@ -1001,7 +1027,9 @@ def validate(raw, *, flow_base=None):
 
     The result carries every declared value plus applied defaults, so the
     effective digest is over the *complete* contract an attempt runs under
-    — never the partial document on disk. Raises :class:`ConfigError` with
+    — never the partial document on disk. The one exception is the
+    ``cli`` group (#175): CLI display defaults are validated but left
+    out, because they are not part of the contract. Raises :class:`ConfigError` with
     every problem found, not just the first.
 
     ``flow_base`` reads a ``flow.extends`` base (#91): called with
@@ -1058,6 +1086,8 @@ def validate(raw, *, flow_base=None):
     if raw.get("publication") is not None:
         _v_publication(problems, raw["publication"])
         _v_publication_distinct(problems, raw)
+    if raw.get("cli") is not None:
+        _v_cli(problems, raw["cli"])
     _v_github_review_channel(problems, raw)
     flow_node, provenance = _v_flow(problems, raw, version, flow_base)
     if problems:
@@ -1399,6 +1429,10 @@ def _digest_surface(effective):
     so it never equals the default and stays in the surface even when
     the resolved stages are the default ones: bumping the base revision
     rekeys both digests.
+
+    The ``cli`` group (#175) is never in the surface: :func:`validate`
+    does not copy it into the effective config, so a manifest digests
+    the same with or without it.
     """
     if "flow" not in effective:
         return effective
@@ -1425,7 +1459,8 @@ def policy_digest(effective) -> str:
     repository rename never reparks work; every policy-relevant byte —
     authorization, runtime, skills, verification, limits, evidence,
     secrets, endpoint, a non-default flow, a declared review policy and
-    a declared publication identity — is inside.
+    a declared publication identity — is inside. The ``cli`` display
+    defaults (#175) are not policy and stay outside.
     """
     surface = {k: v for k, v in _digest_surface(effective).items()
                if k != "identity"}

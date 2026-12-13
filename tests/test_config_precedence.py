@@ -164,5 +164,24 @@ class PublicationIsFactoryOwned(unittest.TestCase):
             precedence.check({}, {"publication": {
                 "github_login": "factory-bot"}})
 
+
+class CliIsFactoryOwned(unittest.TestCase):
+    """#175: the factorykit CLI defaults belong to the manifest — a
+    ``.gitissue.yml`` key under ``cli`` is a conflict."""
+
+    def test_cli_is_factory_owned(self):
+        self.assertIn("cli", precedence.FACTORY_OWNED)
+        with self.assertRaises(precedence.PrecedenceError) as ctx:
+            precedence.check({}, {"cli": {"format": "json"}})
+        self.assertEqual(
+            [(c["key"], c["owner"]) for c in ctx.exception.conflicts],
+            [("cli.format", "factory")])
+
+    def test_manifest_cli_group_maps_as_factory_owned(self):
+        manifest = yamlmini.load_file(MANIFEST)
+        manifest["cli"] = {"format": "json"}
+        report = precedence.check(manifest, {})
+        self.assertIn("cli", report["factory_owned"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

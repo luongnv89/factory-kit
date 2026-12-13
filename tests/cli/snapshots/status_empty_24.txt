@@ -1,0 +1,57 @@
+empty-repo
+remote unknown since
+unknown — evidence
+stages paused until
+reconciliation succeeds
+repo
+/srv/repos/empty-repo
+0 work, 0 stuck; flow:
+implement, review,
+publish, verify,
+preview, approve, merge
+remote unknown; no
+reconciliation has
+completed
+
+stages
+stage:  implement
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  review
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  publish
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  verify
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  preview
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  approve
+count:  0
+share:  ··········· 0%
+oldest: -
+
+stage:  merge
+count:  0
+share:  ··········· 0%
+oldest: -
+
+work
+none
+
+checks
+none
+stuck: none

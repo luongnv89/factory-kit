@@ -1,0 +1,42 @@
+╭─┐factory-demo┌───────────────────────────────────────────╮
+│ repo /srv/repos/factory-demo                             │
+│ 6 work, 0 stuck; flow: implement, review, publish,       │
+│ verify, preview, approve, merge                          │
+│ remote fresh since 2027-01-15T07:55:00+00:00; last       │
+│ success 2027-01-15T07:55:00+00:00                        │
+├──────────────────────────────────────────────────────────┤
+│ stages                                                   │
+│ stage      count  share                      oldest      │
+│ implement  2      ■■■■■■·············· 33%   2h          │
+│ review     1      ■■■················· 17%   25m         │
+│ publish    0      ···················· 0%    -           │
+│ verify     0      ···················· 0%    -           │
+│ preview    0      ···················· 0%    -           │
+│ approve    1      ■■■················· 17%   50m         │
+│ merge      0      ···················· 0%    -           │
+│ paused     1      ■■■················· 17%   unknown     │
+│ completed  1      ■■■················· 17%   24h         │
+├──────────────────────────────────────────────────────────┤
+│ work                                                     │
+│ issue  stage      state      age                         │
+│ ● #11  implement  active     10m                         │
+│ ▲ #14  implement  pending    2h                          │
+│ ● #12  review     active     25m                         │
+│ ● #15  approve    active     50m                         │
+│ ▲ #16  paused     paused     unknown                     │
+│ ● #10  completed  completed  24h                         │
+│ hidden: last event, tries, reason, work key, queue, gate │
+│ s, plan gate, stuck, override · all fields: --format jso │
+│ n                                                        │
+├──────────────────────────────────────────────────────────┤
+│ checks                                                   │
+│ issue  head                                      pr      │
+│ #10    9f2c4e1a7b3d5f6e8a0b1c2d3e4f5a6b7c8d9e0f  #101    │
+│ #11    -                                         -       │
+│ #12    4b5c6d7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c  #102    │
+│ #14    -                                         -       │
+│ #15    7e8f9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f  #103    │
+│ #16    -                                         -       │
+│ hidden: verify, preview, approval, merge, queue note · a │
+│ ll fields: --format json                                 │
+╰─┘stuck: none└────────────────────────────────────────────╯

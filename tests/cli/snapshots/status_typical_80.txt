@@ -1,0 +1,38 @@
+╭─┐factory-demo┌───────────────────────────────────────────────────────────────╮
+│ repo /srv/repos/factory-demo                                                 │
+│ 6 work, 0 stuck; flow: implement, review, publish, verify, preview, approve, │
+│ merge                                                                        │
+│ remote fresh since 2027-01-15T07:55:00+00:00; last success                   │
+│ 2027-01-15T07:55:00+00:00                                                    │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ stages                                                                       │
+│ stage      count  share                      oldest                          │
+│ implement  2      ■■■■■■·············· 33%   2h                              │
+│ review     1      ■■■················· 17%   25m                             │
+│ publish    0      ···················· 0%    -                               │
+│ verify     0      ···················· 0%    -                               │
+│ preview    0      ···················· 0%    -                               │
+│ approve    1      ■■■················· 17%   50m                             │
+│ merge      0      ···················· 0%    -                               │
+│ paused     1      ■■■················· 17%   unknown                         │
+│ completed  1      ■■■················· 17%   24h                             │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ work                                                                         │
+│ issue  stage      state      age      last event  tries    reason   work key │
+│ ● #11  implement  active     10m      attempt_s…  impl 1…  -        gh:R_1#… │
+│ ▲ #14  implement  pending    2h       gate_requ…  impl 0…  awaiti…  gh:R_1#… │
+│ ● #12  review     active     25m      review_re…  impl 2…  -        gh:R_1#… │
+│ ● #15  approve    active     50m      approval_…  impl 1…  -        gh:R_1#… │
+│ ▲ #16  paused     paused     unknown  unknown     impl 0…  operat…  gh:R_1#… │
+│ ● #10  completed  completed  24h      merge_con…  impl 1…  -        gh:R_1#… │
+│ hidden: queue, gates, plan gate, stuck, override · all fields: --format json │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ checks                                                                       │
+│ issue  head      pr    verify    preview    approval   merge      queue note │
+│ #10    9f2c4e1…  #101  passed    ready, h…  approved…  merged, …  -          │
+│ #11    -         -     -         -          -          -          -          │
+│ #12    4b5c6d7…  #102  pending…  pending,…  -          -          -          │
+│ #14    -         -     -         -          -          -          awaiting … │
+│ #15    7e8f9a0…  #103  passed    ready, h…  awaiting…  -          -          │
+│ #16    -         -     -         -          -          -          operator … │
+╰─┘stuck: none└────────────────────────────────────────────────────────────────╯
