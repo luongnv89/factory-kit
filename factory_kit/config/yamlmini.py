@@ -101,7 +101,9 @@ def _scalar(value: str, line_no: int):
 
 def _split_inline(inner: str):
     """Split ``a, "b,c", d`` honouring quotes."""
-    parts, buf, quote = [], [], None
+    parts: list[str] = []
+    buf: list[str] = []
+    quote = None
     for char in inner:
         if quote is None and char in "\"'":
             quote = char

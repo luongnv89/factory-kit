@@ -100,7 +100,7 @@ class TriageEngine:
     failure into ``unknown`` answers."""
 
     #: The engine name a manifest selects — recorded as ``engine_ref``.
-    name = None
+    name: str | None = None
 
     def raw_answer(self, questions, subject):
         """The engine's raw answer mapping (question id → option, plus

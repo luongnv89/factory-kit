@@ -440,7 +440,6 @@ class MergeService(AlertSink):
         ``"ambiguous"`` (it raised), or ``None`` (a reconciler — the
         send may never have run; ``intent.sent_at`` is the durable
         record of whether one ever did)."""
-        work_key = intent["work_key"]
         request = self.store.get_approval_request(
             intent["request_id"]) or {}
         try:
