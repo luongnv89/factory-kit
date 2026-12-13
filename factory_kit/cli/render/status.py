@@ -248,15 +248,11 @@ def _summary(view: Mapping[str, Any]) -> list[str]:
     return lines
 
 
-def _inner(mode: Mode) -> int:
-    return mode.width - 4 if mode.width >= style.FRAME_WIDTH else mode.width
-
-
 def _wrapped(text: str, role: str, mode: Mode) -> list[str]:
     """Raw ``text`` escaped, wrapped at spaces to the box's inner width
     (a longer word is hard-broken), then painted —
     :func:`~factory_kit.cli.style.box` does not escape lines."""
-    width = _inner(mode)
+    width = style.inner_width(mode.width)
     lines: list[str] = []
     current = ""
     for word in style.escape(text).split(" "):
@@ -272,26 +268,13 @@ def _wrapped(text: str, role: str, mode: Mode) -> list[str]:
     return [style.paint(role, line, mode) for line in lines]
 
 
-def _table_lines(columns: Sequence[Column], rows: Sequence[Sequence[Any]],
-                 mode: Mode) -> list[str]:
-    """:func:`~factory_kit.cli.style.table`'s tiers without its frame, so
-    several tables share the dashboard's one box."""
-    inner = _inner(mode)
-    layout = None
-    if mode.width >= style.HIDE_WIDTH:
-        layout = style._layout(columns, rows, inner,
-                               shrink_first=mode.width >= style.FULL_WIDTH)
-    if layout is None:
-        return style._stacked(columns, rows, inner, mode)
-    return style._tabular(columns, rows, *layout, inner, mode)
-
-
 def _section(heading: str, columns: Sequence[Column],
              rows: Sequence[Sequence[Any]], mode: Mode) -> list[str]:
     lines = [RULE, *_wrapped(heading, "title", mode)]
     if not rows:
         return lines + _wrapped("none", "dim", mode)
-    return lines + _table_lines(columns, rows, mode)
+    # The table's tiers without its frame: every section shares one box.
+    return lines + style.table_body(columns, rows, mode)
 
 
 def render(view: Mapping[str, Any], *, mode: Mode) -> str:

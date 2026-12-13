@@ -374,6 +374,48 @@ class TestCheck9WidthTiers(unittest.TestCase):
                          ["implement\t3\t42\t2d4h"])
 
 
+class TestTableBody(unittest.TestCase):
+    """table_body() is table() without the frame: box(title, body) is
+    the table at every tier, and every body line fits inner_width()."""
+
+    def test_inner_width(self):
+        self.assertEqual([style.inner_width(w) for w in (80, 30, 29, 24)],
+                         [76, 26, 29, 24])
+
+    def test_table_is_the_body_in_a_box(self):
+        for name, (columns, rows) in FIXTURES.items():
+            for width in (*WIDTHS, 30, 29):
+                for tier in ("none", "16"):
+                    mode = _mode(width, tier)
+                    body = style.table_body(columns, rows, mode)
+                    self.assertEqual(
+                        style.table(columns, rows, mode, title=name,
+                                    footer="f"),
+                        style.box(name, body, footer="f", mode=mode),
+                        f"{name} at {width} ({tier})")
+                    for line in body:
+                        self.assertLessEqual(
+                            style.cell_width(style.strip_sgr(line)),
+                            style.inner_width(width),
+                            f"{name} at {width} ({tier}): {line!r}")
+
+    def test_width_overrides_the_mode_width(self):
+        self.assertEqual(
+            style.table_body(WORK_COLUMNS, WORK_ROWS, _mode(80), width=40),
+            style.table_body(WORK_COLUMNS, WORK_ROWS, _mode(40)))
+
+    def test_plain_is_one_record_per_row(self):
+        self.assertEqual(style.table_body(WORK_COLUMNS, WORK_ROWS,
+                                          style.PLAIN),
+                         ["\t".join(row) for row in WORK_ROWS])
+
+    def test_bad_rows_are_refused(self):
+        with self.assertRaisesRegex(ValueError, "2 fields for 6 columns"):
+            style.table_body(WORK_COLUMNS, [["a", "b"]], UNONE)
+        with self.assertRaisesRegex(ValueError, "at least one column"):
+            style.table_body([], [], UNONE)
+
+
 class TestDecide(unittest.TestCase):
     """Spec §2 precedence: machine format, TERM=dumb, TTY or
     FORCE_COLOR, NO_COLOR or --no-color, then the color tier."""

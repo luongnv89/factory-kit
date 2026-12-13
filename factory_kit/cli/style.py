@@ -11,7 +11,8 @@ btop-style spec §2-§4 (the spec file is kept outside this repository).
 - §3 theme: :func:`paint` maps a role to a foreground SGR code for the
   16, 256 or 24-bit tier. No role ever sets a background color.
 - §4 shapes: :func:`box` (title and footer notches), :func:`meter`,
-  :func:`table` (the 80/60/40/24 layout tiers), :func:`status`,
+  :func:`table` (the 80/60/40/24 layout tiers),
+  :func:`table_body` (a table's lines without the frame), :func:`status`,
   :func:`error_line`, :func:`hint_line` and :func:`plain_record`.
 
 Renderers take raw text and escape it themselves: C0, DEL and C1
@@ -584,6 +585,39 @@ def _stacked(columns: Sequence[Column], rows: Sequence[Sequence[object]],
     return out
 
 
+def inner_width(width: int) -> int:
+    """The cells :func:`box` leaves for its lines at ``width``: four
+    fewer (border and padding) from :data:`FRAME_WIDTH` up, all of them
+    below it, where there is no frame."""
+    return width - 4 if width >= FRAME_WIDTH else width
+
+
+def table_body(columns: Sequence[Column],
+               rows: Sequence[Sequence[object]], mode: Mode, *,
+               width: int | None = None) -> list[str]:
+    """:func:`table` without its frame: the lines its tier gives for
+    an outer ``width`` (default ``mode.width``), each fitting
+    :func:`inner_width`, so several tables can share one :func:`box`.
+    Plain output is one :func:`plain_record` per row."""
+    if not columns:
+        raise ValueError("a table needs at least one column")
+    for row in rows:
+        if len(row) != len(columns):
+            raise ValueError(f"a row has {len(row)} fields for "
+                             f"{len(columns)} columns")
+    if not mode.styled:
+        return [plain_record(row) for row in rows]
+    mode = replace(mode, width=mode.width if width is None else width)
+    inner = inner_width(mode.width)
+    layout = None
+    if mode.width >= HIDE_WIDTH:
+        layout = _layout(columns, rows, inner,
+                         shrink_first=mode.width >= FULL_WIDTH)
+    if layout is None:
+        return _stacked(columns, rows, inner, mode)
+    return _tabular(columns, rows, *layout, inner, mode)
+
+
 def table(columns: Sequence[Column], rows: Sequence[Sequence[object]],
           mode: Mode, *, width: int | None = None, title: str = "",
           footer: str | None = None) -> list[str]:
@@ -600,23 +634,11 @@ def table(columns: Sequence[Column], rows: Sequence[Sequence[object]],
     3. under 60, one stacked block per record, separated by ``├───┤``,
        with every field present (long values wrap, never cut);
     4. under 30, the stacked blocks with no frame.
+
+    :func:`table_body` gives the same lines without the frame.
     """
-    if not columns:
-        raise ValueError("a table needs at least one column")
-    for row in rows:
-        if len(row) != len(columns):
-            raise ValueError(f"a row has {len(row)} fields for "
-                             f"{len(columns)} columns")
+    lines = table_body(columns, rows, mode, width=width)
     if not mode.styled:
-        return [plain_record(row) for row in rows]
+        return lines
     mode = replace(mode, width=mode.width if width is None else width)
-    inner = mode.width - 4 if mode.width >= FRAME_WIDTH else mode.width
-    layout = None
-    if mode.width >= HIDE_WIDTH:
-        layout = _layout(columns, rows, inner,
-                         shrink_first=mode.width >= FULL_WIDTH)
-    if layout is None:
-        lines = _stacked(columns, rows, inner, mode)
-    else:
-        lines = _tabular(columns, rows, *layout, inner, mode)
     return box(title, lines, footer=footer, mode=mode)
