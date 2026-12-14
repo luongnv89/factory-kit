@@ -30,14 +30,19 @@ json` the lines carry no color codes.
 ## The repository
 
 `--repo` resolves as the flag, then `FACTORYKIT_REPO`, then the working
-directory. A repository that does not exist or is not a directory exits
-3 before the command does anything: no lock is taken, no state is
-written. The `error:` line names where the value came from:
+directory. Under `run`, `setup` and `guard`, a repository that does not
+exist or is not a directory exits 3 before the command does anything:
+no lock is taken, no state is written. The `error:` line names where
+the value came from:
 
 ```text
 ✗ error: --repo /path/to/repo is not a directory
 hint: pass --repo <the repository root>
 ```
+
+`factorykit status` also exits 3 for such a repository, because it
+cannot read the manifest there. `factorykit doctor` reports it as a
+failed check and exits 1.
 
 ## Per command
 
