@@ -20,7 +20,7 @@ probes the network or the operator's profile:
   naming this repo and state directory.
 
 As subprocesses (``python3 -m factory_kit`` from a directory that is not the
-repo): each command that writes refuses to run without ``--repo``, with
+repo): each command that writes refuses to run without ``--repo`` (exit 3), with
 every other argument it needs present, and runs once the repo is named.
 """
 
@@ -571,7 +571,7 @@ class RepoGuard(unittest.TestCase):
                 before = (_tree(self.repo), _tree(self.state),
                           _tree(self.elsewhere))
                 proc = self.run_cli(*self.full_argv(command))
-                self.assertEqual(proc.returncode, 2, proc.stderr)
+                self.assertEqual(proc.returncode, 3, proc.stderr)
                 self.assertEqual(proc.stdout, "")
                 error, hint, end = proc.stderr.split("\n")
                 self.assertRegex(error, f"^. error: factorykit setup "

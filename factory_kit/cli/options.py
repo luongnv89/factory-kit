@@ -46,6 +46,7 @@ __all__ = [
     "OptionError",
     "Options",
     "global_parent",
+    "require_repo_dir",
     "resolve",
 ]
 
@@ -223,3 +224,19 @@ def resolve(ns: argparse.Namespace, *, env: Mapping[str, str] | None = None,
         profile=profile, state_dir=state_dir, repo=str(repo), format=fmt,
         no_color=given.get("no_color", False), verbosity=verbosity,
         sources=MappingProxyType(sources))
+
+
+#: How an error names the repository, by the tier it came from.
+_REPO_LABELS = {"flag": "--repo", "env": ENV_VARS["repo"],
+                "cwd": "the working directory"}
+
+
+def require_repo_dir(opts: Options) -> None:
+    """Raise :class:`InputError` (exit 3) unless ``opts.repo`` is a
+    directory. The message names where the repository came from:
+    ``--repo``, ``FACTORYKIT_REPO`` or the working directory."""
+    if os.path.isdir(opts.repo):
+        return
+    label = _REPO_LABELS.get(opts.sources.get("repo", "flag"), "--repo")
+    raise InputError(f"{label} {opts.repo} is not a directory",
+                     hint="pass --repo <the repository root>")

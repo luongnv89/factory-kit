@@ -81,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `python3 -m factory_kit.setup` with `--format json`. After plan,
   uninstall and upgrade the next step is a `factorykit` command naming
   the repo and state directory. apply, readiness, remove, migrate,
-  repair and rollback need `--repo` (or `FACTORYKIT_REPO`) and exit 2
+  repair and rollback need `--repo` (or `FACTORYKIT_REPO`) and exit 3
   without it rather than use the working directory.
   `python3 -m factory_kit.setup` prints what it printed before.
 - End-to-end style checks for the `factorykit` command line (#184):
@@ -524,6 +524,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `factorykit run`, `setup` and `guard` follow the shared exit-code table,
+  now documented in `docs/cli.md` (#183). A `--repo` (or
+  `FACTORYKIT_REPO`) that does not exist or is not a directory exits 3
+  before the command does anything, with an `error:` line naming where
+  the value came from. Before, `setup plan` and `setup uninstall` exited
+  4, `setup status` 0 and `setup repair` 1 for such a path. The setup
+  commands that write exit 3 rather than 2 without a repository. A crash
+  exits 4 and Ctrl+C 130 for every command, as before. The old entry
+  points keep their exit codes.
 - Verification judges a context that ran more than once on one head by its
   newest run, the highest numeric check-run id, instead of the last one
   listed (#79: the test guard reruns when a label changes). With any

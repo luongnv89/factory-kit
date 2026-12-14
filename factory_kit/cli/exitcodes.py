@@ -11,6 +11,8 @@ Exit codes (every ``factorykit`` command):
          an unexpected exception
     130  interrupted — Ctrl+C
 
+docs/cli.md documents the table and what each command does with it.
+
 A command handler returns 0 or 1 itself and raises :class:`InputError`
 or :class:`UnableError` for 3 or 4. :func:`run_guarded` turns those,
 Ctrl+C and any other exception into the exit code and ``error:`` /

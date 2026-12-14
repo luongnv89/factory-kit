@@ -20,8 +20,14 @@ so each may come before or after ``run``; ``--json`` is
   per line. It stops after ``--max-passes`` or, with ``--until-idle``,
   on the first idle pass, and exits 0; Ctrl+C exits 130.
 
-A build refusal exits through :func:`~factory_kit.cli.commands._refusal.refused`
-(``driver-already-running`` is 1, with an ``error:`` line).
+Exit codes follow the shared table (docs/cli.md). A ``--repo`` that is
+not a directory exits 3 before the driver is built or the run lock
+taken. A build refusal exits through
+:func:`~factory_kit.cli.commands._refusal.refused`: a missing or bad
+manifest is 3, an unreadable GitHub identity 4, and every other refusal
+(``driver-already-running`` included) 1, with an ``error:`` line. An
+unexpected exception exits 4 and Ctrl+C 130, through
+:func:`~factory_kit.cli.exitcodes.run_guarded`.
 ``factory_kit.run.cli`` and the renderer are imported inside the
 handlers, so ``factorykit --help`` and ``--version`` never load them.
 """
@@ -37,7 +43,7 @@ from factory_kit.run.arguments import SUBCOMMANDS
 
 from .. import style
 from ..exitcodes import ExitCode
-from ..options import Options
+from ..options import Options, require_repo_dir
 from ._refusal import refused
 
 __all__ = ["register"]
@@ -68,6 +74,7 @@ def _delegate(name: str) -> Handler:
     def handler(args: argparse.Namespace, opts: Options) -> int:
         from factory_kit.run import cli as run_cli
 
+        require_repo_dir(opts)
         try:
             return int(getattr(run_cli, name)(_legacy_args(args, opts)))
         except run_cli.Refusal as exc:
@@ -79,6 +86,7 @@ def cmd_tick(args: argparse.Namespace, opts: Options) -> int:
     """One bounded pass; under ``--format json`` the report."""
     from factory_kit.run import cli as run_cli
 
+    require_repo_dir(opts)
     ns = _legacy_args(args, opts)
     try:
         fd = run_cli._locked(ns, None)
@@ -99,6 +107,7 @@ def cmd_watch(args: argparse.Namespace, opts: Options) -> int:
 
     from ..render import run as render_run
 
+    require_repo_dir(opts)
     ns = _legacy_args(args, opts)
     try:
         fd = run_cli._locked(ns, None)
