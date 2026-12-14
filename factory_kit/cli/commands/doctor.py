@@ -11,7 +11,8 @@ Read-only environment checks, one line each, in this order:
 - ``state-dir``: the state directory is writable, or does not exist yet
   under a writable parent (warn). It is never created;
 - ``manifest``: ``<repo>/.factory-kit.yml`` validates. A missing file or
-  a missing or changed ``flow.extends`` base cache warns; an invalid or
+  a ``flow.extends`` base cache problem (missing, changed, or invalid
+  for this manifest: any ``FlowBaseError``) warns; an invalid or
   unreadable file fails.
 
 Each check is a ``{"name", "level", "detail"}`` dict, ``level`` one of

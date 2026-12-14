@@ -54,8 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `gh auth status`, Hermes >= 0.21.5 (read from `hermes --version` as
   `setup readiness` reads it), a writable state directory and a valid
   `.factory-kit.yml`. A state directory that does not exist yet (it is
-  never created), a missing manifest or a missing or changed
-  `flow.extends` base cache warn; every other problem fails. Exits 1
+  never created), a missing manifest or a `flow.extends` base cache
+  problem (missing, changed or invalid for this manifest) warn; every
+  other problem fails. Exits 1
   when any check fails, else 0. Piped output is one tab-separated
   `name level detail` record per check; `--format json` prints the
   list of `{name, level, detail}` checks.
