@@ -67,6 +67,8 @@ class ModuleEntryPoint(unittest.TestCase):
                      "--json", "--no-color", "--verbose", "--quiet",
                      "--version"):
             self.assertIn(flag, proc.stdout)
+        for command in ("status", "doctor"):
+            self.assertIn(command, proc.stdout)
         self.assertEqual(proc.stderr, "")
 
     def test_version_exits_zero_with_the_package_version(self):
