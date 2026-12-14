@@ -49,6 +49,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   factory_kit guard` with the kit on `PYTHONPATH`, or launch it from
   outside the checkout; it does not replace the `Test guard` workflow
   step.
+- `factorykit doctor` (#182): read-only environment checks, one line
+  each with `● ok`, `▲ warn` or `✗ fail`: Python >= 3.14, `git` on PATH,
+  `gh auth status`, Hermes >= 0.21.5 (read from `hermes --version` as
+  `setup readiness` reads it), a writable state directory and a valid
+  `.factory-kit.yml`. A state directory that does not exist yet (it is
+  never created), a missing manifest or a `flow.extends` base cache
+  problem (missing, changed or invalid for this manifest) warn; every
+  other problem fails. Exits 1
+  when any check fails, else 0. Piped output is one tab-separated
+  `name level detail` record per check; `--format json` prints the
+  list of `{name, level, detail}` checks.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts
