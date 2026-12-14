@@ -84,6 +84,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repair and rollback need `--repo` (or `FACTORYKIT_REPO`) and exit 2
   without it rather than use the working directory.
   `python3 -m factory_kit.setup` prints what it printed before.
+- End-to-end style checks for the `factorykit` command line (#184):
+  piped, `--json` and `NO_COLOR`/`--no-color` output has no ESC byte,
+  `FORCE_COLOR` styles it, styled output fits 40 columns and piped
+  output is the same at any width, for `status`, `setup status` and
+  `doctor`; `--help` works at every command level. `factorykit` help
+  and usage errors are now never coloured: under `FORCE_COLOR` argparse
+  coloured them even with `--json`, `--no-color` or `TERM=dumb`.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts

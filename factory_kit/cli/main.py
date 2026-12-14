@@ -35,8 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     """The root ``factorykit`` parser, every :data:`COMMANDS` hook
     mounted."""
     parent = options.global_parent()
+    # argparse colours help and usage errors itself under FORCE_COLOR,
+    # before --json, --no-color or TERM=dumb can be read, so it never
+    # colours them (btop checks 1-3). Every subparser inherits this
+    # through add_subparsers; tests/cli/test_style_e2e.py walks them all.
     parser = argparse.ArgumentParser(
-        prog="factorykit", parents=[parent],
+        prog="factorykit", parents=[parent], color=False,
         description="The factory-kit command line.")
     parser.add_argument("-V", "--version", action="version",
                         version=f"factorykit {VERSION}")
