@@ -68,7 +68,6 @@ from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        publication_identity)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
-from factory_kit.events.schema import FLOW_OVERRIDE_REASONS
 from factory_kit.execution.worker import HermesKanbanWorker
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
@@ -80,6 +79,7 @@ from factory_kit.recovery.poller import GhIssuePoller
 from factory_kit.setup import readiness as readiness_mod
 from factory_kit.triage.questions import OPT_IN_LABEL
 
+from .arguments import SUBCOMMANDS
 from .driver import Driver, compose
 
 
@@ -359,6 +359,13 @@ def cmd_tick(args):
     return 0
 
 
+def is_idle(report):
+    """Whether a tick report ends ``watch --until-idle``: the lane found
+    nothing to dispatch and no work was driven."""
+    return (report.get("lane") or {}).get("outcome") == "idle" \
+        and not report["stages"]
+
+
 def cmd_watch(args):
     _locked(args, None)
     driver = build(args, log=_log)
@@ -371,9 +378,7 @@ def cmd_watch(args):
                              sort_keys=True, default=str))
         if args.max_passes and passes >= args.max_passes:
             return 0
-        if args.until_idle and \
-                (report.get("lane") or {}).get("outcome") == "idle" \
-                and not report["stages"]:
+        if args.until_idle and is_idle(report):
             return 0
         time.sleep(args.interval)
 
@@ -530,27 +535,6 @@ def cmd_override(args):
     return 0 if out.get("outcome") == "recorded" else 1
 
 
-def _skip_list(text):
-    """``--skip triage,plan`` → a list of stage names (argparse type)."""
-    from . import override as _override
-    try:
-        return _override.parse_skip(text)
-    except ValueError as exc:
-        raise argparse.ArgumentTypeError(str(exc))
-
-
-def _issue_number(text):
-    """An issue number: a positive integer (argparse type)."""
-    try:
-        number = int(text)
-    except ValueError:
-        number = 0
-    if number < 1:
-        raise argparse.ArgumentTypeError(
-            f"{text!r} is not an issue number — give a positive integer")
-    return number
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="factory-run",
@@ -563,85 +547,15 @@ def main(argv=None):
                         help="state directory override (wins over "
                              "--profile)")
     sub = parser.add_subparsers(dest="command", required=True)
-
-    p = sub.add_parser("tick", help="one bounded pass")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--json", action="store_true",
-                   help="also print the per-tick report")
-    p.set_defaults(func=cmd_tick)
-
-    p = sub.add_parser("watch", help="tick on an interval")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--interval", type=float, default=30.0)
-    p.add_argument("--max-passes", type=int, default=0)
-    p.add_argument("--until-idle", action="store_true")
-    p.add_argument("--json", action="store_true")
-    p.set_defaults(func=cmd_watch)
-
-    p = sub.add_parser("status", help="work per stage, age, attempts, "
-                                      "last event and stuck items")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--json", action="store_true",
-                   help="the stage view plus the per-work blocks as "
-                        "JSON")
-    p.set_defaults(func=cmd_status)
-
-    p = sub.add_parser("approve", help="operator decision on a request")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--request", required=True,
-                   help="merge or gate request id")
-    p.add_argument("--actor", help="GitHub login (default: the "
-                                   "credential's verified login)")
-    p.set_defaults(func=cmd_approve)
-
-    p = sub.add_parser("reject", help="operator rejection")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--request", required=True)
-    p.add_argument("--actor")
-    p.add_argument("--reason", help="rejection detail")
-    p.set_defaults(func=cmd_reject)
-
-    p = sub.add_parser("retry", help="operator-authorized generation "
-                                     "retry for an issue")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--issue", required=True, type=int)
-    p.add_argument("--actor", help="GitHub login (default: the "
-                                   "credential's verified login)")
-    p.set_defaults(func=cmd_retry)
-
-    p = sub.add_parser("triage-confirm",
-                       help="re-confirm an opted-in issue whose triage "
-                            "verdict is needs-human, so it dispatches")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--issue", required=True, type=_issue_number,
-                   help="the issue number")
-    p.add_argument("--actor", help="GitHub login (default: the "
-                                   "credential's verified login)")
-    p.set_defaults(func=cmd_triage_confirm)
-
-    p = sub.add_parser("override",
-                       help="operator-only, per-task flow override: skip "
-                            "optional stages (triage, plan) for one "
-                            "issue's current work")
-    p.add_argument("--repo", required=True)
-    p.add_argument("--board", help="kanban board slug")
-    p.add_argument("--issue", required=True, type=_issue_number,
-                   help="the issue number")
-    p.add_argument("--skip", required=True, type=_skip_list,
-                   help="comma-separated stages to skip: triage, plan")
-    p.add_argument("--reason", required=True,
-                   choices=FLOW_OVERRIDE_REASONS,
-                   help="why the task leaves the flow (enumerated)")
-    p.add_argument("--actor", help="GitHub login (default: the "
-                                   "credential's verified login)")
-    p.set_defaults(func=cmd_override)
+    handlers = {"tick": cmd_tick, "watch": cmd_watch,
+                "status": cmd_status, "approve": cmd_approve,
+                "reject": cmd_reject, "retry": cmd_retry,
+                "triage-confirm": cmd_triage_confirm,
+                "override": cmd_override}
+    for name, help_text, add_arguments in SUBCOMMANDS:
+        p = sub.add_parser(name, help=help_text)
+        add_arguments(p)
+        p.set_defaults(func=handlers[name])
 
     args = parser.parse_args(argv)
     try:

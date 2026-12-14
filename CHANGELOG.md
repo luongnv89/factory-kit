@@ -60,6 +60,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when any check fails, else 0. Piped output is one tab-separated
   `name level detail` record per check; `--format json` prints the
   list of `{name, level, detail}` checks.
+- `factorykit run` (#180) mounts the live driver's subcommands (`tick`,
+  `watch`, `status`, `approve`, `reject`, `retry`, `triage-confirm`,
+  `override`) from the same argument definitions as `python3 -m
+  factory_kit.run`, with `--repo`, `--profile`, `--state-dir` and
+  `--json` as global options. `run watch` appends exactly one line per
+  pass and never redraws: a styled status line on a terminal, a
+  tab-separated record when piped, or one compact JSON object per line
+  with `--format json`. `run tick` and `run watch` write the driver's
+  log to stderr, so stdout holds only results; a held run lock exits 1
+  with an `error:` line. `python3 -m factory_kit.run` keeps its output.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts
