@@ -116,12 +116,12 @@ class Repo:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.git("rev-parse", "HEAD")
 
-    def guard(self, *extra, base=None, head="HEAD"):
+    def guard(self, *extra, base=None, head="HEAD", cwd=None):
         env = dict(os.environ, PYTHONPATH=str(ROOT))
         proc = subprocess.run(
             [sys.executable, "-m", "factory_kit.verification.testguard",
              "--base", base or self.base, "--head", head, *extra],
-            cwd=self.root, capture_output=True, text=True, env=env,
+            cwd=cwd or self.root, capture_output=True, text=True, env=env,
             timeout=60, check=False)
         verdict = json.loads(proc.stdout) if proc.returncode in (0, 1) \
             else None
@@ -390,6 +390,19 @@ class TestSupportFiles(GuardCase):
                                      "test-deleted")])
         self.assertEqual(verdict["findings"][0]["detail"],
                          "test support file deleted")
+
+    def test_deleted_package_marker_fails_from_nested_cwd(self):
+        marker = "tests/pkg/__init__.py"
+        self.repo.write(marker, "")
+        self.repo.write("tests/pkg/test_calc.py", PY_TEST)
+        self.repo.base = self.repo.commit("nested test package")
+        self.repo.git("rm", "-q", marker)
+        self.repo.commit("remove package marker")
+
+        root = self.assertFails([(marker, "test-deleted")])
+        code, nested, stderr = self.repo.guard(cwd=self.repo.root / "tests")
+        self.assertEqual(code, 1, stderr)
+        self.assertEqual(nested, root)
 
     def test_deleting_conftest_fails(self):
         self.repo.git("rm", "-q", "tests/conftest.py")

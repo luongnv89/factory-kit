@@ -225,9 +225,9 @@ def _changes(merge_base, head):
 
 
 def _tree(rev):
-    """Every file path at ``rev``."""
-    out = _git("ls-tree", "-r", "--name-only", "-z", rev).decode(
-        "utf-8", "surrogateescape")
+    """Every path at ``rev``, relative to the repo root like the diff."""
+    out = _git("ls-tree", "--full-tree", "-r", "--name-only", "-z",
+               rev).decode("utf-8", "surrogateescape")
     return [p for p in out.split("\0") if p]
 
 

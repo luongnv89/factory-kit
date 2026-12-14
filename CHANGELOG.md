@@ -580,6 +580,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `factorykit guard` now detects deleted test support files when run
+  from a subdirectory, just as it does from the repository root (#191).
 - The driver's check-grace test no longer errors on a slow host (#153).
   `TestCheckGrace.test_grace_elapsed_records_the_failure` moved its fake
   clock 901 s past the `setUp` seed, but the driver measures grace from
