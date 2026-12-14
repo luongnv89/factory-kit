@@ -1,0 +1,37 @@
+setup readiness
+verdict not-ready;
+dispatch denied
+project R_TEST0001;
+registration no-store
+checked
+2026-12-14T03:00:54.139+
+00:00; canary scan clean
+versions: kit 0.2.0b1,
+schema -, runtime -,
+hermes -
+
+checks
+check:  ✗ flow-base
+status: blocked
+detail: could not fetch
+        the base flow ac
+        me/flows:base.ym
+        l: gh: HTTP 404
+
+blockers
+code:   flow-base-missin
+        g
+detail: could not fetch
+        the base flow ac
+        me/flows:base.ym
+        l: gh: HTTP 404
+remedy: re-run factory-s
+        etup readiness w
+        ith access to th
+        e flow.extends s
+        ource repository
+         so the pinned b
+        ase flow is fetc
+        hed into the sta
+        te directory
+blockers: flow-base-mis…

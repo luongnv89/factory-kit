@@ -1,0 +1,189 @@
+{
+  "blocker_codes": [],
+  "blockers": [],
+  "canary_scan": "clean",
+  "cancellation": {
+    "present": [
+      "block",
+      "reclaim"
+    ],
+    "required_verbs": [
+      "block",
+      "reclaim"
+    ],
+    "supported": true
+  },
+  "checked_at": "2026-12-14T03:00:53.741+00:00",
+  "dispatch": "allowed",
+  "dispatched": false,
+  "duration_ms": 0,
+  "event": "setup_checked",
+  "operations": {
+    "cancel": {
+      "missing": [],
+      "required_verbs": [
+        "block",
+        "reclaim"
+      ],
+      "supported": true
+    },
+    "liveness": {
+      "missing": [],
+      "required_verbs": [
+        "heartbeat",
+        "runs",
+        "tail"
+      ],
+      "supported": true
+    },
+    "result": {
+      "missing": [],
+      "required_verbs": [
+        "complete",
+        "request-review",
+        "block",
+        "attach"
+      ],
+      "supported": true
+    },
+    "start": {
+      "missing": [],
+      "required_verbs": [
+        "create",
+        "claim",
+        "dispatch"
+      ],
+      "supported": true
+    }
+  },
+  "permissions": {
+    "github": {
+      "authenticated": true,
+      "token_scopes": [
+        "repo",
+        "workflow"
+      ],
+      "user": "acme"
+    },
+    "telegram": {
+      "env_keys": 2
+    },
+    "vercel": {
+      "authenticated": true,
+      "user": "acme"
+    }
+  },
+  "prerequisite_outcomes": [
+    {
+      "detail": "hermes 0.21.5",
+      "name": "executable",
+      "status": "pass"
+    },
+    {
+      "detail": ">= 0.21.5",
+      "name": "hermes-version",
+      "status": "pass"
+    },
+    {
+      "detail": "hermes-kanban",
+      "name": "runtime",
+      "status": "pass"
+    },
+    {
+      "detail": "Darwin/arm64 python 3.14.7",
+      "name": "host",
+      "status": "pass"
+    },
+    {
+      "detail": "factory_kit schema 1; kit 0.2.0b1",
+      "name": "schema-version",
+      "status": "pass"
+    },
+    {
+      "detail": "start/liveness/result verbs + webhook",
+      "name": "kanban-interface",
+      "status": "pass"
+    },
+    {
+      "detail": "block/reclaim available",
+      "name": "cancellation",
+      "status": "pass"
+    },
+    {
+      "detail": "implementation: dspark/montimage-dgx-spark ok; review: dspark/montimage-dgx-spark ok",
+      "name": "model",
+      "status": "pass"
+    },
+    {
+      "detail": "1 approved pin(s) satisfied",
+      "name": "skill-versions",
+      "status": "pass"
+    },
+    {
+      "detail": "factory is the sole automation owner",
+      "name": "automation-owner",
+      "status": "pass"
+    },
+    {
+      "detail": "checks enforced on up-to-date base",
+      "name": "base-protection",
+      "status": "pass"
+    },
+    {
+      "detail": "1 manifest context(s) covered",
+      "name": "verification-contract",
+      "status": "pass"
+    },
+    {
+      "detail": "no worker profiles declared",
+      "name": "worker-profiles",
+      "status": "pass"
+    },
+    {
+      "detail": "1 approved skill(s) loadable in 0 profile(s)",
+      "name": "worker-skills",
+      "status": "pass"
+    },
+    {
+      "detail": "vercel project linked",
+      "name": "preview-provider",
+      "status": "pass"
+    },
+    {
+      "detail": "telegram adapter + supervised gateway",
+      "name": "transport",
+      "status": "pass"
+    }
+  ],
+  "project_id": "R_TEST0001",
+  "recipe": {
+    "merge": "squash",
+    "preview": "vercel",
+    "runtime": "hermes-kanban"
+  },
+  "registration": {
+    "repo_id": "R_TEST0001",
+    "status": "enabled"
+  },
+  "setup_enabled": true,
+  "verdict": "ready",
+  "verification_commands": [
+    "make test"
+  ],
+  "version_set": {
+    "hermes": [
+      0,
+      21,
+      5
+    ],
+    "kit": "0.2.0b1",
+    "runtime": "hermes-kanban",
+    "schema": 1,
+    "skills": {
+      "issue-resolver": {
+        "installed": "0.19.0",
+        "pin": "0.19.0"
+      }
+    }
+  }
+}

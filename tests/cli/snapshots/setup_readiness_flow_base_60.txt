@@ -1,0 +1,16 @@
+╭─┐setup readiness┌────────────────────────────────────────╮
+│ verdict not-ready; dispatch denied                       │
+│ project R_TEST0001; registration no-store                │
+│ checked 2026-12-14T03:00:54.139+00:00; canary scan clean │
+│ versions: kit 0.2.0b1, schema -, runtime -, hermes -     │
+├──────────────────────────────────────────────────────────┤
+│ checks                                                   │
+│ check        status                                      │
+│ ✗ flow-base  blocked                                     │
+│ hidden: detail · all fields: --format json               │
+├──────────────────────────────────────────────────────────┤
+│ blockers                                                 │
+│ code               detail                                │
+│ flow-base-missing  could not fetch the base flow acme/f… │
+│ hidden: remedy · all fields: --format json               │
+╰─┘blockers: flow-base-missing└────────────────────────────╯

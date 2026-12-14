@@ -1,0 +1,77 @@
+setup status
+project R_TEST0001
+1 owned files, 3 remote
+effects, 1 applied plans
+1 migrations, 0 open; 4
+events
+
+owned files
+path:   .factory-kit.yml
+state:  user-modified
+sha256: d6c0a92bea98
+kind:   configuration
+
+remote effects
+effect:   dependency:app
+          roved-skill-pi
+          ns
+kind:     dependency
+action:   pin
+status:   recorded-inten
+          t
+recorded: 2026-12-14T03:
+          00:53.528+00:0
+          0
+
+effect:   dependency:app
+          roved-skill-pi
+          ns:fedacb7fa20
+          24f2d
+kind:     dependency
+action:   repin
+status:   recorded-inten
+          t
+recorded: 2026-12-14T03:
+          00:53.926+00:0
+          0
+
+effect:   webhook:intake
+          -events
+kind:     webhook
+action:   subscribe
+status:   recorded-inten
+          t
+recorded: 2026-12-14T03:
+          00:53.528+00:0
+          0
+
+migrations
+migration: upgrade-07bb5
+           a00c2492441
+stage:     complete
+by:        op-1
+updated:   2026-12-14T03
+           :00:53.928+00
+           :00
+
+events
+at:     2026-12-14T03:00
+        :53.529+00:00
+event:  setup_applied
+result: applied
+
+at:     2026-12-14T03:00
+        :53.633+00:00
+event:  setup_checked
+result: not-ready
+
+at:     2026-12-14T03:00
+        :53.742+00:00
+event:  setup_checked
+result: ready
+
+at:     2026-12-14T03:00
+        :53.928+00:00
+event:  setup_upgraded
+result: -
+open migrations: none

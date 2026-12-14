@@ -1,0 +1,134 @@
+setup readiness
+verdict not-ready;
+dispatch denied
+project R_TEST0001;
+registration not-ready
+checked
+2026-12-14T03:00:53.632+
+00:00; canary scan clean
+versions: kit 0.2.0b1,
+schema 1, runtime
+hermes-kanban, hermes
+0.21.5, 1 skill pins
+
+checks
+check:  ● executable
+status: pass
+detail: hermes 0.21.5
+
+check:  ● hermes-version
+status: pass
+detail: >= 0.21.5
+
+check:  ● runtime
+status: pass
+detail: hermes-kanban
+
+check:  ● host
+status: pass
+detail: Darwin/arm64 pyt
+        hon 3.14.7
+
+check:  ● schema-version
+status: pass
+detail: factory_kit sche
+        ma 1; kit 0.2.0b
+        1
+
+check:  ● kanban-interfa
+        ce
+status: pass
+detail: start/liveness/r
+        esult verbs + we
+        bhook
+
+check:  ● cancellation
+status: pass
+detail: block/reclaim av
+        ailable
+
+check:  ✗ model
+status: blocked
+detail: implementation:
+        endpoint unreach
+        able; review: en
+        dpoint unreachab
+        le
+
+check:  ● skill-versions
+status: pass
+detail: 1 approved pin(s
+        ) satisfied
+
+check:  ● automation-own
+        er
+status: pass
+detail: factory is the s
+        ole automation o
+        wner
+
+check:  ● base-protectio
+        n
+status: pass
+detail: checks enforced
+        on up-to-date ba
+        se
+
+check:  ● verification-c
+        ontract
+status: pass
+detail: 1 manifest conte
+        xt(s) covered
+
+check:  ● worker-profile
+        s
+status: pass
+detail: no worker profil
+        es declared
+
+check:  ● worker-skills
+status: pass
+detail: 1 approved skill
+        (s) loadable in
+        0 profile(s)
+
+check:  ● preview-provid
+        er
+status: pass
+detail: vercel project l
+        inked
+
+check:  ● transport
+status: pass
+detail: telegram adapter
+         + supervised ga
+        teway
+
+blockers
+code:   model-unavailabl
+        e
+detail: role implementat
+        ion: endpoint ht
+        tp://100.64.0.1:
+        8001/v1 unreacha
+        ble (TimeoutErro
+        r)
+remedy: restore the mode
+        l endpoint or ch
+        oose an availabl
+        e configured mod
+        el per role
+
+code:   model-unavailabl
+        e
+detail: role review: end
+        point http://100
+        .64.0.1:8001/v1
+        unreachable (Tim
+        eoutError)
+remedy: restore the mode
+        l endpoint or ch
+        oose an availabl
+        e configured mod
+        el per role
+blockers: model-unavail…

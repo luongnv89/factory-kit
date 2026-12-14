@@ -1,0 +1,24 @@
+╭─┐setup plan┌─────────────────────────────────────────────────────────────────╮
+│ appliable yes; digest b1cf0b90071e                                           │
+│ manifest /work/candidate.yml                                                 │
+│ 4 entries, 0 conflicts, 1 findings; 5 files preserved                        │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ entries                                                                      │
+│ kind           action     id               target           reason           │
+│ configuration  create     configuration:…  .factory-kit.y…  factory configu… │
+│ webhook        subscribe  webhook:intake…  -                one durable int… │
+│ registration   register   registration:R…  -                one kit-owned r… │
+│ dependency     pin        dependency:app…  -                one dependency … │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ conflicts                                                                    │
+│ none                                                                         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ findings                                                                     │
+│ source  detail                                                               │
+│ ci      1 existing CI workflow(s) stay authoritative — setup adds no workfl… │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ next                                                                         │
+│ save: factorykit setup plan --repo /work/repo --out <file>                   │
+│ accept: factorykit setup apply --repo /work/repo --plan <file> --accepted-by │
+│ <you>                                                                        │
+╰─┘appliable└──────────────────────────────────────────────────────────────────╯

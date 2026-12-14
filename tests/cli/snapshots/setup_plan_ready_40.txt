@@ -1,0 +1,60 @@
+╭─┐setup plan┌─────────────────────────╮
+│ appliable yes; digest b1cf0b90071e   │
+│ manifest /work/candidate.yml         │
+│ 4 entries, 0 conflicts, 1 findings;  │
+│ 5 files preserved                    │
+├──────────────────────────────────────┤
+│ entries                              │
+│ kind:   configuration                │
+│ action: create                       │
+│ id:     configuration:.factory-kit.y │
+│         ml                           │
+│ target: .factory-kit.yml             │
+│ reason: factory configuration manife │
+│         st — repo-reviewed code (CFG │
+│         -C01); the only factory-owne │
+│         d file setup writes          │
+├──────────────────────────────────────┤
+│ kind:   webhook                      │
+│ action: subscribe                    │
+│ id:     webhook:intake-events        │
+│ target: -                            │
+│ reason: one durable intake subscript │
+│         ion (F02); delivery IDs are  │
+│         persisted separately from lo │
+│         gical work identity          │
+├──────────────────────────────────────┤
+│ kind:   registration                 │
+│ action: register                     │
+│ id:     registration:R_TEST0001      │
+│ target: -                            │
+│ reason: one kit-owned registration r │
+│         ow; re-running returns the s │
+│         ame row, never a duplicate   │
+├──────────────────────────────────────┤
+│ kind:   dependency                   │
+│ action: pin                          │
+│ id:     dependency:approved-skill-pi │
+│         ns                           │
+│ target: -                            │
+│ reason: one dependency entry carryin │
+│         g the manifest's approved sk │
+│         ill pin set — skill revision │
+│         s stay immutable (CFG04)     │
+├──────────────────────────────────────┤
+│ conflicts                            │
+│ none                                 │
+├──────────────────────────────────────┤
+│ findings                             │
+│ source: ci                           │
+│ detail: 1 existing CI workflow(s) st │
+│         ay authoritative — setup add │
+│         s no workflow edits          │
+├──────────────────────────────────────┤
+│ next                                 │
+│ save: factorykit setup plan --repo   │
+│ /work/repo --out <file>              │
+│ accept: factorykit setup apply       │
+│ --repo /work/repo --plan <file>      │
+│ --accepted-by <you>                  │
+╰─┘appliable└──────────────────────────╯

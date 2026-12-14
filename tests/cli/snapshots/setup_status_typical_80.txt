@@ -1,0 +1,26 @@
+╭─┐setup status┌───────────────────────────────────────────────────────────────╮
+│ project R_TEST0001                                                           │
+│ 1 owned files, 3 remote effects, 1 applied plans                             │
+│ 1 migrations, 0 open; 4 events                                               │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ owned files                                                                  │
+│ path              state          sha256        kind                          │
+│ .factory-kit.yml  user-modified  d6c0a92bea98  configuration                 │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ remote effects                                                               │
+│ effect             kind        action     status           recorded          │
+│ dependency:appro…  dependency  pin        recorded-intent  2026-12-14T03:00… │
+│ dependency:appro…  dependency  repin      recorded-intent  2026-12-14T03:00… │
+│ webhook:intake-e…  webhook     subscribe  recorded-intent  2026-12-14T03:00… │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ migrations                                                                   │
+│ migration                 stage     by    updated                            │
+│ upgrade-07bb5a00c2492441  complete  op-1  2026-12-14T03:00:53.928+00:00      │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ events                                                                       │
+│ at                             event           result                        │
+│ 2026-12-14T03:00:53.529+00:00  setup_applied   applied                       │
+│ 2026-12-14T03:00:53.633+00:00  setup_checked   not-ready                     │
+│ 2026-12-14T03:00:53.742+00:00  setup_checked   ready                         │
+│ 2026-12-14T03:00:53.928+00:00  setup_upgraded  -                             │
+╰─┘open migrations: none└──────────────────────────────────────────────────────╯

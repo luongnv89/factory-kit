@@ -43,6 +43,15 @@ through the remote port — the only place a base is ever fetched — and
 every load re-verifies it. ``--state-dir`` names the directory; it
 defaults to the folder holding ``--registrations``, else the profile
 state directory, which is also ``factory-run``'s default.
+
+Two front ends share this module (epic #174, issue #179). Each command
+is a ``run_<command>(args, note)`` core that returns an :class:`Outcome`
+(its exit code and the JSON payload, if any) and reports stderr lines
+through ``note(level, text)`` at the point they happen. The
+``cmd_<command>(args)`` wrappers here print exactly what this CLI has
+always printed; ``factorykit setup`` (:mod:`factory_kit.cli.commands.setup`)
+calls the same cores and renders the payload itself. Both build their
+arguments with :func:`register_subcommands`.
 """
 
 from __future__ import annotations
@@ -51,6 +60,7 @@ import argparse
 import json
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
 from factory_kit import VERSION
@@ -75,6 +85,31 @@ from . import upgrade as upgrade_mod
 
 def _emit(payload):
     print(json.dumps(payload, indent=2, sort_keys=True))
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """What one setup command produced: its exit ``code`` and the JSON
+    ``payload`` the command prints on stdout — ``None`` when it prints
+    nothing there (an error, or a plan written to ``--out``)."""
+
+    code: int
+    payload: dict | None = None
+
+
+def _stderr_note(level, text):
+    """This CLI's stderr line for a core's note: ``✗`` before an
+    ``error``, ``○`` before an ``info`` note."""
+    mark = "✗" if level == "error" else "○"
+    print(f"{mark} {text}", file=sys.stderr)
+
+
+def _print_outcome(outcome):
+    """Print ``outcome``'s payload as this CLI always has; return its
+    exit code."""
+    if outcome.payload is not None:
+        _emit(outcome.payload)
+    return outcome.code
 
 
 def _state_path(args):
@@ -145,16 +180,16 @@ def _fetch_flow_base(repo, manifest_path, state_dir):
     return None
 
 
-def _report_fetch(failure):
+def _report_fetch(failure, note):
     if failure is not None:
-        print(f"✗ flow.extends: {failure[1]}", file=sys.stderr)
+        note("error", f"flow.extends: {failure[1]}")
 
 
-def _load_plan(path):
+def _load_plan(path, note):
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
-        print(f"✗ cannot read plan {path}: {exc}", file=sys.stderr)
+        note("error", f"cannot read plan {path}: {exc}")
         return None
 
 
@@ -162,7 +197,7 @@ def _manifest_path(args):
     return args.manifest or str(Path(args.repo) / plan_mod.MANIFEST_PATH)
 
 
-def _load_effective(args, flow_base):
+def _load_effective(args, flow_base, note):
     """The validated manifest behind a plan or readiness run. An
     unusable ``flow.extends`` base propagates as :class:`FlowBaseError`
     — readiness reports it as a named blocker."""
@@ -172,59 +207,58 @@ def _load_effective(args, flow_base):
     except FlowBaseError:
         raise
     except FileNotFoundError:
-        print(f"✗ no manifest at {manifest_path} — supply --manifest",
-              file=sys.stderr)
+        note("error", f"no manifest at {manifest_path} — supply --manifest")
     except ConfigError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
+        note("error", f"{exc}")
     except Exception as exc:  # ParseError, UnicodeDecodeError
-        print(f"✗ cannot parse {manifest_path}: {exc}", file=sys.stderr)
+        note("error", f"cannot parse {manifest_path}: {exc}")
     return None
 
 
-def cmd_plan(args):
+def run_plan(args, note):
     state_dir = _state_dir(args)
     _report_fetch(_fetch_flow_base(args.repo, _manifest_path(args),
-                                   state_dir))
+                                   state_dir), note)
     try:
         plan = plan_mod.inspect(
             args.repo,
             manifest_source=args.manifest,
             flow_base=flow_extends.cache_reader(state_dir))
     except (plan_mod.PlanError, OSError) as exc:
-        print(f"✗ inspection failed: {exc}", file=sys.stderr)
-        return 4
+        note("error", f"inspection failed: {exc}")
+        return Outcome(4)
     plan["review_hint"] = (
         "review entries[] — every proposed byte is inline; accept with "
         "`python3 -m factory_kit.setup apply --plan <file> "
         "--accepted-by <you>`")
+    code = 0 if plan["appliable"] else 1
     if args.out:
         Path(args.out).write_text(
             json.dumps(plan, indent=2, sort_keys=True) + "\n",
             encoding="utf-8")
-        print(f"○ plan written to {args.out} "
-              f"(digest {plan['plan_digest'][:12]}…)", file=sys.stderr)
-    else:
-        _emit(plan)
-    return 0 if plan["appliable"] else 1
+        note("info", f"plan written to {args.out} "
+                     f"(digest {plan['plan_digest'][:12]}…)")
+        return Outcome(code)
+    return Outcome(code, plan)
 
 
-def cmd_apply(args):
-    plan = _load_plan(args.plan)
+def run_apply(args, note):
+    plan = _load_plan(args.plan, note)
     if plan is None:
-        return 3
+        return Outcome(3)
     try:
         accepted = plan_mod.accept(plan, args.accepted_by)
     except plan_mod.PlanError as exc:
-        print(f"✗ plan refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"plan refused: {exc}")
+        return Outcome(1)
     store = ownership.SetupStore(_state_path(args))
     if plan["manifest"].get("effective"):
         try:
             store.set_project_id(
                 plan["manifest"]["effective"]["identity"]["repo_id"])
         except ownership.OwnershipError as exc:
-            print(f"✗ {exc}", file=sys.stderr)
-            return 3
+            note("error", f"{exc}")
+            return Outcome(3)
     registration_store = RegistrationStore(_registrations_path(args))
     schema_version = (plan["manifest"].get("effective") or {}) \
         .get("factory_kit", 1)
@@ -235,13 +269,12 @@ def cmd_apply(args):
             supported_versions=[f"factory-kit/{VERSION}",
                                 f"manifest/{schema_version}"])
     except apply_mod.SetupError as exc:
-        print(f"✗ apply refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"apply refused: {exc}")
+        return Outcome(1)
     except ownership.OwnershipError as exc:
-        print(f"✗ setup state error: {exc}", file=sys.stderr)
-        return 3
-    _emit(result)
-    return 0 if not result["effective_diff"] else 1
+        note("error", f"setup state error: {exc}")
+        return Outcome(3)
+    return Outcome(0 if not result["effective_diff"] else 1, result)
 
 
 def _capture_publication_env(publication):
@@ -257,12 +290,12 @@ def _capture_publication_env(publication):
     return captured
 
 
-def cmd_readiness(args):
+def run_readiness(args, note):
     state_dir = _state_dir(args)
     failure = _fetch_flow_base(args.repo, _manifest_path(args), state_dir)
     try:
         effective = _load_effective(
-            args, flow_extends.cache_reader(state_dir))
+            args, flow_extends.cache_reader(state_dir), note)
     except FlowBaseError as exc:
         if failure is not None:
             exc = FlowBaseError(failure[0], [{"path": "flow.extends",
@@ -272,19 +305,17 @@ def cmd_readiness(args):
             error=exc, store=ownership.SetupStore(_state_path(args)),
             registration_store=RegistrationStore(
                 _registrations_path(args)))
-        _emit(report)
-        return 1
+        return Outcome(1, report)
     if effective is None:
-        return 3
+        return Outcome(3)
     readings = None
     if args.readings:
         try:
             readings = json.loads(
                 Path(args.readings).read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
-            print(f"✗ cannot read readings {args.readings}: {exc}",
-                  file=sys.stderr)
-            return 4
+            note("error", f"cannot read readings {args.readings}: {exc}")
+            return Outcome(4)
     store = ownership.SetupStore(_state_path(args))
     registration_store = RegistrationStore(_registrations_path(args))
     collector = None
@@ -307,8 +338,7 @@ def cmd_readiness(args):
         supported_versions=[f"factory-kit/{VERSION}",
                             f"manifest/{effective['factory_kit']}"],
         readings=readings, collector=collector)
-    _emit(report)
-    return 0 if report["verdict"] == "ready" else 1
+    return Outcome(0 if report["verdict"] == "ready" else 1, report)
 
 
 def _intake_store(args):
@@ -322,13 +352,13 @@ def _intake_store(args):
     return IntakeStore(path)
 
 
-def cmd_uninstall(args):
+def run_uninstall(args, note):
     """Read-only: emit the reviewable removal plan (F08 A1)."""
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     try:
         plan = remove_mod.inspect_removal(
             args.repo, store,
@@ -336,15 +366,15 @@ def cmd_uninstall(args):
                 _registrations_path(args)),
             intake_store=_intake_store(args))
     except (remove_mod.RemovalError, OSError) as exc:
-        print(f"✗ removal inspection failed: {exc}", file=sys.stderr)
-        return 4
+        note("error", f"removal inspection failed: {exc}")
+        return Outcome(4)
     # Operator-supplied reviewed resolutions — stamped INTO the plan so
     # the digest re-keys over them and acceptance binds them (A2).
     for spec in args.resolution or []:
         if "=" not in spec:
-            print(f"✗ --resolution expects entry-id=value, got "
-                  f"{spec!r}", file=sys.stderr)
-            return 2
+            note("error", f"--resolution expects entry-id=value, got "
+                          f"{spec!r}")
+            return Outcome(2)
         entry_id, resolution = spec.split("=", 1)
         matched = False
         for entry in plan["files"]:
@@ -352,41 +382,40 @@ def cmd_uninstall(args):
                 entry["resolution"] = resolution
                 matched = True
         if not matched:
-            print(f"✗ --resolution names unknown entry {entry_id!r}",
-                  file=sys.stderr)
-            return 2
+            note("error", f"--resolution names unknown entry {entry_id!r}")
+            return Outcome(2)
     if args.resolution:
         plan["removal_digest"] = remove_mod.removal_digest(plan)
     plan["review_hint"] = (
         "review files[]/remote_effects[]/previews[]/authority — apply "
         "with `python3 -m factory_kit.setup remove --plan <file> "
         "--history retain|export|delete --accepted-by <you>`")
+    code = 0 if plan["appliable"] else 1
     if args.out:
         Path(args.out).write_text(
             json.dumps(plan, indent=2, sort_keys=True) + "\n",
             encoding="utf-8")
-        print(f"○ removal plan written to {args.out} "
-              f"(digest {plan['removal_digest'][:12]}…)", file=sys.stderr)
-    else:
-        _emit(plan)
-    return 0 if plan["appliable"] else 1
+        note("info", f"removal plan written to {args.out} "
+                     f"(digest {plan['removal_digest'][:12]}…)")
+        return Outcome(code)
+    return Outcome(code, plan)
 
 
-def cmd_remove(args):
-    plan = _load_plan(args.plan)
+def run_remove(args, note):
+    plan = _load_plan(args.plan, note)
     if plan is None:
-        return 3
+        return Outcome(3)
     try:
         accepted = remove_mod.accept_removal(
             plan, args.accepted_by, history=args.history)
     except remove_mod.RemovalError as exc:
-        print(f"✗ removal plan refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"removal plan refused: {exc}")
+        return Outcome(1)
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     try:
         result = remove_mod.apply_removal(
             accepted, args.repo, store,
@@ -395,38 +424,38 @@ def cmd_remove(args):
             intake_store=_intake_store(args),
             export_path=args.export_path)
     except remove_mod.RemovalError as exc:
-        print(f"✗ removal refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"removal refused: {exc}")
+        return Outcome(1)
     except ownership.OwnershipError as exc:
-        print(f"✗ setup state error: {exc}", file=sys.stderr)
-        return 3
-    _emit(result)
-    return 0 if result["outcome"] in ("removed", "nothing-to-remove") \
-        else 1
+        note("error", f"setup state error: {exc}")
+        return Outcome(3)
+    return Outcome(0 if result["outcome"] in ("removed",
+                                              "nothing-to-remove") else 1,
+                   result)
 
 
-def cmd_upgrade(args):
+def run_upgrade(args, note):
     """Read-only: emit the reviewable upgrade plan (F10 A1)."""
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     # Operator-supplied reviewed resolutions — parsed BEFORE inspection
     # so they generate inside the plan and the digest binds them (A4).
     resolutions = {}
     for spec in args.resolution or []:
         if "=" not in spec:
-            print(f"✗ --resolution expects entry-id=value, got "
-                  f"{spec!r}", file=sys.stderr)
-            return 2
+            note("error", f"--resolution expects entry-id=value, got "
+                          f"{spec!r}")
+            return Outcome(2)
         entry_id, resolution = spec.split("=", 1)
         resolutions[entry_id] = resolution
     state_dir = _state_dir(args)
     installed = str(Path(args.repo) / plan_mod.MANIFEST_PATH)
     for manifest_path in dict.fromkeys((installed, _manifest_path(args))):
         _report_fetch(_fetch_flow_base(args.repo, manifest_path,
-                                       state_dir))
+                                       state_dir), note)
     try:
         plan = upgrade_mod.inspect_upgrade(
             args.repo, store,
@@ -437,45 +466,43 @@ def cmd_upgrade(args):
             resolutions=resolutions or None,
             flow_base=flow_extends.cache_reader(state_dir))
     except (upgrade_mod.UpgradeError, OSError) as exc:
-        print(f"✗ upgrade inspection failed: {exc}", file=sys.stderr)
-        return 4
+        note("error", f"upgrade inspection failed: {exc}")
+        return Outcome(4)
     known = {entry["id"] for entry in plan["files"]}
     for entry_id in resolutions:
         if entry_id not in known:
-            print(f"✗ --resolution names unknown entry {entry_id!r}",
-                  file=sys.stderr)
-            return 2
+            note("error", f"--resolution names unknown entry {entry_id!r}")
+            return Outcome(2)
     plan["review_hint"] = (
         "review files[]/entries[]/compatibility[]/migration_steps[]/"
         "rollback — apply with `python3 -m factory_kit.setup migrate "
         "--plan <file> --accepted-by <you>`")
+    code = 0 if plan["appliable"] else 1
     if args.out:
         Path(args.out).write_text(
             json.dumps(plan, indent=2, sort_keys=True) + "\n",
             encoding="utf-8")
-        print(f"○ upgrade plan written to {args.out} "
-              f"(digest {plan['upgrade_digest'][:12]}…)",
-              file=sys.stderr)
-    else:
-        _emit(plan)
-    return 0 if plan["appliable"] else 1
+        note("info", f"upgrade plan written to {args.out} "
+                     f"(digest {plan['upgrade_digest'][:12]}…)")
+        return Outcome(code)
+    return Outcome(code, plan)
 
 
-def cmd_migrate(args):
+def run_migrate(args, note):
     """Apply an accepted upgrade plan across durable boundaries (A2)."""
-    plan = _load_plan(args.plan)
+    plan = _load_plan(args.plan, note)
     if plan is None:
-        return 3
+        return Outcome(3)
     try:
         accepted = upgrade_mod.accept_upgrade(plan, args.accepted_by)
     except upgrade_mod.UpgradeError as exc:
-        print(f"✗ upgrade plan refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"upgrade plan refused: {exc}")
+        return Outcome(1)
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     try:
         result = upgrade_mod.apply_upgrade(
             accepted, args.repo, store,
@@ -484,24 +511,24 @@ def cmd_migrate(args):
             intake_store=_intake_store(args),
             flow_base=flow_extends.cache_reader(_state_dir(args)))
     except upgrade_mod.UpgradeError as exc:
-        print(f"✗ upgrade refused: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"upgrade refused: {exc}")
+        return Outcome(1)
     except ownership.OwnershipError as exc:
-        print(f"✗ setup state error: {exc}", file=sys.stderr)
-        return 3
-    _emit(result)
-    return 0 if result["outcome"] in ("upgraded", "already-upgraded") \
-        else 1
+        note("error", f"setup state error: {exc}")
+        return Outcome(3)
+    return Outcome(0 if result["outcome"] in ("upgraded",
+                                              "already-upgraded") else 1,
+                   result)
 
 
-def cmd_repair(args):
+def run_repair(args, note):
     """Restore interrupted migrations to their validated checkpoint —
     or park them with a specific conflict (F10 A3)."""
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     try:
         result = repair_mod.repair_migration(
             args.repo, store,
@@ -510,24 +537,24 @@ def cmd_repair(args):
             migration_id=args.migration_id,
             repaired_by=args.repaired_by)
     except repair_mod.RepairError as exc:
-        print(f"✗ repair: {exc}", file=sys.stderr)
-        return 1
+        note("error", f"repair: {exc}")
+        return Outcome(1)
     except ownership.OwnershipError as exc:
-        print(f"✗ setup state error: {exc}", file=sys.stderr)
-        return 3
-    _emit(result)
+        note("error", f"setup state error: {exc}")
+        return Outcome(3)
     outcomes = {r["outcome"] for r in result.get("repairs", [result])}
-    return 0 if outcomes <= {"repaired", "already-sealed"} else 1
+    return Outcome(0 if outcomes <= {"repaired", "already-sealed"} else 1,
+                   result)
 
 
-def cmd_rollback(args):
+def run_rollback(args, note):
     """Restore the previous validated registration/configuration —
     the documented F10 rollback (A5)."""
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     try:
         result = upgrade_mod.rollback_upgrade(
             args.repo, store,
@@ -535,19 +562,19 @@ def cmd_rollback(args):
             migration_id=args.migration_id,
             rolled_back_by=args.rolled_back_by)
     except (upgrade_mod.UpgradeError, ownership.OwnershipError) as exc:
-        print(f"✗ rollback: {exc}", file=sys.stderr)
-        return 1
-    _emit(result)
-    return 0 if result["outcome"] in ("restored",
-                                      "already-rolled-back") else 1
+        note("error", f"rollback: {exc}")
+        return Outcome(1)
+    return Outcome(0 if result["outcome"] in ("restored",
+                                              "already-rolled-back") else 1,
+                   result)
 
 
-def cmd_status(args):
+def run_status(args, note):
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
-        print(f"✗ {exc}", file=sys.stderr)
-        return 3
+        note("error", f"{exc}")
+        return Outcome(3)
     report = {
         "project_id": store.project_id,
         "ownership": store.owned_files(),
@@ -563,42 +590,127 @@ def cmd_status(args):
         report["ownership_state"] = {
             path: store.verify_file(args.repo, path)
             for path in store.owned_files()}
-    _emit(report)
-    return 0
+    return Outcome(0, report)
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        prog="factory-setup",
-        description="Reviewed additive setup and substantive readiness "
-                    "(issue #7 / F01)")
-    parser.add_argument("--profile", default="default",
-                        help="operator profile for state paths")
-    sub = parser.add_subparsers(dest="command", required=True)
+# -- the old CLI's commands: the cores, printed as they always were -------
 
-    p = sub.add_parser("plan", help="inspect a repository and emit the "
-                                    "reviewable additive plan (read-only)")
-    p.add_argument("--repo", required=True, help="repository root")
+def cmd_plan(args):
+    return _print_outcome(run_plan(args, _stderr_note))
+
+
+def cmd_apply(args):
+    return _print_outcome(run_apply(args, _stderr_note))
+
+
+def cmd_readiness(args):
+    return _print_outcome(run_readiness(args, _stderr_note))
+
+
+def cmd_status(args):
+    return _print_outcome(run_status(args, _stderr_note))
+
+
+def cmd_uninstall(args):
+    return _print_outcome(run_uninstall(args, _stderr_note))
+
+
+def cmd_remove(args):
+    return _print_outcome(run_remove(args, _stderr_note))
+
+
+def cmd_upgrade(args):
+    return _print_outcome(run_upgrade(args, _stderr_note))
+
+
+def cmd_migrate(args):
+    return _print_outcome(run_migrate(args, _stderr_note))
+
+
+def cmd_repair(args):
+    return _print_outcome(run_repair(args, _stderr_note))
+
+
+def cmd_rollback(args):
+    return _print_outcome(run_rollback(args, _stderr_note))
+
+
+#: Each command's core, by subcommand name, in the order
+#: :func:`register_subcommands` adds them.
+CORES = {
+    "plan": run_plan,
+    "apply": run_apply,
+    "readiness": run_readiness,
+    "status": run_status,
+    "uninstall": run_uninstall,
+    "remove": run_remove,
+    "upgrade": run_upgrade,
+    "migrate": run_migrate,
+    "repair": run_repair,
+    "rollback": run_rollback,
+}
+
+#: The old CLI's handler for each subcommand.
+_COMMANDS = {
+    "plan": cmd_plan,
+    "apply": cmd_apply,
+    "readiness": cmd_readiness,
+    "status": cmd_status,
+    "uninstall": cmd_uninstall,
+    "remove": cmd_remove,
+    "upgrade": cmd_upgrade,
+    "migrate": cmd_migrate,
+    "repair": cmd_repair,
+    "rollback": cmd_rollback,
+}
+
+
+def register_subcommands(sub, *, parent=None, funcs=None):
+    """Add the ten setup subcommands to the subparsers ``sub``.
+
+    With ``parent`` None this is the ``factory-setup`` tree of
+    :func:`main`, each command handled by its ``cmd_<command>``. With
+    ``parent`` (the global options of ``factorykit``,
+    :func:`factory_kit.cli.options.global_parent`) each subparser takes
+    it as a parent and leaves out ``--repo`` and ``--state-dir``,
+    which the parent defines, and its ``func`` is ``funcs[<command>]``.
+    """
+    parents = [] if parent is None else [parent]
+
+    def add(name, **kwargs):
+        return sub.add_parser(name, parents=parents, **kwargs)
+
+    def _bind(p, name):
+        p.set_defaults(func=_COMMANDS[name] if funcs is None
+                       else funcs[name])
+
+    p = add("plan", help="inspect a repository and emit the "
+                         "reviewable additive plan (read-only)")
+    if parent is None:
+        p.add_argument("--repo", required=True, help="repository root")
     p.add_argument("--manifest", help="candidate .factory-kit.yml "
                                       "(default: <repo>/.factory-kit.yml)")
     p.add_argument("--out", help="write the plan JSON here instead of "
                                  "stdout")
-    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
-    p.set_defaults(func=cmd_plan)
+    if parent is None:
+        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _bind(p, "plan")
 
-    p = sub.add_parser("apply", help="apply an accepted plan "
-                                     "(additive + idempotent)")
-    p.add_argument("--repo", required=True)
+    p = add("apply", help="apply an accepted plan "
+                          "(additive + idempotent)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--plan", required=True, help="plan JSON from `plan`")
     p.add_argument("--accepted-by", required=True,
                    help="operator identity accepting the reviewed plan")
     p.add_argument("--state", help="setup-state.json override")
     p.add_argument("--registrations", help="registrations.json override")
-    p.set_defaults(func=cmd_apply)
+    _bind(p, "apply")
 
-    p = sub.add_parser("readiness", help="run substantive readiness and "
-                                         "record setup_checked")
-    p.add_argument("--repo", required=True)
+    p = add("readiness", help="run substantive readiness and "
+                              "record setup_checked")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--repo-name", help="owner/name for repo probes "
                                        "(default: origin remote)")
     p.add_argument("--manifest", help="manifest path")
@@ -608,18 +720,21 @@ def main(argv=None):
     p.add_argument("--hermes-home")
     p.add_argument("--state")
     p.add_argument("--registrations")
-    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
-    p.set_defaults(func=cmd_readiness)
+    if parent is None:
+        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _bind(p, "readiness")
 
-    p = sub.add_parser("status", help="dump the setup ledger")
-    p.add_argument("--repo", help="re-verify owned files against this "
-                                  "repository root")
+    p = add("status", help="dump the setup ledger")
+    if parent is None:
+        p.add_argument("--repo", help="re-verify owned files against this "
+                                      "repository root")
     p.add_argument("--state")
-    p.set_defaults(func=cmd_status)
+    _bind(p, "status")
 
-    p = sub.add_parser("uninstall", help="emit the reviewable removal "
-                                         "plan (read-only, F08)")
-    p.add_argument("--repo", required=True)
+    p = add("uninstall", help="emit the reviewable removal "
+                              "plan (read-only, F08)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db", help="durable intake store path "
@@ -632,11 +747,12 @@ def main(argv=None):
                         "entry (e.g. file:.factory-kit.yml=discard) — "
                         "the digest re-keys over it so acceptance "
                         "binds the resolution")
-    p.set_defaults(func=cmd_uninstall)
+    _bind(p, "uninstall")
 
-    p = sub.add_parser("remove", help="apply an accepted removal plan "
-                                      "(fenced + ownership-aware)")
-    p.add_argument("--repo", required=True)
+    p = add("remove", help="apply an accepted removal plan "
+                           "(fenced + ownership-aware)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--plan", required=True,
                    help="removal plan JSON from `uninstall`")
     p.add_argument("--history", required=True,
@@ -649,11 +765,12 @@ def main(argv=None):
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db")
-    p.set_defaults(func=cmd_remove)
+    _bind(p, "remove")
 
-    p = sub.add_parser("upgrade", help="emit the reviewable versioned "
-                                       "upgrade plan (read-only, F10)")
-    p.add_argument("--repo", required=True)
+    p = add("upgrade", help="emit the reviewable versioned "
+                            "upgrade plan (read-only, F10)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--manifest", help="candidate .factory-kit.yml "
                                       "(default: the installed bytes — "
                                       "a re-affirming no-change plan)")
@@ -667,12 +784,14 @@ def main(argv=None):
                         "entry (e.g. file:.factory-kit.yml=discard) — "
                         "the digest re-keys over it so acceptance "
                         "binds the resolution")
-    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
-    p.set_defaults(func=cmd_upgrade)
+    if parent is None:
+        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _bind(p, "upgrade")
 
-    p = sub.add_parser("migrate", help="apply an accepted upgrade plan "
-                                       "(fenced staged migration, F10)")
-    p.add_argument("--repo", required=True)
+    p = add("migrate", help="apply an accepted upgrade plan "
+                            "(fenced staged migration, F10)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--plan", required=True,
                    help="upgrade plan JSON from `upgrade`")
     p.add_argument("--accepted-by", required=True,
@@ -680,13 +799,15 @@ def main(argv=None):
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db")
-    p.add_argument("--state-dir", help=_STATE_DIR_HELP)
-    p.set_defaults(func=cmd_migrate)
+    if parent is None:
+        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _bind(p, "migrate")
 
-    p = sub.add_parser("repair", help="restore interrupted migrations "
-                                      "to the validated checkpoint or "
-                                      "park with a conflict (F10)")
-    p.add_argument("--repo", required=True)
+    p = add("repair", help="restore interrupted migrations "
+                           "to the validated checkpoint or "
+                           "park with a conflict (F10)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--migration-id", help="repair only this migration "
                                           "(default: every open "
                                           "migration)")
@@ -694,12 +815,13 @@ def main(argv=None):
                    help="operator identity performing the repair")
     p.add_argument("--state")
     p.add_argument("--registrations")
-    p.set_defaults(func=cmd_repair)
+    _bind(p, "repair")
 
-    p = sub.add_parser("rollback", help="restore the previous validated "
-                                        "registration/configuration "
-                                        "(documented F10 rollback)")
-    p.add_argument("--repo", required=True)
+    p = add("rollback", help="restore the previous validated "
+                             "registration/configuration "
+                             "(documented F10 rollback)")
+    if parent is None:
+        p.add_argument("--repo", required=True)
     p.add_argument("--migration-id", help="roll back this migration "
                                           "(default: the most recent "
                                           "checkpointed one)")
@@ -707,7 +829,17 @@ def main(argv=None):
                    help="operator identity performing the rollback")
     p.add_argument("--state")
     p.add_argument("--registrations")
-    p.set_defaults(func=cmd_rollback)
+    _bind(p, "rollback")
 
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        prog="factory-setup",
+        description="Reviewed additive setup and substantive readiness "
+                    "(issue #7 / F01)")
+    parser.add_argument("--profile", default="default",
+                        help="operator profile for state paths")
+    sub = parser.add_subparsers(dest="command", required=True)
+    register_subcommands(sub)
     args = parser.parse_args(argv)
     return args.func(args)

@@ -1,0 +1,26 @@
+╭─┐setup plan┌─────────────────────────────────────────────╮
+│ appliable yes; digest b1cf0b90071e                       │
+│ manifest /work/candidate.yml                             │
+│ 4 entries, 0 conflicts, 1 findings; 5 files preserved    │
+├──────────────────────────────────────────────────────────┤
+│ entries                                                  │
+│ kind           action     id                             │
+│ configuration  create     configuration:.factory-kit.yml │
+│ webhook        subscribe  webhook:intake-events          │
+│ registration   register   registration:R_TEST0001        │
+│ dependency     pin        dependency:approved-skill-pins │
+│ hidden: target, reason · all fields: --format json       │
+├──────────────────────────────────────────────────────────┤
+│ conflicts                                                │
+│ none                                                     │
+├──────────────────────────────────────────────────────────┤
+│ findings                                                 │
+│ source  detail                                           │
+│ ci      1 existing CI workflow(s) stay authoritative — … │
+├──────────────────────────────────────────────────────────┤
+│ next                                                     │
+│ save: factorykit setup plan --repo /work/repo --out      │
+│ <file>                                                   │
+│ accept: factorykit setup apply --repo /work/repo --plan  │
+│ <file> --accepted-by <you>                               │
+╰─┘appliable└──────────────────────────────────────────────╯

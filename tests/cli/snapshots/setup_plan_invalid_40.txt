@@ -1,0 +1,41 @@
+╭─┐setup plan┌─────────────────────────╮
+│ appliable no; digest 4b08428e7d40    │
+│ manifest /work/bad.yml               │
+│ 0 entries, 1 conflicts, 1 findings;  │
+│ 5 files preserved                    │
+├──────────────────────────────────────┤
+│ entries                              │
+│ none                                 │
+├──────────────────────────────────────┤
+│ conflicts                            │
+│ source: manifest-validation          │
+│ detail: candidate .factory-kit.yml f │
+│         ailed validation: factory_ki │
+│         t: incompatible schema versi │
+│         on 99 — supported: [1, 2]; i │
+│         dentity: required configurat │
+│         ion group; registration: req │
+│         uired configuration group; a │
+│         uthorization: required confi │
+│         guration group; runtime: req │
+│         uired configuration group; s │
+│         kills: required configuratio │
+│         n group; verification: requi │
+│         red configuration group; evi │
+│         dence: required configuratio │
+│         n group; endpoint: required  │
+│         configuration group          │
+├──────────────────────────────────────┤
+│ findings                             │
+│ source: ci                           │
+│ detail: 1 existing CI workflow(s) st │
+│         ay authoritative — setup add │
+│         s no workflow edits          │
+├──────────────────────────────────────┤
+│ next                                 │
+│ save: factorykit setup plan --repo   │
+│ /work/repo --out <file>              │
+│ accept: factorykit setup apply       │
+│ --repo /work/repo --plan <file>      │
+│ --accepted-by <you>                  │
+╰─┘not appliable: 1 conflicts└─────────╯
