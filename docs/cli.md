@@ -1,4 +1,79 @@
-# The factorykit command line: exit codes
+# The factorykit command line
+
+After [installation](../README.md#install), run `factorykit --help` to list
+commands or `factorykit --version` to check the installed version. From
+a checkout, `python3 -m factory_kit` runs the same CLI. Append `--help`
+at any level, for example `factorykit setup plan --help`, to see required
+arguments without running the command.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest. |
+| `factorykit status` | Show the read-only flow dashboard, including checks and stuck work. |
+| `factorykit guard --base BASE --head HEAD` | Check a revision range for weakened tests using the base revision's [test guard policy](recipes/test-guard.md). |
+| `factorykit setup` | Inspect and configure a repository or manage its registration. |
+| `factorykit run` | Run the live driver or record an operator decision. |
+| `factorykit completion SHELL` | Print a [shell completion script](#shell-completion). |
+
+### Setup
+
+Start with `factorykit setup plan`. Review the plan before applying it;
+see the [installation recipe](recipes/installation.md) for the full sequence.
+
+| After `factorykit setup` | Purpose |
+|---|---|
+| `plan`, `apply`, `readiness` | Generate a plan without changing the project, apply an accepted plan, then check whether dispatch is allowed. |
+| `status` | Read the setup ledger, not the live dashboard. |
+| `uninstall`, `remove` | Plan removal, then apply the accepted removal plan. |
+| `upgrade`, `migrate` | Plan a version change, then apply the accepted upgrade plan. |
+| `repair`, `rollback` | Recover an interrupted migration or restore the previous validated registration and configuration. |
+
+### Run
+
+| After `factorykit run` | Purpose |
+|---|---|
+| `tick`, `watch` | Run one live pass or repeat it at intervals. |
+| `status` | Inspect work by stage, age, attempts and last event. |
+| `approve`, `reject` | Record an operator decision on a request. |
+| `retry` | Authorize another generation attempt for an issue. |
+| `triage-confirm` | Confirm an opted-in issue marked `needs-human` for dispatch. |
+| `override` | Skip optional stages for one issue's current work. |
+
+See the [live driver recipe](recipes/live-driver.md) before running a pass.
+
+### Shell completion
+
+Use the line for your shell to complete `factorykit` command names,
+including nested `setup` and `run` commands, in the current session.
+For Zsh, initialize completion with `autoload -Uz compinit && compinit` first.
+
+```sh
+source <(factorykit completion bash)  # Bash
+source <(factorykit completion zsh)   # Zsh
+factorykit completion fish | source   # Fish
+```
+
+## Global options
+
+Global options work before or after the command. For example,
+`factorykit --repo /path/to/project status --json` prints the dashboard as JSON.
+
+| Option | Purpose |
+|---|---|
+| `--repo PATH` | Select the [repository](#the-repository). |
+| `--profile NAME`, `--state-dir PATH` | Select an operator profile or specify its state directory directly. |
+| `--format text\|json`, `--json` | Select the output format. `--json` is shorthand for `--format json`. |
+| `--no-color`, `-v`, `-q` | Disable color, increase verbosity or request quiet output. |
+
+Flags override `FACTORYKIT_PROFILE`, `FACTORYKIT_STATE_DIR` and
+`FACTORYKIT_FORMAT`, which override the `cli:` settings in `.factory-kit.yml`.
+Selecting a profile by flag or environment variable ignores the manifest's
+state directory. Defaults are profile `default`, that profile's state
+directory and `text` output.
+
+## Exit codes
 
 Every `factorykit` command (run as `factorykit` or `python3 -m
 factory_kit`) exits with a code from one table. A script can branch on
