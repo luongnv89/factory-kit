@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """The ``factorykit`` root command (issue #175).
 
-- AC1 — ``factorykit --help`` and ``factorykit --version`` exit 0. The
-  installed ``factorykit`` console script arrives with pyproject.toml
-  in P3 (task 3.1), so these run ``python3 -m factory_kit``, whose
-  parser is ``prog="factorykit"``. The version line is
-  ``factorykit <factory_kit.VERSION>``.
+- AC1 — ``factorykit --help`` and ``factorykit --version`` exit 0. These
+  run ``python3 -m factory_kit``, whose parser is ``prog="factorykit"``;
+  the installed ``factorykit`` console script (pyproject.toml, #185)
+  calls the same ``main``, and tests/release/test_packaging.py locks that
+  target. The version line is ``factorykit <factory_kit.VERSION>``.
 - ``--help`` and ``--version`` never resolve options or read the
   manifest: they exit 0 in a directory whose ``.factory-kit.yml`` has a
   bad ``cli.format``, with a bad ``FACTORYKIT_FORMAT`` set — either one

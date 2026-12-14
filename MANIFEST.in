@@ -1,0 +1,8 @@
+# Source distribution contents for the factorykit package (issue #185).
+# setuptools adds the factory_kit package, pyproject.toml, README.md and
+# LICENSE by itself, and tests/test*.py by default; this file adds the
+# changelog, drops the tests (they need the repository's fixtures) and keeps
+# local build and editor leftovers out.
+include CHANGELOG.md
+prune tests
+global-exclude *.py[cod] .DS_Store

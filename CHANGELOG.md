@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Packaging metadata for the `factorykit` distribution (#185).
+  `pyproject.toml` builds an sdist and a wheel with setuptools (a
+  build-time requirement only; the package has no runtime dependencies),
+  reads the version from `factory_kit.VERSION`, requires Python 3.14 or
+  later, declares the MIT license, ships only the `factory_kit` package and
+  installs a `factorykit` console script. `MANIFEST.in` keeps tests and
+  build leftovers out of the sdist. Nothing is published yet.
 - The `factorykit` command line (#175, #176, #177, #178), run as
   `python3 -m factory_kit`. Global options `--profile`, `--state-dir`,
   `--repo`, `--format text|json` (`--json`), `--no-color` and `-v`/`-q`
