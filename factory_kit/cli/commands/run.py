@@ -22,7 +22,7 @@ so each may come before or after ``run``; ``--json`` is
 
 A build refusal exits through :func:`~factory_kit.cli.commands._refusal.refused`
 (``driver-already-running`` is 1, with an ``error:`` line).
-``factory_kit.run.cli` and the renderer are imported inside the
+``factory_kit.run.cli`` and the renderer are imported inside the
 handlers, so ``factorykit --help`` and ``--version`` never load them.
 """
 
