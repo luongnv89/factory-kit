@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [CLI reference](docs/cli.md) for `factorykit` commands, global options,
+  shell completion and exit codes, plus [installation instructions](README.md#install)
+  for the checkout and the forthcoming PyPI release (#188).
 - Packaging metadata for the `factorykit` distribution (#185).
   `pyproject.toml` builds an sdist and a wheel with setuptools (a
   build-time requirement only; the package has no runtime dependencies),

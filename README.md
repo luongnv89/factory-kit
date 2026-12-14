@@ -1,36 +1,44 @@
 <h1>
-  <a href="https://github.com/luongnv89/factory-kit#gh-dark-mode-only"><img src="assets/logo/logo-full.svg" alt="factory-kit" width="375"></a>
-  <a href="https://github.com/luongnv89/factory-kit#gh-light-mode-only"><img src="assets/logo/logo-black.svg" alt="factory-kit" width="375"></a>
+  <a href="https://github.com/luongnv89/factory-kit#gh-dark-mode-only"><img src="https://raw.githubusercontent.com/luongnv89/factory-kit/main/assets/logo/logo-full.svg" alt="factory-kit" width="375"></a>
+  <a href="https://github.com/luongnv89/factory-kit#gh-light-mode-only"><img src="https://raw.githubusercontent.com/luongnv89/factory-kit/main/assets/logo/logo-black.svg" alt="factory-kit" width="375"></a>
 </h1>
 
-[![CI](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![CI](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/luongnv89/factory-kit/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/luongnv89/factory-kit/blob/main/LICENSE)
 
 For maintainers who run Hermes: label a GitHub issue `factory-kit`, and agents implement and review it; the pull request merges only after you approve.
 
 ## Install
 
-Runs from a source checkout with Python 3.14 (standard library only), git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later.
+Use a virtual environment with Python 3.14 or later. **The package is not yet published on PyPI.** Once published, install the CLI with:
+
+```bash
+pip install factorykit
+```
+
+For now, install from the checkout instead:
 
 ```bash
 git clone https://github.com/luongnv89/factory-kit.git && cd factory-kit
+python3 -m pip install .
+factorykit --version
 ```
+
+To run without installing, stay in the checkout and replace `factorykit` with `python3 -m factory_kit`. See the [CLI reference](https://github.com/luongnv89/factory-kit/blob/main/docs/cli.md) for commands, options and exit codes.
+
+Running the driver also requires git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later.
 
 ## Quick start
 
-Inspect a project and write its reviewable setup plan from a candidate manifest (copy [`docs/examples/template.factory-kit.yml`](docs/examples/template.factory-kit.yml) and fill in its `<...>` placeholders):
+Inspect a project and write its reviewable setup plan from a candidate manifest (copy [`docs/examples/template.factory-kit.yml`](https://github.com/luongnv89/factory-kit/blob/main/docs/examples/template.factory-kit.yml) and fill in its `<...>` placeholders):
 
 ```bash
-python3 -m factory_kit.setup plan --repo /path/to/project \
+factorykit setup plan --repo /path/to/project \
     --manifest /path/to/candidate.factory-kit.yml --out plan.json
 ```
 
-```text
-○ plan written to plan.json (digest <first 12 hex digits>…)
-```
+Review `plan.json` before applying it. Exit code `0` means the plan can be applied, and `1` means its `conflicts[]` list names what blocks it. Either way, the project is unchanged.
 
-Exit code `0` means the plan can be applied, and `1` means its `conflicts[]` list names what blocks it. Either way, the project is unchanged. Every `factorykit` command (`python3 -m factory_kit`) uses one exit-code table, which [docs/cli.md](docs/cli.md) documents.
-
-[Set up a repository](#set-up-a-repository) · [Run the driver](#run-the-driver) · [Configuration](#configuration) · [Beta guide](docs/beta-testing.md) · [Changelog](CHANGELOG.md)
+[Set up a repository](https://github.com/luongnv89/factory-kit/#set-up-a-repository) · [Run the driver](https://github.com/luongnv89/factory-kit/#run-the-driver) · [Configuration](https://github.com/luongnv89/factory-kit/#configuration) · [Beta guide](https://github.com/luongnv89/factory-kit/blob/main/docs/beta-testing.md) · [Changelog](https://github.com/luongnv89/factory-kit/blob/main/CHANGELOG.md)
 
 ## Features
 
@@ -55,7 +63,7 @@ graph LR
   H -->|you approve| I["Guarded squash merge"]
 ```
 
-Each `tick` reconciles with GitHub, drives in-flight work forward, and dispatches at most one new issue when nothing is in flight. Hermes Kanban workers run the implementation and review roles with the IDD skills `issue-resolver` and `issue-pr-review`; factory-kit owns intake, publication, approval and merge. A schema-2 manifest can add triage and plan stages and approval gates in its `flow:` group, and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps each package.
+Each `tick` reconciles with GitHub, drives in-flight work forward, and dispatches at most one new issue when nothing is in flight. Hermes Kanban workers run the implementation and review roles with the IDD skills `issue-resolver` and `issue-pr-review`; factory-kit owns intake, publication, approval and merge. A schema-2 manifest can add triage and plan stages and approval gates in its `flow:` group, and [docs/ARCHITECTURE.md](https://github.com/luongnv89/factory-kit/blob/main/docs/ARCHITECTURE.md) maps each package.
 
 ## Usage
 
@@ -79,7 +87,7 @@ python3 -m factory_kit.setup readiness --repo /path/to/project \
 
 Apply reports `outcome: applied` and writes only the planned `.factory-kit.yml` into the project. Readiness exits `0` with `verdict: ready` and `dispatch: allowed`; otherwise it exits `1`, keeps dispatch denied and names each blocker, such as `missing-executable` or `base-unprotected`. Pass `--repo-name` every time: without it, readiness probes the `origin` of the current directory, which is the factory-kit checkout.
 
-The [installation recipe](docs/recipes/installation.md) covers each step and every blocker. The [`factory-setup` agent skill](skills/factory-setup/SKILL.md) runs the same steps from a coding agent and stops for your acceptance before each write.
+The [installation recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/installation.md) covers each step and every blocker. The [`factory-setup` agent skill](https://github.com/luongnv89/factory-kit/blob/main/skills/factory-setup/SKILL.md) runs the same steps from a coding agent and stops for your acceptance before each write.
 
 ### Run the driver
 
@@ -92,7 +100,7 @@ python3 -m factory_kit.run status --repo /path/to/project
 
 `tick` exits after one pass. `status` prints work grouped by flow stage, with each item's age, attempts, last event and state reason, then the stuck items; it is read-only, so it is safe beside a running driver.
 
-In production, a `hermes cron` job runs `tick` once a minute through `tools/hermes/factory-kit-tick.sh` ([live cadence setup](docs/recipes/operations.md#live-cadence--hermes-cron-runs-tick-72)). Pause that job before a foreground `watch` pass, or one of them exits `driver-already-running`.
+In production, a `hermes cron` job runs `tick` once a minute through `tools/hermes/factory-kit-tick.sh` ([live cadence setup](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#live-cadence--hermes-cron-runs-tick-72)). Pause that job before a foreground `watch` pass, or one of them exits `driver-already-running`.
 
 ### Approve or reject a merge
 
@@ -104,7 +112,7 @@ python3 -m factory_kit.run approve --repo /path/to/project --request <id>
 
 Exit `0` records the decision, and the next pass merges after rechecking expiry, head, checks, smoke age and config. Exit `1` names the denial, such as `channel-not-enabled`. `reject` takes the same `--request` plus an optional `--reason`, and `retry --issue <N>` lets a later pass dispatch parked work again.
 
-The template enables this channel with `endpoint.merge.approval_channels: [operator-cli]`. The CLI trusts the local host: any process running as your user there can approve, so read the [trust caveat](docs/recipes/live-driver.md#trust-caveat-the-operator-cli-trusts-the-local-host) first. With a declared `publication` identity, an approving GitHub PR review can decide instead ([`github-review` channel](docs/recipes/live-driver.md#approving-with-a-github-pr-review)).
+The template enables this channel with `endpoint.merge.approval_channels: [operator-cli]`. The CLI trusts the local host: any process running as your user there can approve, so read the [trust caveat](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/live-driver.md#trust-caveat-the-operator-cli-trusts-the-local-host) first. With a declared `publication` identity, an approving GitHub PR review can decide instead ([`github-review` channel](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/live-driver.md#approving-with-a-github-pr-review)).
 
 ### Check a pull request's tests
 
@@ -120,7 +128,7 @@ It prints a JSON verdict on stdout and one line per finding on stderr, and exits
 test-guard: tests/test_calc.py: assertions-lowered (3->2)
 ```
 
-CI runs it as the required `Test guard` check ([test guard recipe](docs/recipes/test-guard.md)). The [security scanning recipe](docs/recipes/security-scanning.md) adds the `Gitleaks`, `Semgrep` and `OSV-Scanner` checks.
+CI runs it as the required `Test guard` check ([test guard recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/test-guard.md)). The [security scanning recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/security-scanning.md) adds the `Gitleaks`, `Semgrep` and `OSV-Scanner` checks.
 
 ### Command reference
 
@@ -152,11 +160,11 @@ CI runs it as the required `Test guard` check ([test guard recipe](docs/recipes/
 | `triage-confirm` | Re-confirm an opted-in issue whose triage verdict is needs-human, so it dispatches |
 | `override` | Skip the optional triage or plan stage for one issue's current work (`--skip`, `--reason`) |
 
-Setup exits `0` on success, `1` on a refused verdict, `2` on a usage error, `3` on invalid input and `4` when it cannot complete. The driver exits `0`, `1` (refused or denied) or `2` (usage error); only `override` also exits `4`. [operations.md](docs/recipes/operations.md) covers `triage-confirm`, `override`, park reasons and recovery.
+Setup exits `0` on success, `1` on a refused verdict, `2` on a usage error, `3` on invalid input and `4` when it cannot complete. The driver exits `0`, `1` (refused or denied) or `2` (usage error); only `override` also exits `4`. [operations.md](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md) covers `triage-confirm`, `override`, park reasons and recovery.
 
 ## Configuration
 
-Each project keeps its settings in `.factory-kit.yml` at its root, which `setup apply` writes from the accepted plan. Start from [docs/examples/template.factory-kit.yml](docs/examples/template.factory-kit.yml) and replace every `<...>` placeholder; [docs/examples/reference.factory-kit.yml](docs/examples/reference.factory-kit.yml) annotates every field.
+Each project keeps its settings in `.factory-kit.yml` at its root, which `setup apply` writes from the accepted plan. Start from [docs/examples/template.factory-kit.yml](https://github.com/luongnv89/factory-kit/blob/main/docs/examples/template.factory-kit.yml) and replace every `<...>` placeholder; [docs/examples/reference.factory-kit.yml](https://github.com/luongnv89/factory-kit/blob/main/docs/examples/reference.factory-kit.yml) annotates every field.
 
 | Group | Controls | Template default |
 |---|---|---|
@@ -174,19 +182,17 @@ Each project keeps its settings in `.factory-kit.yml` at its root, which `setup 
 | `review` | Optional per-path review rules and security notes | absent |
 | `publication` | Optional GitHub account or App the factory publishes as | absent |
 
-Editing a policy field such as `authorization` or `endpoint.merge.approval_channels` moves the policy digest: pending approval requests lapse, and the registration needs `setup upgrade`, `setup migrate` and `setup readiness` again ([what a digest change does](docs/recipes/operations.md#flow-gates--approve-reject-and-digest-changes-89)).
+Editing a policy field such as `authorization` or `endpoint.merge.approval_channels` moves the policy digest: pending approval requests lapse, and the registration needs `setup upgrade`, `setup migrate` and `setup readiness` again ([what a digest change does](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#flow-gates--approve-reject-and-digest-changes-89)).
 
-State lives in `~/.hermes/factory-kit/` for the default profile (`setup-state.json`, `registrations.json`, `intake.db` and the driver's `run.lock`) and in `~/.hermes/profiles/<profile>/factory-kit/` for a named one. Secrets stay references: `env:` names an environment variable, and Telegram messages go through `hermes send`, so factory-kit never reads the bot token. The cron wrapper reads `FACTORY_KIT_CHECKOUT`, `FACTORY_KIT_REPO` and its optional settings from `~/.hermes/scripts/factory-kit-tick.env` ([settings](docs/recipes/operations.md#setup)).
+State lives in `~/.hermes/factory-kit/` for the default profile (`setup-state.json`, `registrations.json`, `intake.db` and the driver's `run.lock`) and in `~/.hermes/profiles/<profile>/factory-kit/` for a named one. Secrets stay references: `env:` names an environment variable, and Telegram messages go through `hermes send`, so factory-kit never reads the bot token. The cron wrapper reads `FACTORY_KIT_CHECKOUT`, `FACTORY_KIT_REPO` and its optional settings from `~/.hermes/scripts/factory-kit-tick.env` ([settings](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#setup)).
 
 ## Installation options
 
-factory-kit `0.2.0b1` is a source-checkout beta: no package is published, and neither `pip install factory-kit` nor `hermes plugins install` is supported. Clone it, then check that both entry points run:
+The CLI package contains `factory_kit`, not the repository's scripts, skills or examples. Keep the checkout for the tested driver walkthrough and cron wrapper. To check the CLI directly from the checkout:
 
 ```bash
-git clone https://github.com/luongnv89/factory-kit.git
-cd factory-kit
-python3 -m factory_kit.setup --help
-python3 -m factory_kit.run --help
+python3 -m factory_kit setup --help
+python3 -m factory_kit run --help
 ```
 
 | Component | Tested pin |
@@ -197,9 +203,9 @@ python3 -m factory_kit.run --help
 | Hermes | 0.21.5 or later, with the `hermes-kanban` profile worker |
 | Host | macOS 27.0.0 arm64; readiness also accepts Linux |
 
-Combinations outside the [support matrix](docs/recipes/support-matrix.md) are unsupported. The [beta testing guide](docs/beta-testing.md) covers the tested setup, a one-pass driver walkthrough and the known limitations, and the [changelog](CHANGELOG.md) lists what changed.
+Combinations outside the [support matrix](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/support-matrix.md) are unsupported. The [beta testing guide](https://github.com/luongnv89/factory-kit/blob/main/docs/beta-testing.md) covers the tested setup, a one-pass driver walkthrough and the known limitations, and the [changelog](https://github.com/luongnv89/factory-kit/blob/main/CHANGELOG.md) lists what changed.
 
-**Upgrade.** To move a set-up repository to a new manifest or kit version, run `setup upgrade`, review its plan, then run `setup migrate` and `setup readiness`. `repair` and `rollback` recover an interrupted or unwanted migration ([upgrade recipe](docs/recipes/upgrade-repair.md)).
+**Upgrade.** To move a set-up repository to a new manifest or kit version, run `setup upgrade`, review its plan, then run `setup migrate` and `setup readiness`. `repair` and `rollback` recover an interrupted or unwanted migration ([upgrade recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/upgrade-repair.md)).
 
 **Uninstall.** Write the removal plan for a project and review it:
 
@@ -222,7 +228,7 @@ python3 -m factory_kit.setup remove --repo /path/to/project \
 
 ## FAQ
 
-**Can I install it with `pip` or `hermes plugins install`?** No. A source checkout is the only supported path, and no package is published.
+**Can I install it with `pip` or `hermes plugins install`?** Use `python3 -m pip install .` from the checkout until the first PyPI release. `hermes plugins install` is not supported.
 
 **Can factory-kit merge without me?** No. Autonomous merge, GitHub auto-merge, production deploys and package publishing are disabled, and every merge needs a one-use approval bound to the verified head.
 
@@ -234,7 +240,7 @@ python3 -m factory_kit.setup remove --repo /path/to/project \
 
 ## Contributing
 
-Branching, commit and pull request rules are in [CONTRIBUTING.md](CONTRIBUTING.md). Install the git hooks once per clone:
+Branching, commit and pull request rules are in [CONTRIBUTING.md](https://github.com/luongnv89/factory-kit/blob/main/CONTRIBUTING.md). Install the git hooks once per clone:
 
 ```bash
 pre-commit install && pre-commit install --hook-type pre-push
@@ -246,11 +252,11 @@ Run the whole suite (about 5 minutes):
 python3 -m unittest discover -s tests
 ```
 
-Pull requests must pass `Unit tests`, `Test guard`, `Gitleaks`, `Semgrep` and `OSV-Scanner`; [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) covers single-module runs, lint, type checks and the end-to-end CLI check. Report bugs as [GitHub issues](https://github.com/luongnv89/factory-kit/issues) with the version, command, expected and observed behavior, and redacted logs. Report vulnerabilities privately, as [SECURITY.md](SECURITY.md) describes.
+Pull requests must pass `Unit tests`, `Test guard`, `Gitleaks`, `Semgrep` and `OSV-Scanner`; [docs/DEVELOPMENT.md](https://github.com/luongnv89/factory-kit/blob/main/docs/DEVELOPMENT.md) covers single-module runs, lint, type checks and the end-to-end CLI check. Report bugs as [GitHub issues](https://github.com/luongnv89/factory-kit/issues) with the version, command, expected and observed behavior, and redacted logs. Report vulnerabilities privately, as [SECURITY.md](https://github.com/luongnv89/factory-kit/blob/main/SECURITY.md) describes.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](https://github.com/luongnv89/factory-kit/blob/main/LICENSE)
 
 ## Project records
 
@@ -365,32 +371,32 @@ future PRD, explicit owner adoption and independent evidence; see
 <details>
 <summary>Documents: product, evidence and decision records</summary>
 
-- [Product idea and original design discussion](idea.md)
-- [Validation and competitive assessment](validate.md)
-- [Product requirements and acceptance criteria](prd.md)
-- [Development task plan](tasks.md)
-- [Spike evidence and boundary map](docs/spike/)
-- [Fault-matrix evidence](docs/evidence/fault-matrix.md)
-- [Internal v1.0 evidence gate](docs/evidence/v1.0-gate.md) — requirement-to-evidence audit, 7/8 gates open (M02 closed)
-- [v1.0 acceptance record](docs/decisions/v1.0-acceptance.md) — no-go pending owner decision
-- [§5.1 measured local targets](docs/measurements/v1-targets.md)
-- [§1.4 dogfood cohort comparison](docs/measurements/dogfood-comparison.md) — scripted two-project cohort rehearsal, named live-run blockers
-- [External-pilot study](docs/measurements/external-study.md) — scripted three-environment install + repeat-use rehearsal under the consent gate, named live-observation blockers
-- [Usefulness evaluation](docs/measurements/pilot-evaluation.md) — cross-checked evidence table over the recorded archives; narrow/consolidate disposition
-- [Continue/narrow/stop record](docs/decisions/continue-narrow-stop.md) — measured recommendation pending owner confirmation
-- [Tested support recipe](docs/recipes/) — installation, operations, backup/restore, upgrade/repair/rollback, security scanning, support matrix
-- [Pilot consent and workload-trust admission](docs/pilot/consent-admission.md) — obligations record, consent gate, boundary probes, named blockers
-- [External-pilot observations](docs/pilot/observations.md) — per-participant minimized evidence log
-- [v1.1 release package](docs/releases/v1.1/) — conditional evidence + onboarding + release checklist; `release-withheld`, recipe-scoped
-- [F13 harness admission assessment](docs/adapters/admission-assessment.md) — GATE-E04 audit over pilot evidence + the single documented candidate; `admission-deferred`
-- [F13 admission record](docs/decisions/f13-admission.md) — deferred pending owner act; task 5.2 stays gated
-- [Task-5.2 admission precondition](docs/adapters/adapter-precondition.md) — fail-closed gate on the recorded adoption; `unmet`, implementation `blocked`
-- [F14 future policy and design gates](docs/future/f14-gates.md) — GATE-E01–E04 admission/design checklists; every capability `deferred`, fail-closed
-- [F14 deferred-scope record](docs/decisions/future-scope.md) — standing prerequisites, capability register, re-entry conditions; pending owner confirmation
-- [Decision records](docs/decisions/)
-- [Canonical manifest example](docs/examples/reference.factory-kit.yml)
-- [Default manifest template](docs/examples/template.factory-kit.yml) — the file a new `.factory-kit.yml` starts from; requires the security-scanner checks (#80)
-- [Reference diagram](assets/warp-ai-factory-reference.jpg)
+- [Product idea and original design discussion](https://github.com/luongnv89/factory-kit/blob/main/idea.md)
+- [Validation and competitive assessment](https://github.com/luongnv89/factory-kit/blob/main/validate.md)
+- [Product requirements and acceptance criteria](https://github.com/luongnv89/factory-kit/blob/main/prd.md)
+- [Development task plan](https://github.com/luongnv89/factory-kit/blob/main/tasks.md)
+- [Spike evidence and boundary map](https://github.com/luongnv89/factory-kit/tree/main/docs/spike/)
+- [Fault-matrix evidence](https://github.com/luongnv89/factory-kit/blob/main/docs/evidence/fault-matrix.md)
+- [Internal v1.0 evidence gate](https://github.com/luongnv89/factory-kit/blob/main/docs/evidence/v1.0-gate.md) — requirement-to-evidence audit, 7/8 gates open (M02 closed)
+- [v1.0 acceptance record](https://github.com/luongnv89/factory-kit/blob/main/docs/decisions/v1.0-acceptance.md) — no-go pending owner decision
+- [§5.1 measured local targets](https://github.com/luongnv89/factory-kit/blob/main/docs/measurements/v1-targets.md)
+- [§1.4 dogfood cohort comparison](https://github.com/luongnv89/factory-kit/blob/main/docs/measurements/dogfood-comparison.md) — scripted two-project cohort rehearsal, named live-run blockers
+- [External-pilot study](https://github.com/luongnv89/factory-kit/blob/main/docs/measurements/external-study.md) — scripted three-environment install + repeat-use rehearsal under the consent gate, named live-observation blockers
+- [Usefulness evaluation](https://github.com/luongnv89/factory-kit/blob/main/docs/measurements/pilot-evaluation.md) — cross-checked evidence table over the recorded archives; narrow/consolidate disposition
+- [Continue/narrow/stop record](https://github.com/luongnv89/factory-kit/blob/main/docs/decisions/continue-narrow-stop.md) — measured recommendation pending owner confirmation
+- [Tested support recipe](https://github.com/luongnv89/factory-kit/tree/main/docs/recipes/) — installation, operations, backup/restore, upgrade/repair/rollback, security scanning, support matrix
+- [Pilot consent and workload-trust admission](https://github.com/luongnv89/factory-kit/blob/main/docs/pilot/consent-admission.md) — obligations record, consent gate, boundary probes, named blockers
+- [External-pilot observations](https://github.com/luongnv89/factory-kit/blob/main/docs/pilot/observations.md) — per-participant minimized evidence log
+- [v1.1 release package](https://github.com/luongnv89/factory-kit/tree/main/docs/releases/v1.1/) — conditional evidence + onboarding + release checklist; `release-withheld`, recipe-scoped
+- [F13 harness admission assessment](https://github.com/luongnv89/factory-kit/blob/main/docs/adapters/admission-assessment.md) — GATE-E04 audit over pilot evidence + the single documented candidate; `admission-deferred`
+- [F13 admission record](https://github.com/luongnv89/factory-kit/blob/main/docs/decisions/f13-admission.md) — deferred pending owner act; task 5.2 stays gated
+- [Task-5.2 admission precondition](https://github.com/luongnv89/factory-kit/blob/main/docs/adapters/adapter-precondition.md) — fail-closed gate on the recorded adoption; `unmet`, implementation `blocked`
+- [F14 future policy and design gates](https://github.com/luongnv89/factory-kit/blob/main/docs/future/f14-gates.md) — GATE-E01–E04 admission/design checklists; every capability `deferred`, fail-closed
+- [F14 deferred-scope record](https://github.com/luongnv89/factory-kit/blob/main/docs/decisions/future-scope.md) — standing prerequisites, capability register, re-entry conditions; pending owner confirmation
+- [Decision records](https://github.com/luongnv89/factory-kit/tree/main/docs/decisions/)
+- [Canonical manifest example](https://github.com/luongnv89/factory-kit/blob/main/docs/examples/reference.factory-kit.yml)
+- [Default manifest template](https://github.com/luongnv89/factory-kit/blob/main/docs/examples/template.factory-kit.yml) — the file a new `.factory-kit.yml` starts from; requires the security-scanner checks (#80)
+- [Reference diagram](https://github.com/luongnv89/factory-kit/blob/main/assets/warp-ai-factory-reference.jpg)
 
 The PRD records the latest scope decisions. The idea and validation retain earlier proposals and recommendations for context.
 
@@ -399,13 +405,13 @@ The PRD records the latest scope decisions. The idea and validation retain earli
 <details>
 <summary>Next step</summary>
 
-Run the bounded integration spike described in [PRD release planning](prd.md#8-release-planning). Prove supported Hermes lifecycle integration, durable recovery, preview evidence and guarded human-approved merge before expanding implementation.
+Run the bounded integration spike described in [PRD release planning](https://github.com/luongnv89/factory-kit/blob/main/prd.md#8-release-planning). Prove supported Hermes lifecycle integration, durable recovery, preview evidence and guarded human-approved merge before expanding implementation.
 
 </details>
 
 <details>
 <summary>Origin</summary>
 
-These documents and the reference image were copied from the [factory-kit idea folder](https://github.com/luongnv89/ideas/tree/main/ideas/2026_10_04_factory_kit) at commit `3db4b26ece720b6b5f37e7456a6d27ab59ae1522`. The original copy remains in the ideas repository. Related-idea links require access to that private repository.
+The [factory-kit idea](https://github.com/luongnv89/factory-kit/blob/main/idea.md), related documents and reference image were copied from `ideas/2026_10_04_factory_kit` at commit `3db4b26ece720b6b5f37e7456a6d27ab59ae1522`. Related-idea links require access to the private ideas repository.
 
 </details>
