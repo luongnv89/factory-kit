@@ -16,8 +16,10 @@ state directory, where ``factorykit status`` reads them; ``--state``, ``--regist
 The commands that write to the repository or the setup state (apply,
 readiness, remove, migrate, repair and rollback) never take the
 repository from the working directory: without ``--repo`` or
-``FACTORYKIT_REPO`` they stop with exit 2 before anything runs. ``status``
-re-verifies owned files on disk only when the repository was given.
+``FACTORYKIT_REPO`` they stop with exit 3 before anything runs. A
+repository that is not a directory also exits 3 before anything runs,
+for every command that reads it. ``status`` re-verifies owned files on
+disk only when the repository was given.
 
 Output:
 
@@ -35,7 +37,9 @@ Output:
   ``review_hint``, which names the old entry point.
 
 Exit codes are the core's: 0 yes, 1 no, 2 usage, 3 input error, 4
-unable (:class:`~factory_kit.cli.exitcodes.ExitCode`). :mod:`factory_kit.setup.cli`
+unable (:class:`~factory_kit.cli.exitcodes.ExitCode`, docs/cli.md); a
+missing or bad repository is 3, an unexpected exception 4 and Ctrl+C
+130. :mod:`factory_kit.setup.cli`
 is imported when the command is mounted, since its arguments are built
 there; the renderer is imported inside the handler.
 """
@@ -47,8 +51,8 @@ import sys
 from pathlib import Path
 
 from .. import style
-from ..exitcodes import ExitCode
-from ..options import Options
+from ..exitcodes import InputError
+from ..options import Options, require_repo_dir
 
 __all__ = ["NEEDS_REPO", "cmd_setup", "register"]
 
@@ -161,13 +165,9 @@ def cmd_setup(args: argparse.Namespace, opts: Options) -> int:
     err_mode = style.decide(sys.stderr, fmt=opts.format,
                             no_color=opts.no_color)
     if command in NEEDS_REPO and not _repo_explicit(opts):
-        print(style.error_line(
-            f"factorykit setup {command} needs the repository", err_mode),
-            file=sys.stderr)
-        print(style.hint_line(
-            "pass --repo <the repository root> or set FACTORYKIT_REPO",
-            err_mode), file=sys.stderr)
-        return ExitCode.USAGE
+        raise InputError(
+            f"factorykit setup {command} needs the repository",
+            hint="pass --repo <the repository root> or set FACTORYKIT_REPO")
 
     def note(level: str, text: str) -> None:
         line = style.error_line(text, err_mode) if level == "error" \
@@ -176,6 +176,8 @@ def cmd_setup(args: argparse.Namespace, opts: Options) -> int:
 
     repo = opts.repo if command != "status" or _repo_explicit(opts) \
         else None
+    if repo is not None:
+        require_repo_dir(opts)
     outcome = setup_cli.CORES[command](
         _namespace(args, opts, repo=repo), note)
     steps = _next_steps(command, args, opts) if outcome.code in (0, 1) \

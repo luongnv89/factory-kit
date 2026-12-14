@@ -18,8 +18,9 @@ unchanged, as does its exit code:
     0  passed, or failed with an authorized override
     1  findings and no override
     2  usage error
-    3  input error: the base revision has no valid .factory-kit.yml, or
-       a bad global option, variable or working-tree ``cli:`` value
+    3  input error: the base revision has no valid .factory-kit.yml,
+       a --repo that is not a directory, or a bad global option,
+       variable or working-tree ``cli:`` value
     4  unable: a git command failed, or an unexpected error
     130 interrupted
 
@@ -38,8 +39,7 @@ The guard module is imported inside the handler, so ``factorykit
 import argparse
 import os
 
-from ..exitcodes import InputError
-from ..options import Options
+from ..options import Options, require_repo_dir
 
 __all__ = ["cmd_guard", "register"]
 
@@ -129,9 +129,7 @@ def guard_argv(args: argparse.Namespace) -> list[str]:
 def cmd_guard(args: argparse.Namespace, opts: Options) -> int:
     """Run the guard on ``opts.repo`` and return its exit code."""
     _check_override_args(args.guard_parser, args)
-    if not os.path.isdir(opts.repo):
-        raise InputError(f"--repo {opts.repo} is not a directory",
-                         hint="pass --repo <the repository root>")
+    require_repo_dir(opts)
     # Imported before the chdir, so the import never resolves against
     # the repository under judgement.
     from factory_kit.verification import testguard
