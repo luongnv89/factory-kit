@@ -42,7 +42,7 @@ hint: pass --repo <the repository root>
 
 `factorykit status` also exits 3 for such a repository, because it
 cannot read the manifest there. `factorykit doctor` reports it as a
-failed check and exits 1.
+`manifest` warning and exits 1 only when another check fails.
 
 ## Per command
 
