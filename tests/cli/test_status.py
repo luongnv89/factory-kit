@@ -41,7 +41,7 @@ if str(ROOT) not in sys.path:
 
 from factory_kit.cli import main as cli_main  # noqa: E402
 from factory_kit.cli import style  # noqa: E402
-from factory_kit.cli.commands import status as status_cmd  # noqa: E402
+from factory_kit.cli.commands import _refusal  # noqa: E402
 from factory_kit.cli.options import Options  # noqa: E402
 from factory_kit.config import registration, schema  # noqa: E402
 from factory_kit.durable.store import IntakeStore, work_key_for  # noqa: E402
@@ -262,7 +262,7 @@ class ReadinessHint(unittest.TestCase):
                        verbosity=0, sources=merged)
 
     def test_the_repo_is_always_named_and_quoted(self):
-        command = status_cmd._readiness_command(self.opts())
+        command = _refusal.readiness_command(self.opts())
         self.assertIn("--repo '/w/my repo'", command)
         self.assertEqual(shlex.split(command), [
             "python3", "-m", "factory_kit.setup", "readiness",
@@ -271,7 +271,7 @@ class ReadinessHint(unittest.TestCase):
     def test_a_chosen_profile_goes_before_readiness(self):
         for source in ("flag", "env", "manifest"):
             with self.subTest(source=source):
-                argv = shlex.split(status_cmd._readiness_command(
+                argv = shlex.split(_refusal.readiness_command(
                     self.opts(profile=source)))
                 self.assertEqual(argv[3:6], ["--profile", "ops",
                                              "readiness"])
@@ -280,7 +280,7 @@ class ReadinessHint(unittest.TestCase):
     def test_a_chosen_state_dir_is_passed_with_its_registrations(self):
         for source in ("flag", "env", "manifest"):
             with self.subTest(source=source):
-                argv = shlex.split(status_cmd._readiness_command(
+                argv = shlex.split(_refusal.readiness_command(
                     self.opts(state_dir=source)))
                 self.assertEqual(argv[-4:], [
                     "--state-dir", "/s/ops dir", "--registrations",
@@ -288,9 +288,9 @@ class ReadinessHint(unittest.TestCase):
 
     def test_a_flow_base_refusal_hints_the_same_command(self):
         opts = self.opts(state_dir="flag")
-        self.assertTrue(status_cmd._input_hint(
+        self.assertTrue(_refusal.input_hint(
             sorted(schema.FLOW_BASE_CODES)[0], opts).endswith(
-            status_cmd._readiness_command(opts)))
+            _refusal.readiness_command(opts)))
 
 
 if __name__ == "__main__":
