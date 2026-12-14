@@ -28,7 +28,7 @@ python3 -m factory_kit.setup plan --repo /path/to/project \
 ○ plan written to plan.json (digest <first 12 hex digits>…)
 ```
 
-Exit code `0` means the plan can be applied, and `1` means its `conflicts[]` list names what blocks it. Either way, the project is unchanged.
+Exit code `0` means the plan can be applied, and `1` means its `conflicts[]` list names what blocks it. Either way, the project is unchanged. Every `factorykit` command (`python3 -m factory_kit`) uses one exit-code table, which [docs/cli.md](docs/cli.md) documents.
 
 [Set up a repository](#set-up-a-repository) · [Run the driver](#run-the-driver) · [Configuration](#configuration) · [Beta guide](docs/beta-testing.md) · [Changelog](CHANGELOG.md)
 

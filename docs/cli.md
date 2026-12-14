@@ -20,7 +20,9 @@ went wrong and how to fix it.
 ## Errors on stderr
 
 An exit of 3, 4 or 130 prints an `error:` line on stderr, and for 3
-and 4 usually a `hint:` line. stdout stays empty. A crash prints the
+and 4 usually a `hint:` line. The failure itself prints nothing on
+stdout, but `run watch` keeps the lines of the passes it finished
+before the failure. A crash prints the
 exception's type and message with the hint `re-run with -v for the
 traceback`; with `-v` the traceback is printed too. Under `--format
 json` the lines carry no color codes.
