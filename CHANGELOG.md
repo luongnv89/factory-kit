@@ -87,6 +87,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repair and rollback need `--repo` (or `FACTORYKIT_REPO`) and exit 3
   without it rather than use the working directory.
   `python3 -m factory_kit.setup` prints what it printed before.
+- `factorykit completion bash|zsh|fish` prints a script to source in
+  the selected shell. It completes command names at each level, including
+  the nested `run` and `setup` commands (#186).
 - End-to-end style checks for the `factorykit` command line (#184):
   piped, `--json` and `NO_COLOR`/`--no-color` output has no ESC byte,
   `FORCE_COLOR` styles it, styled output fits 40 columns and piped
