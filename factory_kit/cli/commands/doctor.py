@@ -204,7 +204,7 @@ def check_manifest(opts: Options) -> Check:
     from factory_kit.config.schema import (ConfigError, FlowBaseError,
                                            load_manifest_file)
 
-    from .status import _readiness_command
+    from ._refusal import readiness_command
 
     path = os.path.join(opts.repo, MANIFEST)
     # yamlmini reports a missing file as a ParseError, like any other
@@ -217,7 +217,7 @@ def check_manifest(opts: Options) -> Check:
     except FlowBaseError as exc:
         return _check("manifest", "warn",
                       f"{exc.code}: refresh the cached flow.extends base: "
-                      f"{_readiness_command(opts)}")
+                      f"{readiness_command(opts)}")
     except ConfigError as exc:
         return _check("manifest", "fail", str(exc))
     except Exception as exc:
