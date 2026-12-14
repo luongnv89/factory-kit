@@ -17,7 +17,7 @@ from collections.abc import Callable, Sequence
 from factory_kit import VERSION
 
 from . import exitcodes, options
-from .commands import status
+from .commands import guard, status
 
 __all__ = ["COMMANDS", "build_parser", "main"]
 
@@ -28,7 +28,7 @@ __all__ = ["COMMANDS", "build_parser", "main"]
 #: int it returns (see :class:`~factory_kit.cli.exitcodes.ExitCode`).
 COMMANDS: list[Callable[
     ["argparse._SubParsersAction[argparse.ArgumentParser]",
-     argparse.ArgumentParser], None]] = [status.register]
+     argparse.ArgumentParser], None]] = [status.register, guard.register]
 
 
 def build_parser() -> argparse.ArgumentParser:

@@ -31,6 +31,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the stuck items, tab-separated records when piped, and with
   `--format json` the same payload as `python3 -m factory_kit.run status
   --json`. `python3 -m factory_kit.run` keeps its output.
+- `factorykit guard` (#181) runs the test guard on `--repo` with the
+  guard's flags (`--base`, `--head`, `--pr`, `--head-repo`,
+  `--head-ref`, `--workflow`; the guard's `--repo OWNER/NAME` is
+  `--github-repo`), and passes its JSON verdict and exit code through:
+  0 passed or overridden, 1 findings, 2 usage, 3 input error (no valid
+  base `.factory-kit.yml`, or a bad option), 4 unable, 130
+  interrupted. `python3 -m factory_kit.verification.testguard` is
+  unchanged. To judge an untrusted checkout, run `python3 -P -m
+  factory_kit guard` with the kit on `PYTHONPATH`, or launch it from
+  outside the checkout; it does not replace the `Test guard` workflow
+  step.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts
