@@ -8,9 +8,9 @@ entry point, ``python3 -m factory_kit.setup``, is unchanged.
 
 The global options replace setup's own: ``--repo`` is the repository,
 ``--profile`` the operator profile and ``--state-dir`` the state directory.
-``setup-state.json``, ``registrations.json``, ``intake.db`` (when present) and the
-flow.extends base cache all live in that state directory, where
-``factorykit status`` reads them; ``--state``, ``--registrations`` and
+``setup-state.json``, ``registrations.json``, ``intake.db`` (when present,
+and never the profile's) and the flow.extends base cache all live in that
+state directory, where ``factorykit status`` reads them; ``--state``, ``--registrations`` and
 ``--intake-db`` still override one file each.
 
 The commands that write to the repository or the setup state (apply,
@@ -101,6 +101,8 @@ def _namespace(args: argparse.Namespace, opts: Options, *,
     intake = state_dir / "intake.db"
     ns.intake_db = getattr(args, "intake_db", None) or \
         (str(intake) if intake.is_file() else None)
+    # Never the profile's intake.db, which the old entry point falls back to.
+    ns.intake_fallback = False
     return ns
 
 

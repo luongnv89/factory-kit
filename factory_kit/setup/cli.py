@@ -342,9 +342,13 @@ def run_readiness(args, note):
 
 
 def _intake_store(args):
-    """Open the durable intake store when a path resolves, else None."""
-    path = getattr(args, "intake_db", None)
-    if not path:
+    """Open the durable intake store when a path resolves, else None.
+
+    Without ``intake_db`` the profile's ``intake.db`` is used when it
+    exists, unless ``args.intake_fallback`` is false: ``factorykit setup``
+    keeps every setup file under its own state directory."""
+    path = getattr(args, "intake_db", None) or None
+    if path is None and getattr(args, "intake_fallback", True):
         candidate = profile_state_dir(args.profile) / "intake.db"
         path = str(candidate) if candidate.is_file() else None
     if path is None:

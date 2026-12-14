@@ -291,6 +291,34 @@ class SetupCommand(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("ownership_state", json.loads(out.getvalue()))
 
+    def profile_intake(self):
+        """An intake store under the (patched) profile; its path and bytes."""
+        from factory_kit.durable.store import IntakeStore
+        path = self.home / "factory-kit" / "intake.db"
+        path.parent.mkdir(parents=True)
+        IntakeStore(str(path)).close()
+        return path, path.read_bytes()
+
+    def test_a_state_dir_never_opens_the_profile_intake_store(self):
+        self.applied()
+        path, before = self.profile_intake()
+        real = setup_cli.IntakeStore
+        with mock.patch.object(setup_cli, "IntakeStore",
+                               side_effect=real) as opened:
+            code, text, err = self.factorykit("uninstall", "--json")
+        self.assertEqual(code, 0, err)
+        json.loads(text)
+        self.assertNotIn(mock.call(str(path)), opened.call_args_list)
+        self.assertEqual(opened.call_count, 0)
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_the_old_entry_point_still_falls_back_to_the_profile(self):
+        path, _ = self.profile_intake()
+        args = argparse.Namespace(profile="default", intake_db=None)
+        with mock.patch.object(setup_cli, "IntakeStore") as opened:
+            setup_cli._intake_store(args)
+        opened.assert_called_once_with(str(path))
+
     # -- the next step ----------------------------------------------------
 
     def test_the_plan_box_names_the_factorykit_next_step(self):
