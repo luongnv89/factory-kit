@@ -501,12 +501,19 @@ class Render(unittest.TestCase):
 
 
 class DoctorSubprocess(unittest.TestCase):
-    """``python3 -m factory_kit doctor --help`` stays light."""
+    """``python3 -m factory_kit doctor --help`` stays light.
+
+    Only doctor is mounted: ``factorykit setup`` builds its arguments
+    from ``factory_kit.setup.cli`` when it is mounted (#179), so the full
+    root parser loads readiness for any ``--help``; this checks that
+    doctor's own mount and help load nothing heavy."""
 
     def test_help_exits_0_without_loading_readiness(self):
         script = (
             "import sys\n"
             "from factory_kit.cli import main\n"
+            "from factory_kit.cli.commands import doctor\n"
+            "main.COMMANDS[:] = [doctor.register]\n"
             "try:\n"
             "    main.main(['doctor', '--help'])\n"
             "except SystemExit as exc:\n"

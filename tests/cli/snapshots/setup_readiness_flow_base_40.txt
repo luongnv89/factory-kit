@@ -1,0 +1,28 @@
+╭─┐setup readiness┌────────────────────╮
+│ verdict not-ready; dispatch denied   │
+│ project R_TEST0001; registration     │
+│ no-store                             │
+│ checked                              │
+│ 2026-12-14T03:00:54.139+00:00;       │
+│ canary scan clean                    │
+│ versions: kit 0.2.0b1, schema -,     │
+│ runtime -, hermes -                  │
+├──────────────────────────────────────┤
+│ checks                               │
+│ check:  ✗ flow-base                  │
+│ status: blocked                      │
+│ detail: could not fetch the base flo │
+│         w acme/flows:base.yml: gh: H │
+│         TTP 404                      │
+├──────────────────────────────────────┤
+│ blockers                             │
+│ code:   flow-base-missing            │
+│ detail: could not fetch the base flo │
+│         w acme/flows:base.yml: gh: H │
+│         TTP 404                      │
+│ remedy: re-run factory-setup readine │
+│         ss with access to the flow.e │
+│         xtends source repository so  │
+│         the pinned base flow is fetc │
+│         hed into the state directory │
+╰─┘blockers: flow-base-missing└────────╯

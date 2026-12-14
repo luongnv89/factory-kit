@@ -1,0 +1,31 @@
+╭─┐setup readiness┌────────────────────────────────────────────────────────────╮
+│ verdict not-ready; dispatch denied                                           │
+│ project R_TEST0001; registration not-ready                                   │
+│ checked 2026-12-14T03:00:53.632+00:00; canary scan clean                     │
+│ versions: kit 0.2.0b1, schema 1, runtime hermes-kanban, hermes 0.21.5, 1     │
+│ skill pins                                                                   │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ checks                                                                       │
+│ check                    status   detail                                     │
+│ ● executable             pass     hermes 0.21.5                              │
+│ ● hermes-version         pass     >= 0.21.5                                  │
+│ ● runtime                pass     hermes-kanban                              │
+│ ● host                   pass     Darwin/arm64 python 3.14.7                 │
+│ ● schema-version         pass     factory_kit schema 1; kit 0.2.0b1          │
+│ ● kanban-interface       pass     start/liveness/result verbs + webhook      │
+│ ● cancellation           pass     block/reclaim available                    │
+│ ✗ model                  blocked  implementation: endpoint unreachable; rev… │
+│ ● skill-versions         pass     1 approved pin(s) satisfied                │
+│ ● automation-owner       pass     factory is the sole automation owner       │
+│ ● base-protection        pass     checks enforced on up-to-date base         │
+│ ● verification-contract  pass     1 manifest context(s) covered              │
+│ ● worker-profiles        pass     no worker profiles declared                │
+│ ● worker-skills          pass     1 approved skill(s) loadable in 0 profile… │
+│ ● preview-provider       pass     vercel project linked                      │
+│ ● transport              pass     telegram adapter + supervised gateway      │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ blockers                                                                     │
+│ code               detail                       remedy                       │
+│ model-unavailable  role implementation: endpo…  restore the model endpoint … │
+│ model-unavailable  role review: endpoint http…  restore the model endpoint … │
+╰─┘blockers: model-unavailable└────────────────────────────────────────────────╯

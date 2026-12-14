@@ -1,0 +1,29 @@
+╭─┐setup status┌───────────────────────────────────────────╮
+│ project R_TEST0001                                       │
+│ 1 owned files, 3 remote effects, 1 applied plans         │
+│ 1 migrations, 0 open; 4 events                           │
+├──────────────────────────────────────────────────────────┤
+│ owned files                                              │
+│ path              state          sha256                  │
+│ .factory-kit.yml  user-modified  d6c0a92bea98            │
+│ hidden: kind · all fields: --format json                 │
+├──────────────────────────────────────────────────────────┤
+│ remote effects                                           │
+│ effect                        action     status          │
+│ dependency:approved-skill-p…  pin        recorded-intent │
+│ dependency:approved-skill-p…  repin      recorded-intent │
+│ webhook:intake-events         subscribe  recorded-intent │
+│ hidden: kind, recorded · all fields: --format json       │
+├──────────────────────────────────────────────────────────┤
+│ migrations                                               │
+│ migration                 stage     by                   │
+│ upgrade-07bb5a00c2492441  complete  op-1                 │
+│ hidden: updated · all fields: --format json              │
+├──────────────────────────────────────────────────────────┤
+│ events                                                   │
+│ at                             event           result    │
+│ 2026-12-14T03:00:53.529+00:00  setup_applied   applied   │
+│ 2026-12-14T03:00:53.633+00:00  setup_checked   not-ready │
+│ 2026-12-14T03:00:53.742+00:00  setup_checked   ready     │
+│ 2026-12-14T03:00:53.928+00:00  setup_upgraded  -         │
+╰─┘open migrations: none└──────────────────────────────────╯

@@ -1,0 +1,34 @@
+{
+  "blocker_codes": [
+    "flow-base-missing"
+  ],
+  "blockers": [
+    {
+      "code": "flow-base-missing",
+      "detail": "could not fetch the base flow acme/flows:base.yml: gh: HTTP 404",
+      "remediation": "re-run factory-setup readiness with access to the flow.extends source repository so the pinned base flow is fetched into the state directory"
+    }
+  ],
+  "canary_scan": "clean",
+  "checked_at": "2026-12-14T03:00:54.139+00:00",
+  "dispatch": "denied",
+  "dispatched": false,
+  "duration_ms": 0,
+  "event": "setup_checked",
+  "prerequisite_outcomes": [
+    {
+      "detail": "could not fetch the base flow acme/flows:base.yml: gh: HTTP 404",
+      "name": "flow-base",
+      "status": "blocked"
+    }
+  ],
+  "project_id": "R_TEST0001",
+  "registration": {
+    "status": "no-store"
+  },
+  "setup_enabled": false,
+  "verdict": "not-ready",
+  "version_set": {
+    "kit": "0.2.0b1"
+  }
+}

@@ -1,0 +1,60 @@
+setup plan
+appliable no; digest
+4b08428e7d40
+manifest /work/bad.yml
+0 entries, 1 conflicts,
+1 findings; 5 files
+preserved
+
+entries
+none
+
+conflicts
+source: manifest-validat
+        ion
+detail: candidate .facto
+        ry-kit.yml faile
+        d validation: fa
+        ctory_kit: incom
+        patible schema v
+        ersion 99 — supp
+        orted: [1, 2]; i
+        dentity: require
+        d configuration
+        group; registrat
+        ion: required co
+        nfiguration grou
+        p; authorization
+        : required confi
+        guration group;
+        runtime: require
+        d configuration
+        group; skills: r
+        equired configur
+        ation group; ver
+        ification: requi
+        red configuratio
+        n group; evidenc
+        e: required conf
+        iguration group;
+         endpoint: requi
+        red configuratio
+        n group
+
+findings
+source: ci
+detail: 1 existing CI wo
+        rkflow(s) stay a
+        uthoritative — s
+        etup adds no wor
+        kflow edits
+
+next
+save: factorykit setup
+plan --repo /work/repo
+--out <file>
+accept: factorykit setup
+apply --repo /work/repo
+--plan <file>
+--accepted-by <you>
+not appliable: 1 confli…

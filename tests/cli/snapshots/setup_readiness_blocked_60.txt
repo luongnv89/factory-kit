@@ -1,0 +1,33 @@
+╭─┐setup readiness┌────────────────────────────────────────╮
+│ verdict not-ready; dispatch denied                       │
+│ project R_TEST0001; registration not-ready               │
+│ checked 2026-12-14T03:00:53.632+00:00; canary scan clean │
+│ versions: kit 0.2.0b1, schema 1, runtime hermes-kanban,  │
+│ hermes 0.21.5, 1 skill pins                              │
+├──────────────────────────────────────────────────────────┤
+│ checks                                                   │
+│ check                    status                          │
+│ ● executable             pass                            │
+│ ● hermes-version         pass                            │
+│ ● runtime                pass                            │
+│ ● host                   pass                            │
+│ ● schema-version         pass                            │
+│ ● kanban-interface       pass                            │
+│ ● cancellation           pass                            │
+│ ✗ model                  blocked                         │
+│ ● skill-versions         pass                            │
+│ ● automation-owner       pass                            │
+│ ● base-protection        pass                            │
+│ ● verification-contract  pass                            │
+│ ● worker-profiles        pass                            │
+│ ● worker-skills          pass                            │
+│ ● preview-provider       pass                            │
+│ ● transport              pass                            │
+│ hidden: detail · all fields: --format json               │
+├──────────────────────────────────────────────────────────┤
+│ blockers                                                 │
+│ code               detail                                │
+│ model-unavailable  role implementation: endpoint http:/… │
+│ model-unavailable  role review: endpoint http://100.64.… │
+│ hidden: remedy · all fields: --format json               │
+╰─┘blockers: model-unavailable└────────────────────────────╯

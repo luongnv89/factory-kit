@@ -1,0 +1,14 @@
+╭─┐setup readiness┌────────────────────────────────────────────────────────────╮
+│ verdict not-ready; dispatch denied                                           │
+│ project R_TEST0001; registration no-store                                    │
+│ checked 2026-12-14T03:00:54.139+00:00; canary scan clean                     │
+│ versions: kit 0.2.0b1, schema -, runtime -, hermes -                         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ checks                                                                       │
+│ check        status   detail                                                 │
+│ ✗ flow-base  blocked  could not fetch the base flow acme/flows:base.yml: gh… │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ blockers                                                                     │
+│ code               detail                       remedy                       │
+│ flow-base-missing  could not fetch the base f…  re-run factory-setup readin… │
+╰─┘blockers: flow-base-missing└────────────────────────────────────────────────╯

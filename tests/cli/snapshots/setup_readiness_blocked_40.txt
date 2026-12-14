@@ -1,0 +1,102 @@
+╭─┐setup readiness┌────────────────────╮
+│ verdict not-ready; dispatch denied   │
+│ project R_TEST0001; registration     │
+│ not-ready                            │
+│ checked                              │
+│ 2026-12-14T03:00:53.632+00:00;       │
+│ canary scan clean                    │
+│ versions: kit 0.2.0b1, schema 1,     │
+│ runtime hermes-kanban, hermes        │
+│ 0.21.5, 1 skill pins                 │
+├──────────────────────────────────────┤
+│ checks                               │
+│ check:  ● executable                 │
+│ status: pass                         │
+│ detail: hermes 0.21.5                │
+├──────────────────────────────────────┤
+│ check:  ● hermes-version             │
+│ status: pass                         │
+│ detail: >= 0.21.5                    │
+├──────────────────────────────────────┤
+│ check:  ● runtime                    │
+│ status: pass                         │
+│ detail: hermes-kanban                │
+├──────────────────────────────────────┤
+│ check:  ● host                       │
+│ status: pass                         │
+│ detail: Darwin/arm64 python 3.14.7   │
+├──────────────────────────────────────┤
+│ check:  ● schema-version             │
+│ status: pass                         │
+│ detail: factory_kit schema 1; kit 0. │
+│         2.0b1                        │
+├──────────────────────────────────────┤
+│ check:  ● kanban-interface           │
+│ status: pass                         │
+│ detail: start/liveness/result verbs  │
+│         + webhook                    │
+├──────────────────────────────────────┤
+│ check:  ● cancellation               │
+│ status: pass                         │
+│ detail: block/reclaim available      │
+├──────────────────────────────────────┤
+│ check:  ✗ model                      │
+│ status: blocked                      │
+│ detail: implementation: endpoint unr │
+│         eachable; review: endpoint u │
+│         nreachable                   │
+├──────────────────────────────────────┤
+│ check:  ● skill-versions             │
+│ status: pass                         │
+│ detail: 1 approved pin(s) satisfied  │
+├──────────────────────────────────────┤
+│ check:  ● automation-owner           │
+│ status: pass                         │
+│ detail: factory is the sole automati │
+│         on owner                     │
+├──────────────────────────────────────┤
+│ check:  ● base-protection            │
+│ status: pass                         │
+│ detail: checks enforced on up-to-dat │
+│         e base                       │
+├──────────────────────────────────────┤
+│ check:  ● verification-contract      │
+│ status: pass                         │
+│ detail: 1 manifest context(s) covere │
+│         d                            │
+├──────────────────────────────────────┤
+│ check:  ● worker-profiles            │
+│ status: pass                         │
+│ detail: no worker profiles declared  │
+├──────────────────────────────────────┤
+│ check:  ● worker-skills              │
+│ status: pass                         │
+│ detail: 1 approved skill(s) loadable │
+│          in 0 profile(s)             │
+├──────────────────────────────────────┤
+│ check:  ● preview-provider           │
+│ status: pass                         │
+│ detail: vercel project linked        │
+├──────────────────────────────────────┤
+│ check:  ● transport                  │
+│ status: pass                         │
+│ detail: telegram adapter + supervise │
+│         d gateway                    │
+├──────────────────────────────────────┤
+│ blockers                             │
+│ code:   model-unavailable            │
+│ detail: role implementation: endpoin │
+│         t http://100.64.0.1:8001/v1  │
+│         unreachable (TimeoutError)   │
+│ remedy: restore the model endpoint o │
+│         r choose an available config │
+│         ured model per role          │
+├──────────────────────────────────────┤
+│ code:   model-unavailable            │
+│ detail: role review: endpoint http:/ │
+│         /100.64.0.1:8001/v1 unreacha │
+│         ble (TimeoutError)           │
+│ remedy: restore the model endpoint o │
+│         r choose an available config │
+│         ured model per role          │
+╰─┘blockers: model-unavailable└────────╯

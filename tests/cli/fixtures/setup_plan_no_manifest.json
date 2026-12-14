@@ -1,0 +1,89 @@
+{
+  "acceptance": null,
+  "appliable": false,
+  "conflicts": [],
+  "entries": [],
+  "findings": [
+    {
+      "detail": "1 existing CI workflow(s) stay authoritative \u2014 setup adds no workflow edits",
+      "source": "ci"
+    }
+  ],
+  "generated_at": "2026-12-14T03:00:53.328+00:00",
+  "inventory": {
+    "automation_files": [],
+    "ci_workflows": [
+      ".github/workflows/ci.yml"
+    ],
+    "developer_work": {
+      "dirty": [
+        {
+          "path": "app.py",
+          "status": "M"
+        }
+      ],
+      "git_available": true,
+      "untracked": [
+        {
+          "path": "scratch-notes.txt",
+          "status": "??"
+        }
+      ]
+    },
+    "existing_manifest": false,
+    "gitissue_groups": [
+      "issue",
+      "platform",
+      "resolve",
+      "security"
+    ],
+    "integration_mapping": {
+      "note": "ownership mapping needs a valid manifest"
+    }
+  },
+  "manifest": {
+    "effective": null,
+    "sha256": null,
+    "source": null
+  },
+  "notes": [
+    "no .factory-kit.yml manifest supplied or present \u2014 the plan is reviewable but not appliable until the operator prepares one"
+  ],
+  "plan_digest": "6db6d44b45d0ec9122ac722bb055133404c3593ea500b0f3d9a36aaf164eb311",
+  "plan_version": 1,
+  "preserved": [
+    {
+      "path": ".gitissue.yml",
+      "sha256": "f458ab383061b02b558944c2812ddf029e07adb94c10530d29b8d1bafb49c4c5",
+      "size": 169
+    },
+    {
+      "path": "README.md",
+      "sha256": "b5efb89e352daf8f511eda5c91259d5b9abed7640a05a240866ae8ba6763b675",
+      "size": 18
+    },
+    {
+      "path": "app.py",
+      "sha256": "e10f63b84a1db96ce6bf1760b2a7175257aa7377e822debcdfacdc0564c99d08",
+      "size": 48
+    },
+    {
+      "path": "scratch-notes.txt",
+      "sha256": "dbde5650045f7511918cc3e4f97b00aacc382ccfe3c96dbb6b2599b0184e5f1e",
+      "size": 54
+    },
+    {
+      "path": ".github/workflows/ci.yml",
+      "sha256": "81655417ead921656871f8c9c493d97f4e224dea9744816e79b6db19fbfe2d9b",
+      "size": 124
+    }
+  ],
+  "preserved_truncated": false,
+  "repo_root": "/work/repo",
+  "review_hint": "review entries[] \u2014 every proposed byte is inline; accept with `python3 -m factory_kit.setup apply --plan <file> --accepted-by <you>`",
+  "scheduler_entries": [],
+  "secret_hygiene": {
+    "canaries": 0,
+    "clean": true
+  }
+}

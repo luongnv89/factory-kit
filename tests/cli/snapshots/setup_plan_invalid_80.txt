@@ -1,0 +1,21 @@
+╭─┐setup plan┌─────────────────────────────────────────────────────────────────╮
+│ appliable no; digest 4b08428e7d40                                            │
+│ manifest /work/bad.yml                                                       │
+│ 0 entries, 1 conflicts, 1 findings; 5 files preserved                        │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ entries                                                                      │
+│ none                                                                         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ conflicts                                                                    │
+│ source               detail                                                  │
+│ manifest-validation  candidate .factory-kit.yml failed validation: factory_… │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ findings                                                                     │
+│ source  detail                                                               │
+│ ci      1 existing CI workflow(s) stay authoritative — setup adds no workfl… │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ next                                                                         │
+│ save: factorykit setup plan --repo /work/repo --out <file>                   │
+│ accept: factorykit setup apply --repo /work/repo --plan <file> --accepted-by │
+│ <you>                                                                        │
+╰─┘not appliable: 1 conflicts└─────────────────────────────────────────────────╯

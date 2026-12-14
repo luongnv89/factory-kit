@@ -70,6 +70,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `--format json`. `run tick` and `run watch` write the driver's
   log to stderr, so stdout holds only results; a held run lock exits 1
   with an `error:` line. `python3 -m factory_kit.run` keeps its output.
+- `factorykit setup` (#179) mounts the ten setup commands (plan, apply,
+  readiness, status, uninstall, remove, upgrade, migrate, repair,
+  rollback) under the `factorykit` global options. `setup-state.json`,
+  `registrations.json`, `intake.db` and the flow.extends base cache
+  live in the `--state-dir` that `factorykit status` reads; `--state`,
+  `--registrations` and `--intake-db` still override one file each.
+  plan, readiness and status draw a box on a terminal and tab-separated
+  records when piped; every command prints the same JSON as
+  `python3 -m factory_kit.setup` with `--format json`. After plan,
+  uninstall and upgrade the next step is a `factorykit` command naming
+  the repo and state directory. apply, readiness, remove, migrate,
+  repair and rollback need `--repo` (or `FACTORYKIT_REPO`) and exit 2
+  without it rather than use the working directory.
+  `python3 -m factory_kit.setup` prints what it printed before.
 - Deterministic lane scorers (#160). `factory_kit.diagnostics.scorers`
   grades each finished lane from rows and events the store already
   holds, with no model call. Efficiency reads implementation attempts
