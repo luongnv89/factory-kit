@@ -1,27 +1,31 @@
-"""The local-only dashboard server of ``factorykit serve`` (issue #214).
+"""The local-only dashboard server of ``factorykit serve``.
 
-A read-only, loopback-only projection of the status observation and
-task board: a :class:`http.server.ThreadingHTTPServer` bound to ``127.0.0.1`` that
-serves exactly five static assets (``/``, ``/dashboard.js``,
-``/dashboard.css``, ``/tasks.js`` and ``/tasks.css``) out of the package
-and two JSON endpoints, ``/api/v1/status`` and ``/api/v1/tasks``.
-A request without exactly one ``Host`` header
-naming this server's own authority (the port omitted only when it is
-the canonical 80), a foreign or duplicate ``Origin``, or a cross-site
-``Sec-Fetch-Site`` is refused; any method other than GET is 405, any
-other path 404, and error bodies are a generic word, never the failing
-detail. No CORS headers are ever emitted.
+A read-only, loopback-only projection of the status observation, its
+safe task-board projection and the repository's local git state: a
+:class:`http.server.ThreadingHTTPServer` bound to ``127.0.0.1`` that
+serves exactly seven static assets (``/``, ``/dashboard.js``,
+``/dashboard.css``, ``/tasks.js``, ``/tasks.css``, ``/git.js`` and
+``/git.css``) out of the package and three JSON endpoints,
+``/api/v1/status``, ``/api/v1/tasks`` and ``/api/v1/git``. A request
+without exactly one ``Host`` header naming this server's own authority
+(the port omitted only when it is the canonical 80), a foreign or
+duplicate ``Origin``, or a cross-site ``Sec-Fetch-Site`` is refused;
+any method other than GET is 405, any other path 404, and error bodies
+are a generic word, never the failing detail. No CORS headers are ever
+emitted.
 
-Both JSON endpoints require exactly one ``Authorization: Bearer`` of
-the per-run access code, compared in constant time on bytes. The code
-never appears in a URL, a log or a response. The status answer is the
+All API endpoints require exactly one ``Authorization: Bearer`` of the
+per-run access code, compared in constant time on bytes. The code never
+appears in a URL, a log or a response. The status answer is the
 count-only reduction of :func:`reduced` — never an item, never a field
-of one; the tasks answer is the caller's explicitly safe projection. A
-failing observation is a generic 503. Every response carries
-``Cache-Control: no-store``, ``X-Content-Type-Options: nosniff`` and a
-content security policy limited to ``'self'`` with no form action and
-no framing. The server writes no access log and resolves no names:
-:class:`_LoopbackServer` binds without the stdlib's hostname lookup.
+of one; the tasks answer is the caller's explicitly safe projection;
+the git answer is the shallow, redacted snapshot of
+:func:`factory_kit.cli.git_view.snapshot`. A failing observation is a
+generic 503. Every response carries ``Cache-Control: no-store``,
+``X-Content-Type-Options: nosniff`` and a content security policy
+limited to ``'self'`` with no form action and no framing. The server
+writes no access log and resolves no names: :class:`_LoopbackServer`
+binds without the stdlib's hostname lookup.
 """
 
 import json
@@ -32,6 +36,7 @@ from pathlib import Path
 from socketserver import TCPServer
 from typing import cast
 
+from factory_kit.cli import git_view
 from factory_kit.config.flow import STAGES
 from factory_kit.diagnostics.views import DONE_BUCKETS, HELD_BUCKETS
 
@@ -43,6 +48,8 @@ _STATIC = {
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
     "/tasks.css": ("tasks.css", "text/css; charset=utf-8"),
+    "/git.js": ("git.js", "text/javascript; charset=utf-8"),
+    "/git.css": ("git.css", "text/css; charset=utf-8"),
 }
 
 _ASSET_ROOT = Path(__file__).with_name("static")
@@ -96,6 +103,7 @@ class _LoopbackServer(ThreadingHTTPServer):
 
 def make_server(port: int, access_code: str,
                 observe: Callable[[], dict], *,
+                repo: str | None = None,
                 tasks: Callable[[], dict] | None = None
                 ) -> ThreadingHTTPServer:
     """A loopback dashboard server bound to ``127.0.0.1:port`` (port 0
@@ -103,8 +111,9 @@ def make_server(port: int, access_code: str,
 
     ``observe`` is called afresh for every authorized ``/api/v1/status``
     request and ``tasks`` for every authorized ``/api/v1/tasks`` request;
-    their exceptions become a generic 503, as does a tasks request when
-    no tasks projection is configured.
+    ``repo`` is the explicit repository for ``/api/v1/git`` and is never
+    replaced by the server's working directory. Their exceptions become
+    a generic 503.
     """
     key = access_code.encode("utf-8")
 
@@ -164,17 +173,21 @@ def make_server(port: int, access_code: str,
                 body = (_ASSET_ROOT / name).read_bytes()
                 self._send(200, body, content_type)
                 return
-            if self.path in ("/api/v1/status", "/api/v1/tasks"):
+            if self.path in ("/api/v1/status", "/api/v1/tasks",
+                             "/api/v1/git"):
                 if not self._authorized():
                     self._deny(401)
                     return
-                if self.path == "/api/v1/tasks" and tasks is None:
-                    self._deny(503)
-                    return
                 try:
-                    payload = tasks() if self.path == "/api/v1/tasks" \
-                        and tasks is not None else reduced(observe())
-                    body = json.dumps(payload, sort_keys=True).encode("utf-8")
+                    if self.path == "/api/v1/status":
+                        data = reduced(observe())
+                    elif self.path == "/api/v1/tasks" and tasks is not None:
+                        data = tasks()
+                    elif self.path == "/api/v1/git" and repo is not None:
+                        data = git_view.snapshot(repo)
+                    else:
+                        raise ValueError("no provider configured")
+                    body = json.dumps(data, sort_keys=True).encode("utf-8")
                 except Exception:
                     self._deny(503)
                     return

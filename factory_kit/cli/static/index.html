@@ -6,6 +6,7 @@
 <title>factorykit dashboard</title>
 <link rel="stylesheet" href="/dashboard.css">
 <link rel="stylesheet" href="/tasks.css">
+<link rel="stylesheet" href="/git.css">
 </head>
 <body>
 <main>
@@ -25,10 +26,12 @@
   </form>
 
   <section id="board" hidden>
-    <div class="row spread">
-      <h2>Stages</h2>
+    <div class="row spread boardbar">
+      <span class="hint">local snapshot</span>
       <button id="refresh" type="button">Refresh</button>
     </div>
+    <section id="git" aria-label="Git"></section>
+    <h2>Stages</h2>
     <table id="ledger">
       <thead><tr><th scope="col">stage</th><th scope="col">count</th></tr></thead>
       <tbody id="rows"></tbody>
@@ -52,6 +55,7 @@
   <button id="retry" type="button" hidden>Retry</button>
 </main>
 <script src="/tasks.js"></script>
+<script src="/git.js"></script>
 <script src="/dashboard.js"></script>
 </body>
 </html>

@@ -134,7 +134,7 @@
     hosted.textContent = "hosted data: " + (data.hosted || "unknown");
   }
 
-  window.loadTasks = function (code) {
+  window.loadTasks = function (code, locked) {
     if (!code) {
       requestSeq += 1;
       clearTasks();
@@ -143,7 +143,7 @@
     }
     var mine = ++requestSeq;
     setNote("");
-    fetch("/api/v1/tasks", {
+    return fetch("/api/v1/tasks", {
       method: "GET",
       headers: { "Authorization": "Bearer " + code }
     }).then(function (res) {
@@ -151,8 +151,7 @@
         return null;
       }
       if (res.status === 401) {
-        clearTasks();
-        setNote("Tasks locked. Enter the access code again.");
+        locked();
         return null;
       }
       if (!res.ok) {

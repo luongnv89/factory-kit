@@ -1,18 +1,20 @@
-"""``factorykit serve`` (issues #214 and #216).
+"""``factorykit serve`` (issues #214, #215 and #216).
 
 A loopback-only read-only dashboard over the same local observation as
-:mod:`factory_kit.cli.commands.status`, plus its safe task-board
-projection — never a remote call, never a driver. The server of
-:mod:`factory_kit.cli.dashboard` binds ``127.0.0.1`` only; ``--port`` picks the port (0, the default, a free
-one). There is no host option.
+:mod:`factory_kit.cli.commands.status`, its safe task-board projection
+and a shallow redacted snapshot of the selected repository's local git
+state — never a remote call, never a driver. The server of
+:mod:`factory_kit.cli.dashboard` binds ``127.0.0.1`` only; ``--port``
+picks the port (0, the default, a free one). There is no host option.
 
 Every run mints a fresh access code and writes it to a
 ``tempfile.NamedTemporaryFile`` (mode 0600) whose path is printed next
 to the URL. Ctrl+C and SIGTERM both exit 130 through the shared table
 and delete the code file. The startup observation is the usual one: a
 refusal maps through :func:`factory_kit.cli.commands._refusal.refused`
-exactly like ``factorykit status``; once serving, every authorized API
-request observes afresh.
+exactly like ``factorykit status``; once serving, every authorized
+status or tasks request observes afresh and every authorized git
+request takes a fresh local snapshot.
 """
 
 import argparse
@@ -75,7 +77,7 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
     code = dashboard.new_access_code()
     try:
         server = dashboard.make_server(
-            args.port, code, observe,
+            args.port, code, observe, repo=opts.repo,
             tasks=lambda: observe(projection=task_view))
     except OSError as exc:
         raise UnableError(
