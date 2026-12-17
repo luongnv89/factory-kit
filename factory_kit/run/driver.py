@@ -52,6 +52,7 @@ from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
 from factory_kit.execution import findings as _findings
+from factory_kit.execution.local import is_local_authority
 from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
@@ -426,7 +427,8 @@ class Driver:
             if not self._driver_owned(row):
                 continue
             work = self.store.get_work(row["work_key"])
-            if work is not None and work["state"] == "active":
+            if work is not None and work["state"] == "active" and \
+                    not is_local_authority(work.get("authority_key")):
                 out.append(row)
         return out
 
@@ -454,7 +456,8 @@ class Driver:
 
     def _drive(self, work_key, report):
         work = self.store.get_work(work_key)
-        if work is None or work["state"] != "active":
+        if work is None or work["state"] != "active" or \
+                is_local_authority(work.get("authority_key")):
             return
         stages = report["stages"].setdefault(work_key, [])
         try:
