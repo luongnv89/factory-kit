@@ -40,6 +40,7 @@ call GitHub:
 | `missing-worker-profile` | a role's Hermes profile directory does not exist |
 | `pages-not-configured` | `github-pages` provider, but Pages does not serve `gh-pages` at `/` ([github-pages-preview.md](github-pages-preview.md)) |
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
+| `unsupported-harness` | The default or a role lacks a registered harness or required capability, or roles select different workers. Check [harness selection](harness-selection.md); the live driver shares one Hermes worker. |
 | `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
 | `checkout-state-error` | checkout state ownership is ambiguous or unsafe (for example legacy state plus an independent binding, a corrupt binding, or broken `.git` metadata); choose the owner and pass `--state-dir` explicitly |
 | `status-state-unreadable` | `status` only: the durable intake store cannot be opened or read cleanly; no repair or schema write is attempted |
