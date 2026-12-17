@@ -12,6 +12,7 @@ arguments without running the command.
 |---|---|
 | `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest. |
 | `factorykit status` | Show the read-only flow dashboard, including checks and stuck work. |
+| `factorykit init --local` | Prepare checkout-aware local observation without enabling execution. |
 | `factorykit serve` | Serve the read-only flow dashboard in a browser, loopback only. |
 | `factorykit guard --base BASE --head HEAD` | Check a revision range for weakened tests using the base revision's [test guard policy](recipes/test-guard.md). |
 | `factorykit setup` | Inspect and configure a repository or manage its registration. |
@@ -101,8 +102,10 @@ independent copy. Selection is deliberately conservative:
    the binding only after the reviewed plan validates; `setup readiness`
    publishes it before recording the readiness ledger; `run tick` and
    `run watch` publish it before taking `run.lock` and pin the same
-   directory for the driver. Status, doctor, plan, uninstall, upgrade,
-   rollback and operator queries never initialize it.
+   directory for the driver. `init --local` publishes it after the
+   read-only observation succeeds, but writes no durable store files.
+   Status, serve, doctor, plan, uninstall, upgrade, rollback and operator
+   queries never initialize it.
 
 Storage is never migrated or deleted. A valid binding plus legacy evidence,
 a corrupt or symlinked binding, a binding written for another XDG root,
@@ -165,6 +168,37 @@ cannot read the manifest there. `factorykit doctor` reports it as a
 
 ## Per command
 
+### `factorykit init --local`
+
+`factorykit init --local` prepares a git checkout for local observation.
+It first performs the same read-only observation as `factorykit status`.
+For a checkout with no legacy or explicit state owner, it then publishes
+the checkout-aware state binding and creates only the empty state
+directory, so later read-only commands consistently reopen the same owner.
+It does not write `.factory-kit.yml`, create `intake.db`, install hooks or
+workflows, enable execution, create account artifacts or make a network
+call. Existing explicit, manifest-selected and legacy state directories
+are reused in place and are not written.
+
+```text
+$ factorykit init --local --repo /path/to/project
+Local observation only; this command does not enable execution.
+State directory: /home/you/.local/state/factory-kit/checkouts/default-…/…
+Reopen the dashboard with: factorykit serve --repo /path/to/project
+Stop the dashboard with Ctrl+C. Execution and hosted writes each require a separate explicit approval.
+```
+
+`--local` is required: it is the affirmative observation-only form. The
+printed serve command includes `--profile` or `--state-dir` when either
+was explicitly supplied through a flag or environment variable. With
+`--format json`, the same answer is an object with `observation_only`,
+`state_dir`, `state_owner`, `serve`, `stop`, `execution` and
+`hosted_writes` fields. Initialization is not execution: starting the
+live driver and every hosted write remain separate explicit operator
+approvals. The command exits 3 when the repository is not a readable git
+checkout or checkout state ownership is malformed or ambiguous, and it
+fails closed instead of guessing.
+
 ### `factorykit run`
 
 - 3: `--repo` is not a directory, or the repository has no valid
@@ -226,6 +260,7 @@ makes no remote call and builds no driver.
 $ factorykit serve
 http://127.0.0.1:51234/
 Access code file: /tmp/factorykit-xxxxxxxx.txt
+Stop with Ctrl+C; re-run this command to reopen.
 ```
 
 Usage:
@@ -236,11 +271,22 @@ Usage:
   explicit ports (6000, 6665–6669 and others) are blocked by browsers
   even on loopback, so a fixed port can refuse to display the page.
   A port already in use exits 4 with the hint to pass `--port 0`.
-- Each run mints a fresh random access code and writes it to the file
-  whose path is printed (mode 0600, your temporary directory). Open the
-  printed URL, open the access code file and paste its contents into
-  the form; the page keeps it in memory only and never submits the
-  form itself. The code never appears in a URL.
+- Each new server mints a fresh random access code and writes it to the
+  file whose path is printed (mode 0600, your temporary directory). Open
+  the printed URL, open the access code file and paste its contents into
+  the form; the page keeps it in memory only and never submits the form
+  itself. The code never appears in a URL.
+- With the default `--port 0`, one dashboard at a time serves a given
+  `(repository, state directory)` pair. The owner keeps an exclusive
+  private lock in `$XDG_CACHE_HOME/factory-kit/dashboard` (or
+  `~/.cache/factory-kit/dashboard`) and publishes only its port and
+  access-code-file path there — never the access code. A second default
+  `serve` for the same pair prints the same URL and path, says it is
+  already running and exits 0; it does not read or print the code.
+  Stopping the owner truncates that publication, and a later serve opens
+  a fresh server and fresh code. A stale unlocked lock file is never
+  trusted as a live server. A nonzero `--port` keeps fixed-port semantics
+  and does not join the singleton.
 - The browser page has a manual Refresh button near the top; nothing is
   polled or pushed. It shows a shallow git ledger before the stage
   counts: current/unborn/detached head state, recent commit subjects,
@@ -285,10 +331,14 @@ Trust boundaries:
   credential prompts, strip inherited `GIT_*` repository overrides, and
   make no remote request.
 
-Stop it with Ctrl+C (or SIGTERM); the exit code is 130 and the access
-code file is deleted. Exit codes otherwise follow the table: 3 for the
-manifest problems of `factorykit status`, 1 for a local observation
-refusal, 4 when the port cannot be bound.
+Stop the owning process with Ctrl+C (or SIGTERM); the exit code is 130,
+the access code file is deleted and the singleton publication is
+truncated. Reopen with the same `factorykit serve` command. If a second
+process starts while the owner is still publishing its endpoint, it fails
+closed with exit 4 rather than guessing. Exit codes otherwise follow the
+table: 3 for the manifest problems of `factorykit status`, 1 for a local
+observation refusal, 4 when the port cannot be bound or the private
+singleton cache is unsafe.
 
 ## The old entry points
 
