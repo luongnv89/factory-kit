@@ -26,7 +26,7 @@ import json
 import secrets
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from importlib import resources
+from pathlib import Path
 from socketserver import TCPServer
 from typing import cast
 
@@ -40,6 +40,8 @@ _STATIC = {
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
 }
+
+_ASSET_ROOT = Path(__file__).with_name("static")
 
 #: Headers on every response, errors included.
 ACCESS_HEADERS = {
@@ -151,8 +153,7 @@ def make_server(port: int, access_code: str,
                 return
             if self.path in _STATIC:
                 name, content_type = _STATIC[self.path]
-                body = (resources.files("factory_kit.cli")
-                        .joinpath("static").joinpath(name).read_bytes())
+                body = (_ASSET_ROOT / name).read_bytes()
                 self._send(200, body, content_type)
                 return
             if self.path == "/api/v1/status":

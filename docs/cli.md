@@ -231,8 +231,10 @@ Usage:
 
 - The server binds `127.0.0.1` only — there is no host option and it
   never listens on a network interface. `--port N` picks the port; the
-  default `--port 0` picks a free one. A port already in use exits 4
-  with the hint to pass `--port 0`.
+  default `--port 0` picks a free one and is what you should use: some
+  explicit ports (6000, 6665–6669 and others) are blocked by browsers
+  even on loopback, so a fixed port can refuse to display the page.
+  A port already in use exits 4 with the hint to pass `--port 0`.
 - Each run mints a fresh random access code and writes it to the file
   whose path is printed (mode 0600, your temporary directory). Open the
   printed URL, open the access code file and paste its contents into
@@ -240,7 +242,10 @@ Usage:
   form itself. The code never appears in a URL.
 - The browser page has a manual Refresh button; nothing is polled or
   pushed. It shows the count of work per stage, how many works are
-  stuck, and loading/empty/failure states with a retry.
+  stuck, and loading/empty/failure states. A rejected access code
+  (401) drops back to the form — paste the right one. A temporarily
+  unavailable status (the observation failed or the server restarted)
+  keeps the code and offers a Retry button that reloads with it.
 
 Trust boundaries:
 

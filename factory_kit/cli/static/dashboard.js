@@ -12,6 +12,7 @@
   var refresh = document.getElementById("refresh");
   var open = document.getElementById("open");
   var input = document.getElementById("code");
+  var retry = document.getElementById("retry");
 
   function say(text) {
     live.textContent = text;
@@ -50,6 +51,7 @@
     if (!code) {
       return;
     }
+    retry.hidden = true;
     say("loading…");
     refresh.disabled = true;
     open.disabled = true;
@@ -57,17 +59,28 @@
       method: "GET",
       headers: { "Authorization": "Bearer " + code }
     }).then(function (res) {
+      if (res.status === 401) {
+        fail();
+        return null;
+      }
       if (!res.ok) {
         throw new Error("status " + res.status);
       }
       return res.json();
     }).then(function (data) {
+      if (data === null) {
+        return;
+      }
       render(data);
       gate.hidden = true;
       board.hidden = false;
       say("updated " + new Date().toLocaleTimeString());
     }).catch(function () {
-      fail();
+      board.hidden = true;
+      gate.hidden = true;
+      say("Status is temporarily unavailable. Try again.");
+      retry.hidden = false;
+      retry.focus();
     }).finally(function () {
       refresh.disabled = false;
       open.disabled = false;
@@ -88,4 +101,5 @@
   });
 
   refresh.addEventListener("click", load);
+  retry.addEventListener("click", load);
 })();
