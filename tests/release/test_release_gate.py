@@ -80,7 +80,8 @@ class TestRecordedAudit(unittest.TestCase):
                          "passed")
         self.assertEqual(gates["pilot_observations"]["state"], "passed")
         self.assertEqual(gates["owner_decision"]["state"], "pending")
-        self.assertEqual(gates["q8_resolved"]["state"], "blocked")
+        # Q8 resolved by the owner on 2026-12-17 (docs/decisions/q8-distribution.md).
+        self.assertEqual(gates["q8_resolved"]["state"], "passed")
 
     def test_every_nonpassed_gate_is_a_named_reason(self):
         report = release_gate.run()
@@ -89,7 +90,7 @@ class TestRecordedAudit(unittest.TestCase):
                       if v["state"] != "passed"}
         self.assertEqual(named, non_passed)
         self.assertEqual(
-            non_passed, {"v1_0_gate", "owner_decision", "q8_resolved"})
+            non_passed, {"v1_0_gate", "owner_decision"})
 
     def test_recorded_archive_rejudges_consistently(self):
         recorded = json.loads(ARCHIVE.read_text())

@@ -7,18 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0b1] - 2026-12-17
+
+First beta-testing version, covering the user-visible work since 0.1.0, and
+the first release on PyPI: `pip install factorykit` installs it (tag
+`v0.2.0b1`). This entry folds in the 2026-10-06 source-checkout beta
+(#78), which shipped the same version number before the package was
+published.
+
 ### Added
 
 - [CLI reference](docs/cli.md) for `factorykit` commands, global options,
   shell completion and exit codes, plus [installation instructions](README.md#install)
-  for the checkout and the forthcoming PyPI release (#188).
+  for the checkout and the PyPI release (#188).
 - Packaging metadata for the `factorykit` distribution (#185).
   `pyproject.toml` builds an sdist and a wheel with setuptools (a
   build-time requirement only; the package has no runtime dependencies),
   reads the version from `factory_kit.VERSION`, requires Python 3.14 or
   later, declares the MIT license, ships only the `factory_kit` package and
   installs a `factorykit` console script. `MANIFEST.in` keeps tests and
-  build leftovers out of the sdist. Nothing is published yet.
+  build leftovers out of the sdist. Published to PyPI as `factorykit`.
 - The `factorykit` command line (#175, #176, #177, #178), run as
   `python3 -m factory_kit`. Global options `--profile`, `--state-dir`,
   `--repo`, `--format text|json` (`--json`), `--no-color` and `-v`/`-q`
@@ -528,6 +536,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repo's `.factory-kit.yml` declares rules for intake, approval, merge and
   notifications, which changes its policy digest.
 
+- Live driver and real Hermes/GitHub adapters (#66, #67), including bounded
+  `tick`/`watch` operation and guarded operator decisions.
+- A declared no-preview contract and a `Unit tests` CI workflow (#75).
+- Self-management support: factory-kit can use the same setup and workflow
+  in its own repository (#76).
+- A source-checkout beta guide and this changelog.
+
 ### Changed
 
 - `factorykit run`, `setup` and `guard` follow the shared exit-code table,
@@ -583,6 +598,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `authorization.telegram_chats` names a notification destination;
   gateway supervision is always required. Recorded readings gain
   `profiles` and `preview` sections.
+
+- Kit version and readiness `version_set` now report `0.2.0b1`. Existing
+  registrations recorded with `factory-kit/0.1.0` remain valid; readiness
+  reports the running kit version without requiring registration migration.
 
 ### Fixed
 
@@ -672,26 +691,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   now targets `192.0.2.1:9` (TEST-NET-1) and counts only `ENETUNREACH`,
   `EPERM` or `EACCES` as denied (#95).
 
-## [0.2.0b1] - 2026-10-06
-
-First beta-testing version, covering the user-visible work since 0.1.0.
-
-### Added
-
-- Live driver and real Hermes/GitHub adapters (#66, #67), including bounded
-  `tick`/`watch` operation and guarded operator decisions.
-- A declared no-preview contract and a `Unit tests` CI workflow (#75).
-- Self-management support: factory-kit can use the same setup and workflow
-  in its own repository (#76).
-- A source-checkout beta guide and this changelog.
-
-### Changed
-
-- Kit version and readiness `version_set` now report `0.2.0b1`. Existing
-  registrations recorded with `factory-kit/0.1.0` remain valid; readiness
-  reports the running kit version without requiring registration migration.
-
 ### Not supported
 
-- Package-registry publication, `pip install`, and `hermes plugins install`.
-- Autonomous merge, production deployment, and package publication.
+- `hermes plugins install`.
+- Autonomous merge, production deployment, and package publication by the
+  factory itself.

@@ -92,9 +92,9 @@ What this run did **not** exercise live:
 
 ## Explicitly unsupported (named so nobody claims them)
 
-- `pip install factory-kit`, `hermes plugins install`, any package or
-  public-registry distribution — **no install command exists or is
-  documented** (Q8 unresolved; see `docs/decisions/q8-distribution.md`).
+- `hermes plugins install` and any registry other than PyPI. The
+  supported package is `factorykit` on PyPI (`pip install factorykit`);
+  see `docs/decisions/q8-distribution.md`.
 - External CLI harness lanes (`claude`, `codex`, `opencode`) — present
   on the probe host but explicitly *not* a paved integration path.
 - Concurrent multi-project or multi-active-task execution — the lane is

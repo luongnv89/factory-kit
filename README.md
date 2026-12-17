@@ -9,13 +9,13 @@ For maintainers who run Hermes: label a GitHub issue `factory-kit`, and agents i
 
 ## Install
 
-Use a virtual environment with Python 3.14 or later. **The package is not yet published on PyPI.** Once published, install the CLI with:
+Use a virtual environment with Python 3.14 or later, and install the CLI from PyPI:
 
 ```bash
 pip install factorykit
 ```
 
-For now, install from the checkout instead:
+0.2.0b1 is a beta and the only release so far, so `pip` picks it without `--pre`. To run the latest `main` instead, install from the checkout:
 
 ```bash
 git clone https://github.com/luongnv89/factory-kit.git && cd factory-kit
@@ -228,7 +228,7 @@ python3 -m factory_kit.setup remove --repo /path/to/project \
 
 ## FAQ
 
-**Can I install it with `pip` or `hermes plugins install`?** Use `python3 -m pip install .` from the checkout until the first PyPI release. `hermes plugins install` is not supported.
+**Can I install it with `pip` or `hermes plugins install`?** Yes: `pip install factorykit` installs the CLI from PyPI. `hermes plugins install` is not supported.
 
 **Can factory-kit merge without me?** No. Autonomous merge, GitHub auto-merge, production deploys and package publishing are disabled, and every merge needs a one-use approval bound to the verified head.
 
