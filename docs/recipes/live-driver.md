@@ -41,6 +41,7 @@ call GitHub:
 | `pages-not-configured` | `github-pages` provider, but Pages does not serve `gh-pages` at `/` ([github-pages-preview.md](github-pages-preview.md)) |
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
 | `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
+| `local-lane-occupied` | A [local task](local-tasks.md) owns the main lane. Reconcile with `python3 -m factory_kit.run.local tick --repo PATH`; an uncertain cancellation keeps the lane quarantined. |
 | `checkout-state-error` | checkout state ownership is ambiguous or unsafe (for example legacy state plus an independent binding, a corrupt binding, or broken `.git` metadata); choose the owner and pass `--state-dir` explicitly |
 | `status-state-unreadable` | `status` only: the durable intake store cannot be opened or read cleanly; no repair or schema write is attempted |
 

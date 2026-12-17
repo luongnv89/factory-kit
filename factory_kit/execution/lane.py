@@ -102,6 +102,7 @@ from ..policy import gates as _policy_gates
 from ..run import flow as _run_flow
 from ..run import override as _override
 from . import findings as _findings
+from .local import is_local_authority
 from . import limits as _limits
 from . import plan as _plan
 from .preflight import dispatch_gate
@@ -259,6 +260,8 @@ class ExecutionLane:
         hold the driver owns is never the lane's to dispatch."""
         out = []
         for work in self.store.work_rows():
+            if is_local_authority(work.get("authority_key")):
+                continue                # local rows belong to run.local alone
             if work["task_state"] != "bound":
                 continue
             hold = _run_flow.gate_hold(
@@ -1147,16 +1150,7 @@ class ExecutionLane:
             session_id=new_session_id(), model=model,
             runtime_role=runtime_role, skill=skill, **base)
         started_epoch = self._now()
-        begun = self.store.begin_execution_attempt(
-            work_key, attempt_id=attempt_id, role=role,
-            task_id=ctx.task_id, generation=ctx.generation,
-            session_id=ctx.session_id, runtime=ctx.runtime,
-            model=ctx.model,
-            skills=json.dumps(ctx.skills, sort_keys=True),
-            config_digest=ctx.config_digest,
-            policy_digest=ctx.policy_digest, workspace=ctx.workspace,
-            limits=json.dumps(ctx.limits, sort_keys=True),
-            now_epoch=started_epoch)
+        begun = self.claim_attempt(ctx, started_epoch)
         if begun["outcome"] != "active":
             return {"outcome": "blocked",
                     "reason": f"claim-{begun['reason']}"}
@@ -1220,6 +1214,24 @@ class ExecutionLane:
         return {"outcome": "completed", "verdict": result.verdict,
                 "detail": result.detail, "attempt_id": attempt_id,
                 "metadata": result.metadata}
+
+    def claim_attempt(self, ctx, started_epoch):
+        """Durably claim ``ctx``'s attempt and write its §6.4 record.
+
+        This is the single claim block shared by the live worker path and
+        the local fixture supervisor: no worker process exists before it
+        commits, and a claimed attempt is never relaunched.
+        """
+        return self.store.begin_execution_attempt(
+            ctx.work_key, attempt_id=ctx.attempt_id, role=ctx.role,
+            task_id=ctx.task_id, generation=ctx.generation,
+            session_id=ctx.session_id, runtime=ctx.runtime,
+            model=ctx.model,
+            skills=json.dumps(ctx.skills, sort_keys=True),
+            config_digest=ctx.config_digest,
+            policy_digest=ctx.policy_digest, workspace=ctx.workspace,
+            limits=json.dumps(ctx.limits, sort_keys=True),
+            now_epoch=started_epoch)
 
     def _role_model(self, work_key, role):
         work = self.store.get_work(work_key)
@@ -1431,7 +1443,8 @@ class ExecutionLane:
                 timeout_s, self._now()):
             work_key = stale["work_key"]
             work = self.store.get_work(work_key)
-            if work is None:
+            if work is None or is_local_authority(
+                    work.get("authority_key")):
                 continue
             self.store.fence_work(work_key, "heartbeat-lost",
                                   work["generation"])
@@ -1698,6 +1711,8 @@ class ExecutionLane:
             self.store.release_lane(self.lane_id,
                                     expected_work=work_key)
             return work_key
+        if is_local_authority(work.get("authority_key")):
+            return None             # run.local owns this occupant
         active = [r for r in self.store.attempt_rows()
                   if r["work_key"] == work_key and r["state"] == "active"]
         if active:

@@ -71,6 +71,7 @@ from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        publication_identity)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
+from factory_kit.execution.local import is_local_work_key
 from factory_kit.execution.worker import HermesKanbanWorker
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
@@ -211,6 +212,21 @@ def _open_store(state_dir, *, readonly=False):
                        readonly=readonly)
 
 
+def refuse_local_lane_occupant(store):
+    """Fail live-driver construction while a local task owns the main lane.
+
+    Local supervision is the only component allowed to reconcile that
+    occupancy; building the live driver here would run its recovery sweep
+    and could release or reinterpret a quarantine it does not own.
+    """
+    occupied = (store.lane("main") or {}).get("occupied_work")
+    if is_local_work_key(occupied):
+        raise Refusal(
+            "local-lane-occupied",
+            "the main lane is occupied by a supervised local task; "
+            "run factory_kit.run.local tick to reconcile it")
+
+
 def build(args, *, log=None, recover=True, readonly=False):
     """Wire the live driver for ``--repo``; every refusal names its
     reason (:class:`Refusal`) and exits 1."""
@@ -316,6 +332,7 @@ def build(args, *, log=None, recover=True, readonly=False):
                                         org_id=org_id)
 
     store = _open_store(state_dir, readonly=readonly)
+    refuse_local_lane_occupant(store)
     workspace_root = os.path.join(state_dir, "workspaces",
                                   effective["identity"]["name"])
     readings = _preflight_readings(effective)

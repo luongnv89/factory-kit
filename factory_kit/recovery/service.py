@@ -57,6 +57,7 @@ import uuid
 
 from factory_kit.config import flow as _flow
 from factory_kit.execution.limits import HEARTBEAT_TIMEOUT_S, TERMINAL_WORK_STATES
+from factory_kit.execution.local import is_local_authority
 from factory_kit.intake.envelope import PERMISSION_PROSE_RULES
 from factory_kit.intake.reconcile import reconcile_observations
 from factory_kit.intake.service import IntakeUnavailable
@@ -434,7 +435,8 @@ class RecoveryService:
         # resumed, parked or quarantined with the durable reason (A1).
         heartbeat_cutoff = self._now() - self.liveness_window_s
         for work in self.store.work_rows():
-            if work["state"] in TERMINAL_WORK_STATES:
+            if work["state"] in TERMINAL_WORK_STATES or \
+                    is_local_authority(work.get("authority_key")):
                 continue
             outcome = self._settle_work(work, source, heartbeat_cutoff)
             bucket = {"resumed": "resumed", "parked": "parked",
@@ -831,7 +833,8 @@ class RecoveryService:
 
     def _non_terminal(self):
         return [w for w in self.store.work_rows()
-                if w["state"] not in TERMINAL_WORK_STATES]
+                if w["state"] not in TERMINAL_WORK_STATES and
+                not is_local_authority(w.get("authority_key"))]
 
     def _observable_work(self):
         """Non-terminal rows on this source's repository — a multi-repo
