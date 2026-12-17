@@ -777,6 +777,16 @@ class TestCollectMapping(unittest.TestCase):
         self.assertEqual(result.verdict, "failed")
         self.assertEqual(result.detail, "archived-externally")
 
+    def test_cancellation_is_terminal_even_with_success_summary(self):
+        for status in ("canceled", "cancelled"):
+            with self.subTest(status=status):
+                worker, handle = self._dispatch()
+                self.runner.shows = [show(status, summary="done"),
+                                     show("done")]
+                result = worker.collect(handle)
+                self.assertEqual(result.verdict, "failed")
+                self.assertEqual(result.detail, status)
+
     def test_not_dispatched_after_grace(self):
         worker, handle = self._dispatch()
         self.runner.shows = [show("ready")]
