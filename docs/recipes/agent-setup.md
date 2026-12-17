@@ -354,8 +354,12 @@ full list is in [operations.md](operations.md). Who clears them:
 Branch protection that satisfies readiness requires every manifest
 context, an up-to-date branch (`strict`) and `enforce_admins`. Read the
 current rule first (`gh api repos/<owner>/<name>/branches/<branch>/protection`),
-because the call below replaces it. Show the operator the merged
-contexts and run it only on their reply:
+because the call below replaces it. Build the body from that rule: add the
+manifest contexts to its existing ones, and carry over its
+`required_pull_request_reviews` and `restrictions` (in the PUT shape: user
+logins, team slugs and app slugs), or `null` where the branch has none.
+Dropping either loosens the branch. Show the operator the full body and run
+it only on their reply:
 
 ```bash
 gh api -X PUT repos/<owner>/<name>/branches/<branch>/protection --input - <<'EOF'
@@ -365,8 +369,8 @@ gh api -X PUT repos/<owner>/<name>/branches/<branch>/protection --input - <<'EOF
     "contexts": ["<every manifest context>"]
   },
   "enforce_admins": true,
-  "required_pull_request_reviews": null,
-  "restrictions": null
+  "required_pull_request_reviews": <the current rule's, or null>,
+  "restrictions": <the current rule's, or null>
 }
 EOF
 ```
