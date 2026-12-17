@@ -5,8 +5,8 @@ Over real HTTP against the loopback server of
 :mod:`factory_kit.cli.dashboard` with a fake observation:
 
 - the asset allowlist is exact (``/``, ``/dashboard.js``,
-  ``/dashboard.css``, ``/git.js``, ``/git.css``) and every other path is
-  404, every method other
+  ``/dashboard.css``, ``/tasks.js``, ``/tasks.css``, ``/git.js``
+  and ``/git.css``) and every other path is 404, every method other
   than GET is 405, and every answer carries the no-store/nosniff/CSP
   headers;
 - a missing, duplicate or foreign ``Host``, a foreign or duplicate
@@ -77,12 +77,13 @@ def payload():
 class ServerFixture(unittest.TestCase):
     """A real loopback server over a controllable observation."""
 
-    def make_server(self, observe, repo=None):
+    def make_server(self, observe, repo=None, tasks=None):
         # The server must never resolve a name: prove creation does not
         # even ask for one.
         with mock.patch("socket.getfqdn",
                         side_effect=AssertionError("getfqdn called")):
-            server = dashboard.make_server(0, CODE, observe, repo=repo)
+            server = dashboard.make_server(0, CODE, observe, repo=repo,
+                                           tasks=tasks)
         thread = threading.Thread(target=server.serve_forever,
                                   daemon=True)
         thread.start()
@@ -117,6 +118,8 @@ class AssetAllowlist(ServerFixture):
         for path, kind in (("/", "text/html"),
                            ("/dashboard.js", "text/javascript"),
                            ("/dashboard.css", "text/css"),
+                           ("/tasks.js", "text/javascript"),
+                           ("/tasks.css", "text/css"),
                            ("/git.js", "text/javascript"),
                            ("/git.css", "text/css")):
             status, headers, body = self.request(server, path)
@@ -134,12 +137,15 @@ class AssetAllowlist(ServerFixture):
         status, _, html = self.request(server, "/")
         page = html.decode("utf-8")
         self.assertIn('method="post"', page)
-        self.assertIn('<section id="git" aria-label="Git"></section>', page)
-        self.assertLess(page.index('/git.css'), page.index('</head>'))
-        self.assertLess(page.index('/git.js'), page.index('/dashboard.js'))
         self.assertNotIn('name="code"', page,
                          "the code input must never be a fallback GET "
                          "parameter")
+        self.assertIn('<section id="git" aria-label="Git"></section>', page)
+        self.assertIn('id="tasks"', page)
+        self.assertLess(page.index("/tasks.css"), page.index("</head>"))
+        self.assertLess(page.index("/git.css"), page.index("</head>"))
+        self.assertLess(page.index("/tasks.js"), page.index("/dashboard.js"))
+        self.assertLess(page.index("/git.js"), page.index("/dashboard.js"))
         for path in ("/favicon.ico", "/index.html", "/api/v1/statusx",
                      "/../dashboard.py", "/static/index.html"):
             status, _, body = self.request(server, path)
@@ -289,6 +295,55 @@ class StatusApi(ServerFixture):
         self.assertNotIn(detail.encode(), body)
 
 
+class TasksApi(ServerFixture):
+
+    def api(self, server, headers=()):
+        return self.request(server, "/api/v1/tasks", headers=headers)
+
+    def auth(self, code=CODE):
+        return [("Authorization", f"Bearer {code}")]
+
+    def test_unconfigured_tasks_fails_closed_after_authorization(self):
+        server = self.make_server(payload)
+        status, _, body = self.api(server, headers=self.auth())
+        self.assertEqual(status, 503)
+        self.assertEqual(body, b"error\n")
+        status, _, _ = self.api(server)
+        self.assertEqual(status, 401)
+
+    def test_configured_tasks_answer_is_exact_and_observed_afresh(self):
+        calls = []
+        answer = {"version": 1, "hosted": "unknown",
+                  "tasks": [{"display": "local:0123456789ab"}]}
+
+        def tasks():
+            calls.append(1)
+            return dict(answer)
+
+        server = self.make_server(payload, tasks=tasks)
+        for _ in range(2):
+            status, headers, body = self.api(server, headers=self.auth())
+            self.assertEqual(status, 200)
+            self.assertEqual(headers["Content-Type"], "application/json")
+            self.assertEqual(json.loads(body), answer)
+        self.assertEqual(len(calls), 2)
+        status, _, _ = self.api(server)
+        self.assertEqual(status, 401)
+        self.assertEqual(len(calls), 2)
+
+    def test_tasks_failure_is_a_generic_503(self):
+        detail = f"boom {SECRET} {stdsecrets.token_hex(8)}"
+
+        def broken():
+            raise RuntimeError(detail)
+
+        server = self.make_server(payload, tasks=broken)
+        status, _, body = self.api(server, headers=self.auth())
+        self.assertEqual(status, 503)
+        self.assertEqual(body, b"error\n")
+        self.assertNotIn(detail.encode(), body)
+
+
 class GitApi(ServerFixture):
     """The authorized shallow git endpoint over a disposable repository."""
 
@@ -389,6 +444,54 @@ class GitApi(ServerFixture):
         self.assertEqual(status, 503)
         self.assertEqual(body, b"error\n")
         self.assertEqual(calls, [])
+
+    def test_combined_dashboard_refresh(self):
+        repo, git = self.make_repo()
+        self.commit_file(repo, git)
+        empty_tasks = {"version": 1, "hosted": "unknown", "tasks": []}
+        tasks = mock.Mock(return_value=empty_tasks)
+        server = self.make_server(payload, repo=str(repo), tasks=tasks)
+
+        for path in ("/api/v1/status", "/api/v1/tasks", "/api/v1/git"):
+            status, _, body = self.request(server, path)
+            self.assertEqual(status, 401, path)
+            self.assertEqual(body, b"error\n")
+        self.assertEqual(tasks.call_count, 0)
+
+        status, _, body = self.request(server, "/api/v1/status",
+                                       headers=self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), dashboard.reduced(payload()))
+        status, _, body = self.api(server, headers=self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["changes"], [])
+        status, _, body = self.request(server, "/api/v1/tasks",
+                                       headers=self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), empty_tasks)
+        self.assertEqual(tasks.call_count, 1)
+
+        (repo / "file.txt").write_text("one\ntwo\n", encoding="utf-8")
+        populated = {"version": 1, "hosted": "unknown",
+                     "tasks": [{"display": "local:0123456789ab"}]}
+        tasks.return_value = populated
+        status, _, body = self.request(server, "/api/v1/tasks",
+                                       headers=self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), populated)
+        status, _, body = self.api(server, headers=self.auth())
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["changes"],
+                         [{"path": "file.txt", "status": ".M"}])
+        self.assertEqual(tasks.call_count, 2)
+
+        tasks.side_effect = RuntimeError
+        status, _, body = self.request(server, "/api/v1/tasks",
+                                       headers=self.auth())
+        self.assertEqual(status, 503)
+        self.assertEqual(body, b"error\n")
+        status, _, _ = self.api(server, headers=self.auth())
+        self.assertEqual(status, 200)
 
 
 class ServeCli(unittest.TestCase):

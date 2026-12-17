@@ -1,11 +1,11 @@
-"""``factorykit serve``.
+"""``factorykit serve`` (issues #214, #215 and #216).
 
 A loopback-only read-only dashboard over the same local observation as
-:mod:`factory_kit.cli.commands.status`, plus a shallow redacted snapshot
-of the selected repository's local git state — never a remote call,
-never a driver. The server of :mod:`factory_kit.cli.dashboard` binds
-``127.0.0.1`` only; ``--port`` picks the port (0, the default, a free
-one). There is no host option.
+:mod:`factory_kit.cli.commands.status`, its safe task-board projection
+and a shallow redacted snapshot of the selected repository's local git
+state — never a remote call, never a driver. The server of
+:mod:`factory_kit.cli.dashboard` binds ``127.0.0.1`` only; ``--port``
+picks the port (0, the default, a free one). There is no host option.
 
 Every run mints a fresh access code and writes it to a
 ``tempfile.NamedTemporaryFile`` (mode 0600) whose path is printed next
@@ -13,8 +13,8 @@ to the URL. Ctrl+C and SIGTERM both exit 130 through the shared table
 and delete the code file. The startup observation is the usual one: a
 refusal maps through :func:`factory_kit.cli.commands._refusal.refused`
 exactly like ``factorykit status``; once serving, every authorized
-status request observes afresh and every authorized git request takes a
-fresh local snapshot.
+status or tasks request observes afresh and every authorized git
+request takes a fresh local snapshot.
 """
 
 import argparse
@@ -60,13 +60,14 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
     from factory_kit.run import cli as run_cli
 
     from .. import dashboard
+    from ..tasks import task_view
 
-    def observe() -> dict:
+    def observe(*, projection=None) -> dict:
         ns = argparse.Namespace(
             repo=opts.repo, state_dir=opts.state_dir,
             state_dir_source=opts.sources.get("state_dir"),
             profile=opts.profile, board=None)
-        return run_cli.observe_status(ns)
+        return run_cli.observe_status(ns, projection=projection)
 
     try:
         observe()
@@ -75,8 +76,9 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
 
     code = dashboard.new_access_code()
     try:
-        server = dashboard.make_server(args.port, code, observe,
-                                       repo=opts.repo)
+        server = dashboard.make_server(
+            args.port, code, observe, repo=opts.repo,
+            tasks=lambda: observe(projection=task_view))
     except OSError as exc:
         raise UnableError(
             f"cannot bind 127.0.0.1:{args.port}: {exc.strerror or exc}",

@@ -40,6 +40,11 @@
 
   function fail() {
     code = null;
+    if (window.loadTasks) window.loadTasks(null);
+    if (window.loadGit) window.loadGit(null);
+    rows.textContent = "";
+    stuck.textContent = "0";
+    empty.hidden = true;
     board.hidden = true;
     gate.hidden = false;
     input.value = "";
@@ -74,15 +79,14 @@
       render(data);
       gate.hidden = true;
       board.hidden = false;
-      say("updated " + new Date().toLocaleTimeString());
-      if (typeof window.loadGit === "function") {
-        try {
-          return window.loadGit(code);
-        } catch (ignore) {
-          return null;
-        }
+      function panel(loader) {
+        return Promise.resolve().then(function () {
+          if (code && typeof loader === "function") return loader(code, fail);
+        });
       }
-      return null;
+      return Promise.allSettled([panel(window.loadTasks), panel(window.loadGit)]).then(function () {
+        if (code) say("updated " + new Date().toLocaleTimeString());
+      });
     }).catch(function () {
       board.hidden = true;
       gate.hidden = true;

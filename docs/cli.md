@@ -219,8 +219,8 @@ The test guard's own exit code passes through unchanged:
 page. It pairs the same entirely local observation as `factorykit
 status` — durable state, the manifest, read-only git probes — with a
 shallow redacted ledger of the selected repository's head, commits,
-changes, diff totals and worktrees, served over HTTP so a browser can
-render both. It makes no remote call and builds no driver.
+changes, diff totals and worktrees, plus a task board. The server
+makes no remote call and builds no driver.
 
 ```text
 $ factorykit serve
@@ -250,9 +250,13 @@ Usage:
   access code (401) drops back to the form — paste the right one. A
   temporarily unavailable status (the observation failed or the server
   restarted) keeps the code and offers a Retry button that reloads with
-  it. A git failure is local to the git section and does not hide the
-  stage counts; unavailable sections are labelled distinctly from known
-  empty ones.
+  it. Git and tasks refresh independently after status loads. If tasks
+  are unavailable, the board labels any retained rows as the last
+  successful result. A 401 clears all three sections.
+- Below the counts, each task shows its stage, harness, heartbeat
+  freshness, blocker when applicable and up to six recent activities.
+  Worktree links focus a state-relative path. Hosted checks links open
+  GitHub only when followed.
 
 Trust boundaries:
 
@@ -263,11 +267,13 @@ Trust boundaries:
 - A request whose `Host` is not exactly this server's own
   `127.0.0.1:<port>` is refused, as is a cross-site `Origin` or
   `Sec-Fetch-Site`, and any method other than GET.
-- The API endpoints, `GET /api/v1/status` and `GET /api/v1/git`,
+- The API endpoints, `GET /api/v1/status`, `GET /api/v1/tasks` and
+  `GET /api/v1/git`,
   require exactly one `Authorization: Bearer <code>` header. Status
   answers only counts: `{"version": 1, "stages": [{"stage": ...,
   "count": ...}], "stuck": n}`. No work item, field or reason ever
-  crosses. Git answers the version-1 local snapshot `{"version": 1,
+  crosses that endpoint. Tasks returns redacted rows and hosted
+  freshness, not transcripts or credentials. Git answers the version-1 local snapshot `{"version": 1,
   "head": ..., "commits": ..., "changes": ..., "diff": ..., "worktrees":
   ...}`: short object ids, redacted and control-escaped commit subjects,
   paths, branches and worktree basenames. Submodule changes are ignored,

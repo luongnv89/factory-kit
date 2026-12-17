@@ -34,12 +34,14 @@ or emoji anywhere — every line survives a screen reader verbatim (A3).
 
 from __future__ import annotations
 
+import sqlite3
 import time
 from datetime import datetime, timezone
 
 from factory_kit.config import flow as _flow
 from factory_kit.config import schema as _config_schema
 from factory_kit.diagnostics import report as _report
+from factory_kit.durable.store import IntakeStoreError
 from factory_kit.run import flow as _run_flow
 from factory_kit.run import override as _run_override
 
@@ -497,7 +499,17 @@ def stage_view(store, effective, *, now,
             stuck.append({"issue": item["issue"], "work_key": work_key,
                           "stage": stage, "reasons": reasons})
 
-    wm = store.reconcile_watermark()
+    try:
+        wm = store.reconcile_watermark()
+    except (sqlite3.Error, IntakeStoreError):
+        wm = None
+    watermark_valid = True
+    if wm is not None:
+        try:
+            watermark_since_iso(wm)
+        except (OverflowError, OSError, TypeError, ValueError):
+            wm = None
+            watermark_valid = False
     remote = None
     if wm is not None:
         remote = {"remote_state": wm.get("remote_state"),
@@ -506,7 +518,7 @@ def stage_view(store, effective, *, now,
     return {
         "now_epoch": now,
         "flow": stages,
-        "banner": remote_banner(wm),
+        "banner": remote_banner(wm) if watermark_valid else None,
         "remote": remote,
         "rules": {"implementation_attempts": impl_limit,
                   "observation_freshness_minutes": freshness_min,

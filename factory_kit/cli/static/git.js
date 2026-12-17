@@ -152,19 +152,34 @@
       }));
   }
 
-  window.loadGit = function (code) {
+  var requestSeq = 0;
+  window.loadGit = function (code, locked) {
+    var mine = ++requestSeq;
+    if (!code) {
+      root.textContent = "";
+      return;
+    }
     return fetch("/api/v1/git", {
       method: "GET",
       headers: { "Authorization": "Bearer " + code }
     }).then(function (res) {
+      if (mine !== requestSeq) return null;
+      if (res.status === 401) {
+        locked();
+        return null;
+      }
       if (!res.ok) {
         throw new Error("git status " + res.status);
       }
       return res.json();
     }).then(function (data) {
-      render(data);
+      if (mine === requestSeq) {
+        render(data);
+      }
     }).catch(function () {
-      render(null);
+      if (mine === requestSeq) {
+        render(null);
+      }
     });
   };
 })();

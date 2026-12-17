@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>factorykit dashboard</title>
 <link rel="stylesheet" href="/dashboard.css">
+<link rel="stylesheet" href="/tasks.css">
 <link rel="stylesheet" href="/git.css">
 </head>
 <body>
@@ -39,11 +40,21 @@
     <div class="row spread stuckline">
       <span>stuck</span><span id="stuck" class="count">0</span>
     </div>
+    <section id="tasks" aria-labelledby="tasks-title">
+      <div class="row spread tasks-heading">
+        <h2 id="tasks-title">Tasks</h2>
+        <span id="tasks-hosted">hosted data: unknown</span>
+      </div>
+      <p id="tasks-note" hidden></p>
+      <p id="tasks-empty" class="hint" hidden>no tasks in the flow</p>
+      <ol id="task-list"></ol>
+    </section>
   </section>
 
   <p id="live" class="hint" role="status" aria-live="polite"></p>
   <button id="retry" type="button" hidden>Retry</button>
 </main>
+<script src="/tasks.js"></script>
 <script src="/git.js"></script>
 <script src="/dashboard.js"></script>
 </body>
