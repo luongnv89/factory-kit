@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `Publish to PyPI` workflow (#187), `.github/workflows/publish.yml`.
+  A pushed `v*` tag is its only trigger. The build job refuses a tag that
+  is not on main or does not match `factory_kit.VERSION`, builds the sdist
+  and wheel with pinned `build`, `setuptools` and `twine`, and runs
+  `twine check --strict`; the publish job uploads them from the `pypi`
+  environment through PyPI trusted publishing (OIDC), so no API token or
+  repository secret is stored. Before the first automated release the owner
+  creates the `pypi` environment with a required reviewer and a `v*` tag
+  rule, then registers the trusted publisher on PyPI, as the workflow's
+  header comment lists. 0.2.0b1 was uploaded by hand, so the first release
+  through this workflow is the next version.
+
 ## [0.2.0b1] - 2026-12-17
 
 First beta-testing version, covering the user-visible work since 0.1.0, and
