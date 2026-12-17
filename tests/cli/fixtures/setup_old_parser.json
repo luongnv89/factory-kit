@@ -74,6 +74,18 @@
           "registrations.json override",
           null,
           "_StoreAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
+          null,
+          "_StoreAction"
         ]
       ],
       "help": "apply an accepted plan (additive + idempotent)"
@@ -173,7 +185,7 @@
           false,
           null,
           null,
-          "state directory holding the flow.extends base cache (default: the --registrations folder, else the profile state directory, as for factory-run)",
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]
@@ -239,7 +251,7 @@
           false,
           null,
           null,
-          "state directory holding the flow.extends base cache (default: the --registrations folder, else the profile state directory, as for factory-run)",
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]
@@ -365,7 +377,7 @@
           false,
           null,
           null,
-          "state directory holding the flow.extends base cache (default: the --registrations folder, else the profile state directory, as for factory-run)",
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]
@@ -486,6 +498,18 @@
           null,
           null,
           "_StoreAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
+          null,
+          "_StoreAction"
         ]
       ],
       "help": "apply an accepted removal plan (fenced + ownership-aware)"
@@ -562,6 +586,18 @@
           null,
           null,
           null,
+          null,
+          "_StoreAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]
@@ -642,6 +678,18 @@
           null,
           null,
           "_StoreAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
+          null,
+          "_StoreAction"
         ]
       ],
       "help": "restore the previous validated registration/configuration (documented F10 rollback)"
@@ -682,6 +730,18 @@
           null,
           null,
           null,
+          null,
+          "_StoreAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]
@@ -774,6 +834,18 @@
           "stamp a reviewed resolution onto a file entry (e.g. file:.factory-kit.yml=discard) — the digest re-keys over it so acceptance binds the resolution",
           "ID=VALUE",
           "_AppendAction"
+        ],
+        [
+          [
+            "--state-dir"
+          ],
+          "state_dir",
+          false,
+          null,
+          null,
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
+          null,
+          "_StoreAction"
         ]
       ],
       "help": "emit the reviewable removal plan (read-only, F08)"
@@ -885,7 +957,7 @@
           false,
           null,
           null,
-          "state directory holding the flow.extends base cache (default: the --registrations folder, else the profile state directory, as for factory-run)",
+          "state directory holding the flow.extends base cache (default: the --registrations folder, else the checkout-aware state directory, as for factory-run)",
           null,
           "_StoreAction"
         ]

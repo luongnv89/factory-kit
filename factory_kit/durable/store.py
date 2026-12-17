@@ -185,9 +185,11 @@ from __future__ import annotations
 import hashlib as _hashlib
 import json as _json
 import sqlite3
+import stat
 import threading
 import uuid
 from contextlib import contextmanager
+from pathlib import Path
 from datetime import datetime, timezone
 
 from factory_kit.events import schema as _events_schema
@@ -1091,15 +1093,51 @@ class IntakeStore:
     connection) serializes on the database write lock.
     """
 
-    def __init__(self, path):
+    def __init__(self, path, *, readonly=False):
         self._lock = threading.RLock()
         try:
-            self.db = sqlite3.connect(str(path), isolation_level=None,
-                                      check_same_thread=False)
-            self.db.execute("PRAGMA synchronous=FULL")
-            self.db.execute("PRAGMA busy_timeout=5000")
-            self.db.executescript(_SCHEMA)
-            self._migrate()
+            if readonly:
+                db_path = Path(path)
+                missing = str(path) == ":memory:"
+                if not missing:
+                    try:
+                        mode = db_path.stat().st_mode
+                    except FileNotFoundError:
+                        missing = True
+                    except OSError as exc:
+                        raise IntakeStoreError(
+                            f"cannot inspect intake store {path}: {exc}"
+                        ) from exc
+                    else:
+                        if not stat.S_ISREG(mode):
+                            raise IntakeStoreError(
+                                f"cannot open intake store {path}: "
+                                "not a regular file")
+                if missing:
+                    # A missing store is a clean empty observation. The
+                    # schema exists only in this private memory database;
+                    # nothing is created or migrated on disk.
+                    self.db = sqlite3.connect(
+                        ":memory:", isolation_level=None,
+                        check_same_thread=False)
+                    self.db.executescript(_SCHEMA)
+                else:
+                    uri = db_path.resolve().as_uri() + "?mode=ro"
+                    self.db = sqlite3.connect(
+                        uri, uri=True, isolation_level=None,
+                        check_same_thread=False)
+                    # SQLite opens lazily; one read-only schema probe turns
+                    # a corrupt or non-database file into a clean refusal
+                    # here rather than a later status crash.
+                    self.db.execute("PRAGMA schema_version").fetchone()
+                self.db.execute("PRAGMA busy_timeout=5000")
+            else:
+                self.db = sqlite3.connect(str(path), isolation_level=None,
+                                          check_same_thread=False)
+                self.db.execute("PRAGMA synchronous=FULL")
+                self.db.execute("PRAGMA busy_timeout=5000")
+                self.db.executescript(_SCHEMA)
+                self._migrate()
         except sqlite3.Error as exc:
             raise IntakeStoreError(
                 f"cannot open intake store {path}: {exc}") from exc

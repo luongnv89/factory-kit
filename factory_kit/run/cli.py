@@ -40,10 +40,11 @@ Exit codes (the setup vocabulary):
     3  invalid input — unparsable manifest/state
     4  unable — the command could not run to an answer
 
-``--profile``/``--state-dir`` resolve the shared state directory through
-:func:`factory_kit.config.paths.profile_state_dir` — the same
+``--profile``/``--state-dir`` resolve the shared checkout-aware state
+directory through :func:`factory_kit.config.paths.checkout_state` — the same
 ``registrations.json``/``intake.db`` ``factory-setup`` writes
-(``--state-dir`` always wins). ``tick``/``watch`` take an exclusive
+(``--state-dir`` always wins). ``tick``/``watch`` claim an unbound checkout
+at this first write, then take an exclusive
 ``flock`` on ``<state-dir>/run.lock``: a second driver exits
 ``driver-already-running`` rather than double-driving the lane.
 """
@@ -61,7 +62,7 @@ import time
 from pathlib import Path
 
 from factory_kit.config import flow_extends
-from factory_kit.config.paths import profile_state_dir
+from factory_kit.config import paths as state_paths
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        FlowBaseError, load_manifest_file,
@@ -96,8 +97,18 @@ def _log(msg):
     print(f"[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] {msg}")
 
 
-def _state_dir(args):
-    return args.state_dir or str(profile_state_dir(args.profile))
+def _state_info(args, *, initialize=False):
+    """The explicit or checkout-aware state location for these args."""
+    explicit = getattr(args, "state_dir", None)
+    if explicit and getattr(args, "state_dir_source", None) != "checkout":
+        return state_paths.CheckoutState(Path(explicit), "explicit")
+    return state_paths.checkout_state(
+        getattr(args, "repo", None), getattr(args, "profile", "default"),
+        initialize=initialize)
+
+
+def _state_dir(args, *, initialize=False):
+    return str(_state_info(args, initialize=initialize).path)
 
 
 def _manifest(repo, state_dir):
@@ -190,12 +201,14 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
     return {"tools": tools, "models": models, "skills": skills}
 
 
-def _open_store(state_dir):
-    os.makedirs(state_dir, exist_ok=True)
-    return IntakeStore(os.path.join(state_dir, "intake.db"))
+def _open_store(state_dir, *, readonly=False):
+    if not readonly:
+        os.makedirs(state_dir, exist_ok=True)
+    return IntakeStore(os.path.join(state_dir, "intake.db"),
+                       readonly=readonly)
 
 
-def build(args, *, log=None, recover=True):
+def build(args, *, log=None, recover=True, readonly=False):
     """Wire the live driver for ``--repo``; every refusal names its
     reason (:class:`Refusal`) and exits 1."""
     repo = os.path.abspath(args.repo)
@@ -299,7 +312,7 @@ def build(args, *, log=None, recover=True):
         preview_port = VercelCliPreview(repo, project_id=project_id,
                                         org_id=org_id)
 
-    store = _open_store(state_dir)
+    store = _open_store(state_dir, readonly=readonly)
     workspace_root = os.path.join(state_dir, "workspaces",
                                   effective["identity"]["name"])
     readings = _preflight_readings(effective)
@@ -335,8 +348,17 @@ def build(args, *, log=None, recover=True):
 
 def _locked(args, log):
     """Hold the exclusive run lock for tick/watch — a second driver
-    refuses rather than double-driving the lane."""
-    state_dir = _state_dir(args)
+    refuses rather than double-driving the lane. This is the driver's
+    first real write, so an unbound git checkout claims its independent
+    state here and the same directory is pinned for build()."""
+    try:
+        state = _state_info(args, initialize=True)
+    except state_paths.StateError as exc:
+        raise Refusal("checkout-state-error", str(exc)) from exc
+    if state.kind in ("legacy", "checkout"):
+        args.state_dir = str(state.path)
+        args.state_dir_source = state.kind + "-claimed"
+    state_dir = str(state.path)
     os.makedirs(state_dir, exist_ok=True)
     lock_path = os.path.join(state_dir, "run.lock")
     fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
@@ -423,7 +445,7 @@ def cmd_status(args):
     Status is a read-only second process — it must never run the
     recovery pass a live ``watch`` already owns under the run lock,
     and it writes no store row."""
-    driver = build(args, recover=False)
+    driver = build(args, recover=False, readonly=True)
     if getattr(args, "json", False):
         print(json.dumps(status_payload(driver), indent=2, sort_keys=True,
                          default=str))
@@ -560,6 +582,9 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.func(args)
+    except state_paths.StateError as exc:
+        print(f"✗ checkout-state-error: {exc}", file=sys.stderr)
+        return 3
     except Refusal as exc:
         print(f"✗ {exc.reason}: {exc.detail or ''}",
               file=sys.stderr)

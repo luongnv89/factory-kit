@@ -27,11 +27,12 @@ Exit codes (shared gi-* vocabulary):
     3  invalid input — unparsable plan/manifest/state
     4  cannot complete — the command could not run to an answer
 
-State paths default under the operator profile
-(:func:`factory_kit.config.paths.profile_state_dir` — ``default``
-resolves to ``~/.hermes/factory-kit/``, named profiles to
-``~/.hermes/profiles/<profile>/factory-kit/``); ``--state`` and
-``--registrations`` override them for tests and alternate profiles.
+State paths are checkout-aware (:func:`factory_kit.config.paths.checkout_state`):
+an existing legacy profile store stays in place (``default`` resolves to
+``~/.hermes/factory-kit/``, named profiles to
+``~/.hermes/profiles/<profile>/factory-kit/``), while a fresh git checkout
+claims independent XDG state only at a real writer boundary. ``--state`` and
+``--registrations`` override them for tests and alternate locations.
 ``remove`` additionally accepts ``--intake-db`` for the durable intake
 store — required when ``--history export|delete`` must touch task
 history (F08 A4). ``upgrade``/``migrate`` accept the same flag so the
@@ -41,7 +42,7 @@ A manifest whose flow extends a base (#91) needs that base in the state
 directory's cache. ``plan``, ``readiness`` and ``upgrade`` fetch it there
 through the remote port — the only place a base is ever fetched — and
 every load re-verifies it. ``--state-dir`` names the directory; it
-defaults to the folder holding ``--registrations``, else the profile
+defaults to the folder holding ``--registrations``, else the checkout-aware
 state directory, which is also ``factory-run``'s default.
 
 Two front ends share this module (epic #174, issue #179). Each command
@@ -65,7 +66,7 @@ from pathlib import Path
 
 from factory_kit import VERSION
 from factory_kit.config import flow_extends, yamlmini
-from factory_kit.config.paths import profile_state_dir
+from factory_kit.config import paths as state_paths
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (ConfigError, FlowBaseError,
                                        load_manifest_file,
@@ -112,35 +113,125 @@ def _print_outcome(outcome):
     return outcome.code
 
 
+def _state_info(args, *, initialize=False):
+    """The explicit or checkout-aware state location for these args."""
+    explicit = getattr(args, "state_dir", None)
+    if explicit and getattr(args, "state_dir_source", None) != "checkout":
+        return state_paths.CheckoutState(Path(explicit), "explicit")
+    if getattr(args, "state", None) and getattr(args, "registrations", None):
+        return state_paths.CheckoutState(
+            Path(args.registrations).parent, "explicit")
+    return state_paths.checkout_state(
+        getattr(args, "repo", None), getattr(args, "profile", "default"),
+        initialize=initialize)
+
+
+def _claim_checkout_state(args):
+    """Claim independent checkout state at the first real write.
+
+    Explicit per-file setup ledgers keep winning: when both are named,
+    no checkout binding is needed at all. Otherwise a git checkout
+    without legacy ownership publishes (or joins) its binding now —
+    after the plan has validated — and the args are pinned to the
+    resulting directory so every file of this apply uses the same one.
+    """
+    if (getattr(args, "state_dir", None) and
+            getattr(args, "state_dir_source", None) != "checkout") or \
+            (getattr(args, "state", None) and
+             getattr(args, "registrations", None)):
+        return
+    state = _state_info(args, initialize=True)
+    if state.kind in ("legacy", "checkout"):
+        args.state_dir = str(state.path)
+        args.state_dir_source = state.kind + "-claimed"
+    return state
+
+
 def _state_path(args):
-    if args.state:
+    if getattr(args, "state", None):
         return args.state
-    return str(profile_state_dir(args.profile) / "setup-state.json")
+    return str(Path(_state_info(args).path) / "setup-state.json")
 
 
 def _registrations_path(args):
-    if args.registrations:
+    if getattr(args, "registrations", None):
         return args.registrations
-    return str(profile_state_dir(args.profile) / "registrations.json")
+    return str(Path(_state_info(args).path) / "registrations.json")
 
 
 #: ``--state-dir`` help, shared by every command that loads a manifest.
 _STATE_DIR_HELP = ("state directory holding the flow.extends base cache "
                    "(default: the --registrations folder, else the "
-                   "profile state directory, as for factory-run)")
+                   "checkout-aware state directory, as for factory-run)")
 
 
-def _state_dir(args):
+def _state_dir(args, *, initialize=False):
     """The state directory the base-flow cache lives in — the one
-    ``factory-run --state-dir`` reads."""
-    if getattr(args, "state_dir", None):
-        return args.state_dir
+    ``factory-run --state-dir`` reads. In the legacy entry point an
+    explicit registrations file keeps its historical meaning for the
+    cache: the cache is beside that file unless --state-dir says otherwise.
+    """
+    if getattr(args, "state_dir", None) and \
+            getattr(args, "state_dir_source", None) != "checkout":
+        return str(_state_info(args, initialize=initialize).path)
     if getattr(args, "registrations", None):
         return str(Path(args.registrations).parent)
-    return str(profile_state_dir(args.profile))
+    return str(_state_info(args, initialize=initialize).path)
 
 
-def _fetch_flow_base(repo, manifest_path, state_dir):
+def _flow_memory(args):
+    """An in-memory base-flow cache for an unbound preview, else None.
+
+    A read-only resolution must never create the independent checkout's
+    durable home just to inspect a plan. Disk cache behavior is unchanged
+    for explicit, legacy and binding-owned state directories.
+    """
+    if getattr(args, "registrations", None):
+        return None
+    info = _state_info(args)
+    if info.kind == "preview" and Path(_state_dir(args)) == info.path:
+        return {}
+    return None
+
+
+def _flow_reader(state_dir, memory):
+    disk = flow_extends.cache_reader(state_dir)
+    if memory is None:
+        return disk
+
+    def read(source, revision):
+        return disk(source, revision) or memory.get((source, revision))
+    return read
+
+
+def _unbound_preview_refusal(args, note, action):
+    """Refuse a mutation against an unbound checkout preview.
+
+    Removal, migration, repair and rollback act on state that already
+    exists; they are not ownership-claiming writer boundaries. Without
+    that state there is nothing safe to mutate, and the deterministic
+    preview must never become a live store.
+    """
+    if _state_info(args).kind == "preview":
+        note("error", f"cannot {action}: this checkout has no bound "
+             "factory state; pass --state-dir explicitly or choose the "
+             "owning state first")
+        return Outcome(3)
+    return None
+
+
+def _persist_flow_memory(memory, state_dir):
+    """Move base bytes fetched read-through into a newly claimed cache."""
+    if not memory:
+        return
+    for (source, revision), data in memory.items():
+        flow_extends.store_base(
+            state_dir,
+            {"source": source, "revision": revision,
+             "digest": flow_extends.digest_of(data)}, data)
+
+
+def _fetch_flow_base(repo, manifest_path, state_dir, memory=None):
     """Cache the ``flow.extends`` base of the manifest at
     ``manifest_path`` (#91). Returns ``None`` when there is nothing to
     do or the base is now cached, else ``(code, message)`` naming why it
@@ -157,13 +248,18 @@ def _fetch_flow_base(repo, manifest_path, state_dir):
     pins = flow_extends.validate_provenance([], node["extends"])
     if pins is None:
         return None
+    identity = raw.get("identity") if isinstance(raw.get("identity"),
+                                                 dict) else {}
+    return _fetch_flow_pins(repo, identity, pins, state_dir, memory=memory)
+
+
+def _fetch_flow_pins(repo, identity, pins, state_dir, memory=None):
+    """Fetch and cache one validated ``flow.extends`` pin, if needed."""
     cached = flow_extends.cache_reader(state_dir)(pins["source"],
                                                   pins["revision"])
     if cached is not None and \
             flow_extends.digest_of(cached) == pins["digest"]:
         return None
-    identity = raw.get("identity") if isinstance(raw.get("identity"),
-                                                 dict) else {}
     remote = GhCliRemote(identity.get("repo_id"),
                          f"{identity.get('owner')}/{identity.get('name')}",
                          cwd=repo)
@@ -173,6 +269,13 @@ def _fetch_flow_base(repo, manifest_path, state_dir):
     except RemoteError as exc:
         return ("flow-base-missing",
                 f"could not fetch the base flow {pins['source']}: {exc}")
+    if memory is not None:
+        if flow_extends.digest_of(data) != pins["digest"]:
+            return ("flow-base-digest-mismatch",
+                    f"the base flow {pins['source']} at the pinned revision "
+                    "does not hash to flow.extends.digest — nothing cached")
+        memory[(pins["source"], pins["revision"])] = data
+        return None
     if not flow_extends.store_base(state_dir, pins, data):
         return ("flow-base-digest-mismatch",
                 f"the base flow {pins['source']} at the pinned revision "
@@ -217,13 +320,14 @@ def _load_effective(args, flow_base, note):
 
 def run_plan(args, note):
     state_dir = _state_dir(args)
+    memory = _flow_memory(args)
     _report_fetch(_fetch_flow_base(args.repo, _manifest_path(args),
-                                   state_dir), note)
+                                   state_dir, memory=memory), note)
     try:
         plan = plan_mod.inspect(
             args.repo,
             manifest_source=args.manifest,
-            flow_base=flow_extends.cache_reader(state_dir))
+            flow_base=_flow_reader(state_dir, memory))
     except (plan_mod.PlanError, OSError) as exc:
         note("error", f"inspection failed: {exc}")
         return Outcome(4)
@@ -248,9 +352,32 @@ def run_apply(args, note):
         return Outcome(3)
     try:
         accepted = plan_mod.accept(plan, args.accepted_by)
+        # apply_plan re-checks these review gates before writing; check
+        # them before claiming storage too, so a modified or conflicted
+        # plan cannot even mint the checkout binding it would have used.
+        if plan_mod.plan_digest(accepted) != accepted.get("plan_digest") or \
+                accepted.get("conflicts") or \
+                not (accepted.get("manifest") or {}).get("effective"):
+            raise plan_mod.PlanError(
+                "plan digest does not match its contents — the plan was "
+                "modified after generation; re-inspect")
     except plan_mod.PlanError as exc:
         note("error", f"plan refused: {exc}")
         return Outcome(1)
+    try:
+        claimed = _claim_checkout_state(args)
+    except state_paths.StateError as exc:
+        note("error", f"checkout state error: {exc}")
+        return Outcome(3)
+    effective = (accepted.get("manifest") or {}).get("effective") or {}
+    pins = (effective.get("flow") or {}).get("extends")
+    if pins and claimed is not None and claimed.kind == "checkout":
+        failure = _fetch_flow_pins(
+            args.repo, effective.get("identity") or {}, pins,
+            _state_dir(args))
+        if failure is not None:
+            note("error", f"flow.extends: {failure[1]}")
+            return Outcome(4)
     store = ownership.SetupStore(_state_path(args))
     if plan["manifest"].get("effective"):
         try:
@@ -292,15 +419,23 @@ def _capture_publication_env(publication):
 
 def run_readiness(args, note):
     state_dir = _state_dir(args)
-    failure = _fetch_flow_base(args.repo, _manifest_path(args), state_dir)
+    memory = _flow_memory(args)
+    failure = _fetch_flow_base(args.repo, _manifest_path(args), state_dir,
+                               memory=memory)
     try:
         effective = _load_effective(
-            args, flow_extends.cache_reader(state_dir), note)
+            args, _flow_reader(state_dir, memory), note)
     except FlowBaseError as exc:
         if failure is not None:
             exc = FlowBaseError(failure[0], [{"path": "flow.extends",
                                               "message": failure[1]}],
                                 repo_id=exc.repo_id)
+        try:
+            _claim_checkout_state(args)
+        except state_paths.StateError as state_exc:
+            note("error", f"checkout state error: {state_exc}")
+            return Outcome(3)
+        _persist_flow_memory(memory, _state_dir(args))
         report = readiness_mod.record_flow_base_blocked(
             error=exc, store=ownership.SetupStore(_state_path(args)),
             registration_store=RegistrationStore(
@@ -316,6 +451,12 @@ def run_readiness(args, note):
         except (OSError, json.JSONDecodeError) as exc:
             note("error", f"cannot read readings {args.readings}: {exc}")
             return Outcome(4)
+    try:
+        _claim_checkout_state(args)
+    except state_paths.StateError as exc:
+        note("error", f"checkout state error: {exc}")
+        return Outcome(3)
+    _persist_flow_memory(memory, _state_dir(args))
     store = ownership.SetupStore(_state_path(args))
     registration_store = RegistrationStore(_registrations_path(args))
     collector = None
@@ -349,7 +490,7 @@ def _intake_store(args):
     keeps every setup file under its own state directory."""
     path = getattr(args, "intake_db", None) or None
     if path is None and getattr(args, "intake_fallback", True):
-        candidate = profile_state_dir(args.profile) / "intake.db"
+        candidate = _state_info(args).path / "intake.db"
         path = str(candidate) if candidate.is_file() else None
     if path is None:
         return None
@@ -415,6 +556,9 @@ def run_remove(args, note):
     except remove_mod.RemovalError as exc:
         note("error", f"removal plan refused: {exc}")
         return Outcome(1)
+    refused = _unbound_preview_refusal(args, note, "remove setup")
+    if refused is not None:
+        return refused
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
@@ -456,10 +600,11 @@ def run_upgrade(args, note):
         entry_id, resolution = spec.split("=", 1)
         resolutions[entry_id] = resolution
     state_dir = _state_dir(args)
+    memory = _flow_memory(args)
     installed = str(Path(args.repo) / plan_mod.MANIFEST_PATH)
     for manifest_path in dict.fromkeys((installed, _manifest_path(args))):
         _report_fetch(_fetch_flow_base(args.repo, manifest_path,
-                                       state_dir), note)
+                                       state_dir, memory=memory), note)
     try:
         plan = upgrade_mod.inspect_upgrade(
             args.repo, store,
@@ -468,7 +613,7 @@ def run_upgrade(args, note):
                 _registrations_path(args)),
             intake_store=_intake_store(args),
             resolutions=resolutions or None,
-            flow_base=flow_extends.cache_reader(state_dir))
+            flow_base=_flow_reader(state_dir, memory))
     except (upgrade_mod.UpgradeError, OSError) as exc:
         note("error", f"upgrade inspection failed: {exc}")
         return Outcome(4)
@@ -502,6 +647,9 @@ def run_migrate(args, note):
     except upgrade_mod.UpgradeError as exc:
         note("error", f"upgrade plan refused: {exc}")
         return Outcome(1)
+    refused = _unbound_preview_refusal(args, note, "migrate setup")
+    if refused is not None:
+        return refused
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
@@ -528,6 +676,9 @@ def run_migrate(args, note):
 def run_repair(args, note):
     """Restore interrupted migrations to their validated checkpoint —
     or park them with a specific conflict (F10 A3)."""
+    refused = _unbound_preview_refusal(args, note, "repair setup")
+    if refused is not None:
+        return refused
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
@@ -554,6 +705,9 @@ def run_repair(args, note):
 def run_rollback(args, note):
     """Restore the previous validated registration/configuration —
     the documented F10 rollback (A5)."""
+    refused = _unbound_preview_refusal(args, note, "roll back setup")
+    if refused is not None:
+        return refused
     try:
         store = ownership.SetupStore(_state_path(args))
     except ownership.OwnershipError as exc:
@@ -688,6 +842,10 @@ def register_subcommands(sub, *, parent=None, funcs=None):
         p.set_defaults(func=_COMMANDS[name] if funcs is None
                        else funcs[name])
 
+    def _state_dir_arg(p):
+        if parent is None:
+            p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+
     p = add("plan", help="inspect a repository and emit the "
                          "reviewable additive plan (read-only)")
     if parent is None:
@@ -696,8 +854,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                                       "(default: <repo>/.factory-kit.yml)")
     p.add_argument("--out", help="write the plan JSON here instead of "
                                  "stdout")
-    if parent is None:
-        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _state_dir_arg(p)
     _bind(p, "plan")
 
     p = add("apply", help="apply an accepted plan "
@@ -709,6 +866,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                    help="operator identity accepting the reviewed plan")
     p.add_argument("--state", help="setup-state.json override")
     p.add_argument("--registrations", help="registrations.json override")
+    _state_dir_arg(p)
     _bind(p, "apply")
 
     p = add("readiness", help="run substantive readiness and "
@@ -724,8 +882,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
     p.add_argument("--hermes-home")
     p.add_argument("--state")
     p.add_argument("--registrations")
-    if parent is None:
-        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _state_dir_arg(p)
     _bind(p, "readiness")
 
     p = add("status", help="dump the setup ledger")
@@ -733,6 +890,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
         p.add_argument("--repo", help="re-verify owned files against this "
                                       "repository root")
     p.add_argument("--state")
+    _state_dir_arg(p)
     _bind(p, "status")
 
     p = add("uninstall", help="emit the reviewable removal "
@@ -751,6 +909,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                         "entry (e.g. file:.factory-kit.yml=discard) — "
                         "the digest re-keys over it so acceptance "
                         "binds the resolution")
+    _state_dir_arg(p)
     _bind(p, "uninstall")
 
     p = add("remove", help="apply an accepted removal plan "
@@ -769,6 +928,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db")
+    _state_dir_arg(p)
     _bind(p, "remove")
 
     p = add("upgrade", help="emit the reviewable versioned "
@@ -788,8 +948,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                         "entry (e.g. file:.factory-kit.yml=discard) — "
                         "the digest re-keys over it so acceptance "
                         "binds the resolution")
-    if parent is None:
-        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _state_dir_arg(p)
     _bind(p, "upgrade")
 
     p = add("migrate", help="apply an accepted upgrade plan "
@@ -803,8 +962,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
     p.add_argument("--state")
     p.add_argument("--registrations")
     p.add_argument("--intake-db")
-    if parent is None:
-        p.add_argument("--state-dir", help=_STATE_DIR_HELP)
+    _state_dir_arg(p)
     _bind(p, "migrate")
 
     p = add("repair", help="restore interrupted migrations "
@@ -819,6 +977,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                    help="operator identity performing the repair")
     p.add_argument("--state")
     p.add_argument("--registrations")
+    _state_dir_arg(p)
     _bind(p, "repair")
 
     p = add("rollback", help="restore the previous validated "
@@ -833,6 +992,7 @@ def register_subcommands(sub, *, parent=None, funcs=None):
                    help="operator identity performing the rollback")
     p.add_argument("--state")
     p.add_argument("--registrations")
+    _state_dir_arg(p)
     _bind(p, "rollback")
 
 
@@ -846,4 +1006,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="command", required=True)
     register_subcommands(sub)
     args = parser.parse_args(argv)
-    return args.func(args)
+    try:
+        return args.func(args)
+    except state_paths.StateError as exc:
+        print(f"✗ checkout state error: {exc}", file=sys.stderr)
+        return 3

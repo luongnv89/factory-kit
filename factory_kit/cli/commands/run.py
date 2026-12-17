@@ -58,6 +58,7 @@ def _legacy_args(args: argparse.Namespace,
     ns = argparse.Namespace(**vars(args))
     ns.repo = opts.repo
     ns.state_dir = opts.state_dir
+    ns.state_dir_source = opts.sources.get("state_dir")
     ns.profile = opts.profile
     ns.json = opts.format == "json"
     return ns

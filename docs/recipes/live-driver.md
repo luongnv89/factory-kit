@@ -17,8 +17,8 @@ added after that run and are tested by the suite only.
 - **Exit codes** (`tick`, `watch`, `status`, `approve`, `reject`,
   `retry`): `0` ok · `1` refused or denied, including every refusal in
   section 1 (a missing, invalid or unreadable manifest exits `1`) ·
-  `2` usage error. Only `override` also exits `4` (unable: the store
-  refused the write); no subcommand exits `3`.
+  `2` usage error · `3` checkout-state ownership error. Only
+  `override` also exits `4` (unable: the store refused the write).
 
 ## 1 — What the driver checks before it runs
 
@@ -38,10 +38,13 @@ local; the identity check and the Pages check call GitHub:
 | `pages-not-configured` | `github-pages` provider, but Pages does not serve `gh-pages` at `/` ([github-pages-preview.md](github-pages-preview.md)) |
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
 | `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
+| `checkout-state-error` | checkout state ownership is ambiguous or unsafe (for example legacy state plus an independent binding, a corrupt binding, or broken `.git` metadata); choose the owner and pass `--state-dir` explicitly |
 
 `--profile <name>` and `--state-dir <dir>` choose the state directory
-(`--state-dir` wins). They go **before** the subcommand:
-`python3 -m factory_kit.run --profile fk tick --repo …`.
+(`--state-dir` wins). Without an explicit directory, an existing legacy
+profile store stays in place and a fresh git checkout uses the independent
+XDG store bound in its git common directory. They go **before** the
+subcommand: `python3 -m factory_kit.run --profile fk tick --repo …`.
 
 ## 2 — Drive the lane: `tick` and `watch`
 

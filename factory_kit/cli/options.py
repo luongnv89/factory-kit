@@ -17,10 +17,12 @@ counts restart after the subcommand.
 - ``repo``: flag > ``FACTORYKIT_REPO`` > the working directory. It has
   no manifest tier, because the manifest is read from inside the repo.
 - ``state_dir``: flag > ``FACTORYKIT_STATE_DIR`` > ``cli.state_dir``,
-  else :func:`~factory_kit.config.paths.profile_state_dir` of the
-  resolved profile. A manifest ``state_dir`` is ignored when the
-  profile came from a flag or a variable: the operator picked another
-  profile, and the repo's directory belongs to the one it names.
+  else the checkout-aware state directory of the resolved profile for
+  state-consuming commands: existing legacy profile state stays in
+  place, while a git checkout without legacy state gets an independent
+  XDG location. A manifest ``state_dir`` is ignored when the profile
+  came from a flag or a variable: the operator picked another profile,
+  and the repo's directory belongs to the one it names.
 
 An empty ``FACTORYKIT_*`` variable counts as unset. Relative paths are
 made absolute: a flag or variable against the working directory, a
@@ -211,9 +213,40 @@ def resolve(ns: argparse.Namespace, *, env: Mapping[str, str] | None = None,
     if sources.get("state_dir") == "manifest" and \
             sources["profile"] in ("flag", "env"):
         state_dir = None
+    if state_dir is None and given.get("command") == "setup" and \
+            given.get("state") and given.get("registrations"):
+        # The two per-file flags are a complete explicit owner for the
+        # setup ledger. Mirror the setup cores: their state directory is
+        # the registrations file's parent. In particular they must win
+        # even when the checkout's implicit ownership is broken.
+        registrations = base / given["registrations"]
+        state_dir, sources["state_dir"] = str(registrations.parent), "flag"
     if state_dir is None:
-        state_dir, sources["state_dir"] = \
-            str(paths.profile_state_dir(profile)), "profile"
+        # Only state-consuming commands resolve checkout ownership.
+        # guard/completion have no state store, so a broken or ambiguous
+        # checkout must not block them (and --version never resolves).
+        if given.get("command") in {"status", "run", "setup", "doctor"}:
+            state_repo: Path | None = repo
+            if given.get("command") == "setup" and \
+                    given.get("setup_command") == "status" and \
+                    sources.get("repo") == "cwd":
+                # Setup's ledger status without a repository is not about
+                # whatever checkout the operator happens to stand in.
+                state_repo = None
+            try:
+                state = paths.checkout_state(
+                    state_repo, profile, initialize=False, env=env)
+            except paths.StateError as exc:
+                raise OptionError(
+                    str(exc),
+                    hint="pass --state-dir explicitly after choosing "
+                         "the state owner") from exc
+            state_dir = str(state.path)
+            sources["state_dir"] = "profile" if state.kind == "legacy" \
+                else "checkout"
+        else:
+            state_dir, sources["state_dir"] = \
+                str(paths.profile_state_dir(profile)), "profile"
     elif sources["state_dir"] == "manifest":
         state_dir = str(repo / state_dir)
     else:
