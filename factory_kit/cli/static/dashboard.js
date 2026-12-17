@@ -40,6 +40,7 @@
 
   function fail() {
     code = null;
+    if (window.loadTasks) window.loadTasks(null);
     board.hidden = true;
     gate.hidden = false;
     input.value = "";
@@ -74,6 +75,7 @@
       render(data);
       gate.hidden = true;
       board.hidden = false;
+      if (window.loadTasks) window.loadTasks(code);
       say("updated " + new Date().toLocaleTimeString());
     }).catch(function () {
       board.hidden = true;

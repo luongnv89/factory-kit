@@ -1,21 +1,23 @@
 """The local-only dashboard server of ``factorykit serve`` (issue #214).
 
-A read-only, loopback-only projection of the status observation: a
-:class:`http.server.ThreadingHTTPServer` bound to ``127.0.0.1`` that
-serves exactly three static assets (``/``, ``/dashboard.js``,
-``/dashboard.css``) out of the package and one JSON endpoint,
-``/api/v1/status``. A request without exactly one ``Host`` header
+A read-only, loopback-only projection of the status observation and
+task board: a :class:`http.server.ThreadingHTTPServer` bound to ``127.0.0.1`` that
+serves exactly five static assets (``/``, ``/dashboard.js``,
+``/dashboard.css``, ``/tasks.js`` and ``/tasks.css``) out of the package
+and two JSON endpoints, ``/api/v1/status`` and ``/api/v1/tasks``.
+A request without exactly one ``Host`` header
 naming this server's own authority (the port omitted only when it is
 the canonical 80), a foreign or duplicate ``Origin``, or a cross-site
 ``Sec-Fetch-Site`` is refused; any method other than GET is 405, any
 other path 404, and error bodies are a generic word, never the failing
 detail. No CORS headers are ever emitted.
 
-``/api/v1/status`` requires exactly one ``Authorization: Bearer`` of
+Both JSON endpoints require exactly one ``Authorization: Bearer`` of
 the per-run access code, compared in constant time on bytes. The code
-never appears in a URL, a log or a response. The answer is the
+never appears in a URL, a log or a response. The status answer is the
 count-only reduction of :func:`reduced` — never an item, never a field
-of one. A failing observation is a generic 503. Every response carries
+of one; the tasks answer is the caller's explicitly safe projection. A
+failing observation is a generic 503. Every response carries
 ``Cache-Control: no-store``, ``X-Content-Type-Options: nosniff`` and a
 content security policy limited to ``'self'`` with no form action and
 no framing. The server writes no access log and resolves no names:
@@ -39,6 +41,8 @@ _STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
+    "/tasks.js": ("tasks.js", "text/javascript; charset=utf-8"),
+    "/tasks.css": ("tasks.css", "text/css; charset=utf-8"),
 }
 
 _ASSET_ROOT = Path(__file__).with_name("static")
@@ -91,12 +95,16 @@ class _LoopbackServer(ThreadingHTTPServer):
 
 
 def make_server(port: int, access_code: str,
-                observe: Callable[[], dict]) -> ThreadingHTTPServer:
+                observe: Callable[[], dict], *,
+                tasks: Callable[[], dict] | None = None
+                ) -> ThreadingHTTPServer:
     """A loopback dashboard server bound to ``127.0.0.1:port`` (port 0
     picks a free one), not yet serving.
 
     ``observe`` is called afresh for every authorized ``/api/v1/status``
-    request; its exceptions become a generic 503.
+    request and ``tasks`` for every authorized ``/api/v1/tasks`` request;
+    their exceptions become a generic 503, as does a tasks request when
+    no tasks projection is configured.
     """
     key = access_code.encode("utf-8")
 
@@ -156,13 +164,17 @@ def make_server(port: int, access_code: str,
                 body = (_ASSET_ROOT / name).read_bytes()
                 self._send(200, body, content_type)
                 return
-            if self.path == "/api/v1/status":
+            if self.path in ("/api/v1/status", "/api/v1/tasks"):
                 if not self._authorized():
                     self._deny(401)
                     return
+                if self.path == "/api/v1/tasks" and tasks is None:
+                    self._deny(503)
+                    return
                 try:
-                    body = json.dumps(reduced(observe()),
-                                      sort_keys=True).encode("utf-8")
+                    payload = tasks() if self.path == "/api/v1/tasks" \
+                        and tasks is not None else reduced(observe())
+                    body = json.dumps(payload, sort_keys=True).encode("utf-8")
                 except Exception:
                     self._deny(503)
                     return

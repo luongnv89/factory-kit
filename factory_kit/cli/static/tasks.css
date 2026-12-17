@@ -1,0 +1,131 @@
+/* Task board ledger rows, scoped under #tasks. */
+#tasks {
+  margin-top: 1.5rem;
+  border-top: 2px solid var(--black);
+  padding-top: .8rem;
+}
+#tasks .tasks-heading {
+  align-items: baseline;
+}
+#tasks-hosted {
+  color: var(--gray);
+  font-size: .8rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+#tasks-note {
+  margin: .5rem 0;
+  color: var(--gray);
+  font-size: .85rem;
+}
+#task-list {
+  list-style: none;
+  margin: .8rem 0 0;
+  padding: 0;
+}
+#tasks .task-card {
+  margin: 0 0 .8rem;
+  padding: .65rem .7rem;
+  border: 1px solid var(--black);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#tasks .task-head {
+  display: flex;
+  gap: .6rem;
+  align-items: baseline;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--black);
+  padding-bottom: .35rem;
+}
+#tasks .task-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .95rem;
+  font-weight: bold;
+  overflow-wrap: anywhere;
+}
+#tasks .task-state {
+  font-size: .8rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+  white-space: nowrap;
+}
+#tasks .task-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .25rem .8rem;
+  margin-top: .45rem;
+  color: var(--gray);
+  font-size: .78rem;
+}
+#tasks .task-meta span {
+  min-width: 0;
+}
+#tasks .task-heartbeat {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+#tasks .task-blocked {
+  margin: .45rem 0 0;
+  font-size: .9rem;
+}
+#tasks .task-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .3rem .9rem;
+  margin-top: .45rem;
+  font-size: .82rem;
+}
+#tasks .task-link {
+  color: var(--black);
+  text-decoration-thickness: 1px;
+}
+#tasks .task-activity-heading {
+  margin: .6rem 0 0;
+  font-size: .82rem;
+}
+#tasks .task-activity {
+  margin: .25rem 0 0;
+  padding-left: 1.2rem;
+  color: var(--gray);
+  font-size: .78rem;
+}
+#tasks .task-activity li {
+  margin: .12rem 0;
+  padding-left: .1rem;
+}
+#tasks .task-worktree {
+  margin-top: .55rem;
+  font-size: .8rem;
+  min-width: 0;
+}
+#tasks .task-worktree-label {
+  display: block;
+  color: var(--gray);
+  margin-bottom: .15rem;
+}
+#tasks .task-worktree-path {
+  display: inline-block;
+  max-width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}
+#tasks .task-worktree-path:target {
+  outline: 2px solid var(--black);
+  outline-offset: 2px;
+}
+#tasks-empty {
+  margin: .7rem 0 0;
+}
+@media (max-width: 30rem) {
+  #tasks .task-head,
+  #tasks .tasks-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: .2rem;
+  }
+  #tasks .task-state { white-space: normal; }
+  #tasks .task-meta,
+  #tasks .task-links {
+    flex-direction: column;
+    gap: .2rem;
+  }
+}

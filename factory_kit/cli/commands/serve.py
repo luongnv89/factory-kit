@@ -1,9 +1,9 @@
-"""``factorykit serve`` (issue #214).
+"""``factorykit serve`` (issues #214 and #216).
 
 A loopback-only read-only dashboard over the same local observation as
-:mod:`factory_kit.cli.commands.status` — never a remote call, never a
-driver. The server of :mod:`factory_kit.cli.dashboard` binds
-``127.0.0.1`` only; ``--port`` picks the port (0, the default, a free
+:mod:`factory_kit.cli.commands.status`, plus its safe task-board
+projection — never a remote call, never a driver. The server of
+:mod:`factory_kit.cli.dashboard` binds ``127.0.0.1`` only; ``--port`` picks the port (0, the default, a free
 one). There is no host option.
 
 Every run mints a fresh access code and writes it to a
@@ -58,13 +58,14 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
     from factory_kit.run import cli as run_cli
 
     from .. import dashboard
+    from ..tasks import task_view
 
-    def observe() -> dict:
+    def observe(*, projection=None) -> dict:
         ns = argparse.Namespace(
             repo=opts.repo, state_dir=opts.state_dir,
             state_dir_source=opts.sources.get("state_dir"),
             profile=opts.profile, board=None)
-        return run_cli.observe_status(ns)
+        return run_cli.observe_status(ns, projection=projection)
 
     try:
         observe()
@@ -73,7 +74,9 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
 
     code = dashboard.new_access_code()
     try:
-        server = dashboard.make_server(args.port, code, observe)
+        server = dashboard.make_server(
+            args.port, code, observe,
+            tasks=lambda: observe(projection=task_view))
     except OSError as exc:
         raise UnableError(
             f"cannot bind 127.0.0.1:{args.port}: {exc.strerror or exc}",
