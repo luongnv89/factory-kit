@@ -216,10 +216,11 @@ The test guard's own exit code passes through unchanged:
 ### `factorykit serve`
 
 `factorykit serve` runs the read-only flow dashboard as a small web
-page. It is the same entirely local observation as `factorykit status`
-— durable state, the manifest, read-only git probes — served over HTTP
-so a browser can render it. It makes no remote call and builds no
-driver.
+page. It pairs the same entirely local observation as `factorykit
+status` — durable state, the manifest, read-only git probes — with a
+shallow redacted ledger of the selected repository's head, commits,
+changes, diff totals and worktrees, served over HTTP so a browser can
+render both. It makes no remote call and builds no driver.
 
 ```text
 $ factorykit serve
@@ -240,12 +241,18 @@ Usage:
   printed URL, open the access code file and paste its contents into
   the form; the page keeps it in memory only and never submits the
   form itself. The code never appears in a URL.
-- The browser page has a manual Refresh button; nothing is polled or
-  pushed. It shows the count of work per stage, how many works are
-  stuck, and loading/empty/failure states. A rejected access code
-  (401) drops back to the form — paste the right one. A temporarily
-  unavailable status (the observation failed or the server restarted)
-  keeps the code and offers a Retry button that reloads with it.
+- The browser page has a manual Refresh button near the top; nothing is
+  polled or pushed. It shows a shallow git ledger before the stage
+  counts: current/unborn/detached head state, recent commit subjects,
+  changed paths, numstat totals with their diff scope, and linked
+  worktree basenames. It then shows the count of work per stage, how
+  many works are stuck, and loading/empty/failure states. A rejected
+  access code (401) drops back to the form — paste the right one. A
+  temporarily unavailable status (the observation failed or the server
+  restarted) keeps the code and offers a Retry button that reloads with
+  it. A git failure is local to the git section and does not hide the
+  stage counts; unavailable sections are labelled distinctly from known
+  empty ones.
 
 Trust boundaries:
 
@@ -256,10 +263,21 @@ Trust boundaries:
 - A request whose `Host` is not exactly this server's own
   `127.0.0.1:<port>` is refused, as is a cross-site `Origin` or
   `Sec-Fetch-Site`, and any method other than GET.
-- The one API endpoint, `GET /api/v1/status`, requires exactly one
-  `Authorization: Bearer <code>` header and answers only counts:
-  `{"version": 1, "stages": [{"stage": ..., "count": ...}], "stuck":
-  n}`. No work item, field or reason ever crosses.
+- The API endpoints, `GET /api/v1/status` and `GET /api/v1/git`,
+  require exactly one `Authorization: Bearer <code>` header. Status
+  answers only counts: `{"version": 1, "stages": [{"stage": ...,
+  "count": ...}], "stuck": n}`. No work item, field or reason ever
+  crosses. Git answers the version-1 local snapshot `{"version": 1,
+  "head": ..., "commits": ..., "changes": ..., "diff": ..., "worktrees":
+  ...}`: short object ids, redacted and control-escaped commit subjects,
+  paths, branches and worktree basenames. Submodule changes are ignored,
+  and untracked paths appear in `changes` but are excluded from the
+  numstat totals. The answer contains no absolute worktree path or file
+  content; each section is independently `null`
+  when unavailable rather than pretending to be empty. The git probes are
+  read-only, disable hooks, external diff/filter execution and terminal
+  credential prompts, strip inherited `GIT_*` repository overrides, and
+  make no remote request.
 
 Stop it with Ctrl+C (or SIGTERM); the exit code is 130 and the access
 code file is deleted. Exit codes otherwise follow the table: 3 for the
