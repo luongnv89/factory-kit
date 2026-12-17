@@ -1,0 +1,445 @@
+# Recipe: set up a project with a coding agent
+
+This recipe is for a coding agent (Claude Code, Codex, Hermes or similar)
+working **in the project to be set up**, not in this repository. Point the
+agent here, and it can take a new or existing project to factory-kit
+readiness: labelled GitHub issues go through implementation, review,
+required checks and a guarded merge that waits for the operator's
+approval. The agent does every step it is allowed to and stops at each
+operator decision.
+
+Copy-paste prompt for the operator:
+
+```text
+Set up this project for factory-kit. Follow
+https://raw.githubusercontent.com/luongnv89/factory-kit/main/docs/recipes/agent-setup.md
+step by step, and stop at every operator stop it lists.
+```
+
+The rest of this file is addressed to the agent.
+
+## Read this first: what you do and where you stop
+
+You run the commands and draft the files. The operator makes every
+decision that grants authority or publishes something. Stop, show what you
+are about to do, and wait for an explicit reply before you:
+
+| Stop | Why it is the operator's |
+|---|---|
+| create a GitHub repository, push a branch or open a pull request | it publishes code under the operator's account |
+| choose the role models and the GitHub logins in `authorization` | they decide who and what acts on the repository |
+| set `authorization.execution_opt_in: true` | it lets the factory act at all; it is part of the plan the operator accepts |
+| pass `--accepted-by` to `setup apply` | acceptance binds the reviewed plan digest; never accept on the operator's behalf |
+| change branch protection | it is a repository owner's act |
+| create the `hermes cron` job | it starts the factory |
+
+Never print, log or commit a token or secret value. Secrets appear in the
+manifest only as `env:` or `hermes-secrets:` references.
+
+"Deployment follows factory-kit" means: an issue labelled `factory-kit`
+ends as a squash merge the operator approved, with an optional preview
+(GitHub Pages or Vercel) of the exact head before the approval. A
+production deploy and a package publish are disabled operations in every
+manifest; factory-kit never runs them. If the operator expects either,
+say so before you start.
+
+Each step ends with a short report: the commands you ran, their exit
+codes and the JSON fields you read. When a step is blocked, report the
+blocker and stop; do not work around a check.
+
+Relative links in this file resolve under `$KIT/docs/recipes/` once Step 1
+has cloned the kit. This file tracks `main`; Step 1 installs the latest
+release. Where they differ, the release's own files (the skill, the manifest template, the
+workflows) win, except that Step 1 is the install command to use.
+
+## Step 0 — Variables
+
+Run every command from the project root. Set these once and reuse them:
+
+```bash
+REPO="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"   # the project
+STATE="$REPO/.factory-kit"                                  # its factory-kit state
+ST=(--state "$STATE/setup-state.json" --registrations "$STATE/registrations.json")
+KIT="$HOME/.local/share/factory-kit"                        # the kit checkout
+FK="$KIT/.venv/bin/factorykit"                              # the kit CLI
+```
+
+`ST` is the state-flag array the `factory-setup` skill passes to its
+setup subcommands.
+
+## Step 1 — Install the kit
+
+You need git, the GitHub CLI logged in (`gh auth status`), Python 3.14
+or later and Hermes 0.21.5 or later. Report a missing tool and stop;
+install Hermes only if the operator asks.
+
+If `$KIT/.git` exists, a cron job on this host may run from that
+checkout: keep it at the version it has (`git -C "$KIT" describe --tags`),
+skip the clone and the checkout, and report that version. Otherwise clone
+the kit and check out
+its latest release tag (the version sort keeps `v1.0.0` above
+`v1.0.0b1`):
+
+```bash
+git clone https://github.com/luongnv89/factory-kit.git "$KIT"
+TAG="$(git -C "$KIT" -c versionsort.suffix=a -c versionsort.suffix=b \
+    -c versionsort.suffix=rc tag --sort=-v:refname | head -1)"
+git -C "$KIT" checkout "$TAG"
+```
+
+Then install the checkout into a virtual environment inside it (the
+README's install from a checkout), so the CLI and the checkout's files are
+one version. A reused checkout that already has a working `$FK` keeps it:
+reinstalling under a running tick could break it.
+
+```bash
+if ! "$FK" --version 2>/dev/null; then
+  python3.14 -m venv "$KIT/.venv"          # or python3, if it is 3.14 or later
+  "$KIT/.venv/bin/pip" install "$KIT"
+  "$FK" --version
+fi
+"$FK" doctor --repo "$REPO" --state-dir "$STATE"
+```
+
+`doctor` is read-only. Before setup, `manifest` and `state-dir` warnings
+are expected; report every `fail` line. The checkout supplies the skill,
+the manifest template, the workflow files and the cron wrapper; the
+virtual environment supplies the `factorykit` command.
+
+The setup procedure itself is the `factory-setup` skill,
+`$KIT/skills/factory-setup/SKILL.md`. Read it now; Step 5 hands off to
+it. Where the skill writes `factory-setup`, run `"$FK" setup`; where it
+writes `factory-run`, run `"$FK" run`.
+
+## Step 2 — Classify the project
+
+Read these facts and report them as a table before you change anything.
+On a new project several of them exit non-zero; that is a finding, not a
+failure.
+
+```bash
+git -C "$REPO" rev-parse --is-inside-work-tree      # a git repository?
+git -C "$REPO" rev-list -n 1 HEAD                    # any commit?
+git -C "$REPO" remote get-url origin                 # a remote?
+git -C "$REPO" status --porcelain                    # uncommitted work?
+gh repo view --json nameWithOwner,visibility,defaultBranchRef   # needs a GitHub origin
+ls "$REPO/.github/workflows" 2>/dev/null             # existing CI
+for f in .factory-kit.yml .factory-kit .gitissue.yml .idd.yml; do
+  [ -e "$REPO/$f" ] && echo "present: $f"
+done
+```
+
+| Finding | Route |
+|---|---|
+| `.factory-kit.yml` already exists | the project is set up or half set up: follow the skill's "Re-check health" branch, not this recipe |
+| uncommitted work | stop and ask the operator to commit or stash it; never stash it yourself |
+| not a git repository, or no commit | new project: Step 3a from item 1 |
+| no CI workflow that runs the tests on pull requests | Step 3a from item 2 |
+| no `origin` on GitHub | Step 3a, item 3 |
+| on GitHub with a CI job that runs the tests | existing project: Step 3b |
+
+## Step 3a — New project: create what factory-kit needs
+
+factory-kit needs a GitHub repository with a default branch, a test
+command, and at least one CI job that runs it on every pull request.
+
+1. **Initialize.** If there is no repository, run `git init -b main`. A
+   project with no code yet needs at least a README and one passing test.
+   Commit what is there.
+2. **Add CI.** Find the test command (Step 3b, `acceptance_commands`
+   row). Write `.github/workflows/ci.yml` that runs it on every pull
+   request and on pushes to the default branch, with no `paths:` filter
+   and no `if:` on the job: a required check must report on every pull
+   request. The job's `name:` is the check context the manifest and
+   branch protection will require. For a Python project:
+
+   ```yaml
+   name: CI
+   on:
+     pull_request:
+     push:
+       branches: [main]
+   permissions:
+     contents: read
+   jobs:
+     tests:
+       name: Unit tests
+       runs-on: ubuntu-latest
+       steps:
+         - uses: actions/checkout@v4
+         - uses: actions/setup-python@v5
+           with:
+             python-version: "3.14"
+         - run: python3 -m unittest discover -s tests
+   ```
+
+   Use the project's own toolchain and test command for other stacks.
+   On a project without a remote, commit it to the default branch; on a
+   GitHub project, open it as a pull request (stop first).
+3. **Create the GitHub repository.** Stop and ask for the owner, the name
+   and the visibility, then run
+   `gh repo create <owner>/<name> --<private|public> --source "$REPO" --push`.
+   Branch protection on a private repository needs a paid GitHub plan;
+   without it readiness blocks with `base-unprotected`. Say so when the
+   operator picks private on a free account.
+
+Then continue with Step 3b.
+
+## Step 3b — Find the facts the manifest needs
+
+Collect each value from its source. Never guess one: a value you cannot
+read goes to the operator as a question.
+
+| Manifest field | Source |
+|---|---|
+| `identity.repo_id` | `gh api repos/<owner>/<name> --jq .node_id` (an `R_…` node ID) |
+| `identity.owner`, `identity.name`, `registration.owner` | `gh repo view --json nameWithOwner --jq .nameWithOwner`; keep it as `REPO_NAME`, the skill's `--repo-name` value |
+| `authorization.github_actors` | the operator's GitHub login; `gh api user --jq .login` is a suggestion, not a decision |
+| `runtime.roles.*.model` | ask the operator; the tested model is in [support-matrix.md](support-matrix.md#tested-pin-set) |
+| `skills.approved` | the template's pins, which match the support matrix; readiness compares them with the host |
+| `verification.acceptance_commands` | the command the CI job runs; else the README, `package.json` scripts, `Makefile`, `pyproject.toml`; else propose the stack's default runner (`python3 -m unittest discover -s tests`, `npm test`) and ask |
+| `verification.required_checks.contexts` | the job `name:` values of the CI workflows that run on every pull request, plus `Test guard` (Step 6) and `Gitleaks`, `Semgrep`, `OSV-Scanner` (Step 4) |
+| `endpoint.preview` | `provider: none` unless the operator wants a preview; see [github-pages-preview.md](github-pages-preview.md) |
+
+Run the test command once locally and report whether it passes. A
+failing suite is the operator's to fix before any work is dispatched.
+
+## Step 4 — Copy in the security scanners (one pull request)
+
+factory-kit never writes workflows into a project. You add them in one
+pull request (stop before you push it), from the kit checkout.
+The test guard follows in Step 6: it reads `.factory-kit.yml` from the
+base branch, so it fails until the manifest is merged.
+
+**Security scanners** ([security-scanning.md](security-scanning.md)).
+   Copy `.github/workflows/security.yml` and
+   `tools/security/scan_gate.py` to the same paths. If the default
+   branch is not `main`, change the workflow's `push: branches:` to it.
+   Create the three accept-lists fresh, not from the kit (the kit's carry
+   its own findings): an empty `.gitleaksignore`, a
+   `.semgrep-baseline.json` holding `{"version": 1, "accepted": []}`, and
+   an `osv-scanner.toml` holding one comment line. Contexts: `Gitleaks`,
+   `Semgrep`, `OSV-Scanner`.
+If the project already runs a scanner or a check under one of these
+names, report the clash and ask before you add a second one.
+
+Wait until the pull request's checks pass and the operator merges it.
+
+## Step 5 — Draft the manifest and run the setup skill
+
+Create the state folder the skill expects (it ignores itself), and start
+the candidate from the template:
+
+```bash
+mkdir -p "$STATE"
+printf '%s\n' '# factory-kit per-repo state; untracked by default' '*' > "$STATE/.gitignore"
+cp "$KIT/docs/examples/template.factory-kit.yml" "$STATE/candidate.factory-kit.yml"
+```
+
+Edit the candidate:
+
+- Replace the template's header comment (the lines above `factory_kit: 1`)
+  with one line, `# factory-kit manifest for <owner>/<name>`.
+- Replace every `<...>` placeholder with the Step 3b values. Set
+  `contexts` to the project's CI jobs plus `Test guard`, `Gitleaks`,
+  `Semgrep` and `OSV-Scanner`. `grep -n '<' "$STATE/candidate.factory-kit.yml"`
+  must then print nothing.
+- Ask the operator whether to set `authorization.execution_opt_in: true`
+  now. With `false`, setup and readiness still complete but the driver
+  acts on nothing, and turning it on later is a manifest change through
+  the skill's upgrade branch.
+- Keep every other value from the template unless the operator asks
+  otherwise; [the reference manifest](../examples/reference.factory-kit.yml)
+  explains each field.
+
+Now follow the skill, `$KIT/skills/factory-setup/SKILL.md`, from "Repo
+Sync Before Edits" through Workflow Steps 1 to 5, with
+`--manifest "$STATE/candidate.factory-kit.yml"` on Step 1 and
+`--repo-name "$REPO_NAME"` on Step 4. The skill owns the sync, the plan,
+the acceptance gate, apply, readiness and the read-back; follow its rules
+as written. Notes:
+
+- Run the skill's commands with its state flags (`"${ST[@]}"`,
+  `--state-dir "$STATE"`). Ignore the `review_hint` in `plan.json`: it
+  omits them and would write to the operator profile's state instead of
+  `$STATE`.
+- Readiness probes base protection, so on a project without it the first
+  run ends `not-ready`. That is expected: Steps 6 and 7 clear it.
+- Apply writes `.factory-kit.yml` and does not commit it. Commit it in its
+  own pull request (stop first), and wait for the operator to merge it
+  before Step 6.
+
+## Step 6 — Add the test guard (one pull request)
+
+Once `.factory-kit.yml` is on the default branch, add the test guard; with
+no manifest at the base revision the guard exits 3 and the check fails.
+**Test guard** ([test-guard.md](test-guard.md)). Add
+`.github/workflows/test-guard.yml` below, with `<kit commit>` replaced
+by `git -C "$KIT" rev-parse HEAD`. It is the recipe's
+target-project variant: the guard code comes from the pinned kit
+commit, never from the pull request. The recipe notes that no suite
+test or live run has exercised this variant yet; say so in the pull
+request. Context: `Test guard`.
+
+```yaml
+name: Test guard
+run-name: "test-guard ${{ github.event.action }} #${{ github.event.pull_request.number }}"
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+  actions: read
+concurrency:
+  group: test-guard-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  test-guard:
+    name: Test guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/checkout@v4
+        with:
+          repository: luongnv89/factory-kit
+          ref: <kit commit>
+          path: .factory-kit-src
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Run the test guard
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        # -P keeps the PR checkout off sys.path: only the pinned kit runs.
+        run: |
+          export PYTHONPATH="$GITHUB_WORKSPACE/.factory-kit-src"
+          python3 -P -m factory_kit.verification.testguard \
+            --base "$BASE_SHA" --head "$HEAD_SHA" \
+            --pr "$PR_NUMBER" --repo "$REPO" \
+            --head-repo "$HEAD_REPO" --head-ref "$HEAD_REF" \
+            --workflow test-guard.yml
+```
+
+Check that the default `test_globs` match the project's test files
+([Configuration](test-guard.md#configuration)); if not, propose
+`verification.test_guard` keys for the manifest.
+
+Wait until its checks pass and the operator merges it.
+
+## Step 7 — Clear readiness blockers
+
+Readiness exits 1 with `blocker_codes` and a remediation for each. The
+full list is in [operations.md](operations.md). Who clears them:
+
+| Blocker | Who |
+|---|---|
+| `base-unprotected`, `verification-contract-unmet` | the repository owner; you may prepare the command below |
+| `model-auth-failed`, `model-unavailable` | the operator (`hermes auth <provider>`, or another model) |
+| `missing-worker-profile`, `skill-version-mismatch`, `worker-skill-unloadable` | the operator's Hermes setup; quote the remediation text |
+| `conflicting-task-owner` | the operator: another automation merges in this repository |
+| `missing-executable`, `unsupported-version` | install or upgrade the named tool, with the operator's go-ahead |
+
+Branch protection that satisfies readiness requires every manifest
+context, an up-to-date branch (`strict`) and `enforce_admins`. Read the
+current rule first (`gh api repos/<owner>/<name>/branches/<branch>/protection`),
+because the call below replaces it. Show the operator the merged
+contexts and run it only on their reply:
+
+```bash
+gh api -X PUT repos/<owner>/<name>/branches/<branch>/protection --input - <<'EOF'
+{
+  "required_status_checks": {
+    "strict": true,
+    "contexts": ["<every manifest context>"]
+  },
+  "enforce_admins": true,
+  "required_pull_request_reviews": null,
+  "restrictions": null
+}
+EOF
+```
+
+A pull request that edits a workflow can change the check that judges
+it. [test-guard.md](test-guard.md#known-limits) recommends a flow gate on
+`.github/workflows/**`; propose it to the operator as a later manifest
+upgrade.
+
+Re-run readiness (skill Step 4) after each fix until it reports
+`verdict: ready` and `dispatch: allowed`, then run the skill's Step 5
+read-back: `setup_enabled: true`, `registration.status: enabled`.
+
+## Step 8 — Start the factory
+
+Only after readiness passes, with `.factory-kit.yml` committed and
+`execution_opt_in: true`, and only on the operator's reply.
+
+### One foreground pass
+
+Check the driver with one bounded pass and the dashboard. A pass may
+dispatch an issue already labelled `factory-kit`.
+
+```bash
+"$FK" run --state-dir "$STATE" watch --repo "$REPO" --interval 1 --max-passes 1
+"$FK" run --state-dir "$STATE" status --repo "$REPO"
+```
+
+### The cron tick
+
+The live driver is a `hermes cron` job running
+`tools/hermes/factory-kit-tick.sh` once a minute
+([operations.md](operations.md#live-cadence--hermes-cron-runs-tick-72)).
+The wrapper reads one settings file,
+`~/.hermes/scripts/factory-kit-tick.env`, so a host drives one project
+through it. If that file exists, or `hermes cron list` shows a
+`factory-kit-tick` job, stop and ask: it serves another project.
+Otherwise:
+
+```bash
+mkdir -p ~/.hermes/scripts
+cp "$KIT/tools/hermes/factory-kit-tick.sh" ~/.hermes/scripts/
+cat > ~/.hermes/scripts/factory-kit-tick.env <<EOF
+FACTORY_KIT_CHECKOUT=$KIT
+FACTORY_KIT_REPO=$REPO
+FACTORY_KIT_STATE_DIR=$STATE
+FACTORY_KIT_PYTHON=$KIT/.venv/bin/python
+FACTORY_KIT_PATH=$(dirname "$(command -v hermes)"):$(dirname "$(command -v gh)"):$(dirname "$(command -v git)"):/usr/bin:/bin
+EOF
+hermes cron create 'every 1m' --name factory-kit-tick \
+    --script factory-kit-tick.sh --no-agent --deliver local
+```
+
+`FACTORY_KIT_STATE_DIR` must be the same `$STATE` setup used: without
+it the tick reads the profile's state, finds no registration and refuses
+with `registration-not-enabled`. Size `cron.script_timeout_seconds` as
+the operations recipe says, and add the preview CLI's folder to
+`FACTORY_KIT_PATH` when the manifest declares a preview.
+
+### First issue
+
+Ask the operator for a small issue and to label it `factory-kit`.
+Approval requests name the pull request and its head; the operator
+approves with `"$FK" run approve` ([live-driver.md](live-driver.md)).
+
+## Final report
+
+End with:
+
+- **Result:** ready and running, ready but not started, or blocked.
+- **Evidence:** each command, its exit code and the fields read
+  (`plan_digest`, `outcome`, `verdict`, `blocker_codes`,
+  `setup_enabled`), and the pull requests opened.
+- **Operator actions left:** each open stop from the table at the top,
+  each blocker with its remediation, and the pull requests waiting for a
+  merge.

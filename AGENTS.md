@@ -1,5 +1,7 @@
 # AGENTS.md
 
+These rules are for working on factory-kit itself. To set up factory-kit in another project, follow `docs/recipes/agent-setup.md` instead.
+
 ## Commands
 - Runtime: Python 3.14, stdlib only. There is no install step; don't add third-party imports to `factory_kit/`
 - Test one module: `PYTHONPATH=tests python3 -m unittest run.test_flow` (`tests/` is the import root, so `tests/run/test_flow.py` is `run.test_flow`)

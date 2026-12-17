@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- [Agent setup recipe](docs/recipes/agent-setup.md): point a coding agent
+  at it from a new or existing project, and it installs the kit, adds the
+  missing CI and required checks, drafts `.factory-kit.yml` from the
+  project, runs the `factory-setup` skill and starts the `hermes cron`
+  driver, stopping at each operator decision. The README's quick start
+  carries the copy-paste prompt.
 - The `Publish to PyPI` workflow (#187), `.github/workflows/publish.yml`.
   A pushed `v*` tag is its only trigger. The build job refuses a tag that
   is not on main or does not match `factory_kit.VERSION`, builds the sdist
