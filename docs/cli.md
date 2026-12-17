@@ -12,6 +12,7 @@ arguments without running the command.
 |---|---|
 | `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest. |
 | `factorykit status` | Show the read-only flow dashboard, including checks and stuck work. |
+| `factorykit serve` | Serve the read-only flow dashboard in a browser, loopback only. |
 | `factorykit guard --base BASE --head HEAD` | Check a revision range for weakened tests using the base revision's [test guard policy](recipes/test-guard.md). |
 | `factorykit setup` | Inspect and configure a repository or manage its registration. |
 | `factorykit run` | Run the live driver or record an operator decision. |
@@ -211,6 +212,54 @@ The test guard's own exit code passes through unchanged:
 - 4: a git command failed (for example, the working directory is not a
   git repository and no `--repo` was given), or a crash.
 - 130: Ctrl+C. The working directory is restored.
+
+### `factorykit serve`
+
+`factorykit serve` runs the read-only flow dashboard as a small web
+page. It is the same entirely local observation as `factorykit status`
+— durable state, the manifest, read-only git probes — served over HTTP
+so a browser can render it. It makes no remote call and builds no
+driver.
+
+```text
+$ factorykit serve
+http://127.0.0.1:51234/
+Access code file: /tmp/factorykit-xxxxxxxx.txt
+```
+
+Usage:
+
+- The server binds `127.0.0.1` only — there is no host option and it
+  never listens on a network interface. `--port N` picks the port; the
+  default `--port 0` picks a free one. A port already in use exits 4
+  with the hint to pass `--port 0`.
+- Each run mints a fresh random access code and writes it to the file
+  whose path is printed (mode 0600, your temporary directory). Open the
+  printed URL, open the access code file and paste its contents into
+  the form; the page keeps it in memory only and never submits the
+  form itself. The code never appears in a URL.
+- The browser page has a manual Refresh button; nothing is polled or
+  pushed. It shows the count of work per stage, how many works are
+  stuck, and loading/empty/failure states with a retry.
+
+Trust boundaries:
+
+- Every response is `Cache-Control: no-store` with a
+  `default-src 'self'; form-action 'none'; frame-ancestors 'none'`
+  content security policy;
+  no CORS headers are emitted.
+- A request whose `Host` is not exactly this server's own
+  `127.0.0.1:<port>` is refused, as is a cross-site `Origin` or
+  `Sec-Fetch-Site`, and any method other than GET.
+- The one API endpoint, `GET /api/v1/status`, requires exactly one
+  `Authorization: Bearer <code>` header and answers only counts:
+  `{"version": 1, "stages": [{"stage": ..., "count": ...}], "stuck":
+  n}`. No work item, field or reason ever crosses.
+
+Stop it with Ctrl+C (or SIGTERM); the exit code is 130 and the access
+code file is deleted. Exit codes otherwise follow the table: 3 for the
+manifest problems of `factorykit status`, 1 for a local observation
+refusal, 4 when the port cannot be bound.
 
 ## The old entry points
 
