@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>factorykit dashboard</title>
+<link rel="stylesheet" href="/dashboard.css">
+</head>
+<body>
+<main>
+  <h1>factorykit</h1>
+  <p class="sub">read-only flow dashboard · loopback only</p>
+
+  <form id="gate" method="post" autocomplete="off">
+    <label for="code">Access code</label>
+    <div class="row">
+      <input id="code" type="password" required
+             autocomplete="off" spellcheck="false"
+             placeholder="paste the access code here">
+      <button id="open" type="submit">Open</button>
+    </div>
+    <p class="hint">Open the access code file listed next to the URL in
+      your terminal. Paste its contents here.</p>
+  </form>
+
+  <section id="board" hidden>
+    <div class="row spread">
+      <h2>Stages</h2>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <table id="ledger">
+      <thead><tr><th scope="col">stage</th><th scope="col">count</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="hint" hidden>no work in the flow</p>
+    <div class="row spread stuckline">
+      <span>stuck</span><span id="stuck" class="count">0</span>
+    </div>
+  </section>
+
+  <p id="live" class="hint" role="status" aria-live="polite"></p>
+  <button id="retry" type="button" hidden>Retry</button>
+</main>
+<script src="/dashboard.js"></script>
+</body>
+</html>

@@ -52,3 +52,7 @@ version = { attr = "factory_kit.VERSION" }
 [tool.setuptools.packages.find]
 include = ["factory_kit", "factory_kit.*"]
 namespaces = false
+
+# The dashboard assets of `factorykit serve` ship inside the package.
+[tool.setuptools.package-data]
+"factory_kit.cli" = ["static/*.html", "static/*.js", "static/*.css"]
