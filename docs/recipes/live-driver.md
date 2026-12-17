@@ -42,6 +42,7 @@ call GitHub:
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
 | `unsupported-harness` | The default or a role lacks a registered harness or required capability, or roles select different workers. Check [harness selection](harness-selection.md); the live driver shares one Hermes worker. |
 | `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
+| `local-lane-occupied` | A [local task](local-tasks.md) owns the main lane. Reconcile with `python3 -m factory_kit.run.local tick --repo PATH`; an uncertain cancellation keeps the lane quarantined. |
 | `checkout-state-error` | checkout state ownership is ambiguous or unsafe (for example legacy state plus an independent binding, a corrupt binding, or broken `.git` metadata); choose the owner and pass `--state-dir` explicitly |
 | `status-state-unreadable` | `status` only: the durable intake store cannot be opened or read cleanly; no repair or schema write is attempted |
 

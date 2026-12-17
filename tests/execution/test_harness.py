@@ -355,8 +355,62 @@ class CliHarnessContractTests(unittest.TestCase):
             {"default": full_registration(worker)})
         effective = {"runtime": {"roles": {"implementation": {},
                                            "review": {}}}}
-        self.assertIs(_validate_harness_contract(effective, registry),
-                      worker)
+        ports = _validate_harness_contract(effective, registry)
+        self.assertIs(ports.adapter, worker)
+        self.assertIs(ports.results, worker)
+        self.assertIs(ports.cleanup, worker)
+        self.assertIs(ports.triage, worker)
+
+    def test_same_adapter_incapable_overrides_are_refused_per_role(self):
+        shared = FullHarness()
+        capable_default = full_registration(shared)
+        cases = [
+            ("implementation", HarnessRegistration(shared, results=shared),
+             "cleanup"),
+            ("review", HarnessRegistration(shared, cleanup=shared),
+             "results"),
+            ("triage", HarnessRegistration(shared), "triage"),
+        ]
+        for role, override, missing in cases:
+            with self.subTest(role=role):
+                registry = HarnessRegistry(
+                    {"name": "default",
+                     "roles": {role: {"harness": "override"}}},
+                    {"default": capable_default,
+                     "override": override})
+                effective = {"runtime": {"roles": {role: {}}}}
+                with self.assertRaises(Refusal) as caught:
+                    _validate_harness_contract(effective, registry)
+                self.assertIn(missing, str(caught.exception))
+
+    def test_absent_core_roles_still_require_default_seams(self):
+        worker = FullHarness()
+        cases = [
+            (HarnessRegistration(worker, results=worker), "cleanup"),
+            (HarnessRegistration(worker, cleanup=worker), "results"),
+        ]
+        for registration, missing in cases:
+            with self.subTest(missing=missing):
+                registry = HarnessRegistry(
+                    {"name": "default", "roles": {}},
+                    {"default": registration})
+                effective = {"runtime": {"roles": {}}}
+                with self.assertRaises(Refusal) as caught:
+                    _validate_harness_contract(effective, registry)
+                self.assertIn(missing, str(caught.exception))
+
+    def test_absent_triage_role_and_disabled_stage_need_no_triage_seam(self):
+        worker = FullHarness()
+        registration = HarnessRegistration(
+            worker, results=worker, cleanup=worker)
+        registry = HarnessRegistry(
+            {"name": "default", "roles": {}},
+            {"default": registration})
+        effective = {"runtime": {"roles": {"implementation": {},
+                                           "review": {}}}}
+        ports = _validate_harness_contract(effective, registry)
+        self.assertIs(ports.adapter, worker)
+        self.assertIsNone(ports.triage)
 
 
 if __name__ == "__main__":

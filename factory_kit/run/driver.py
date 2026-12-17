@@ -52,6 +52,7 @@ from factory_kit.diagnostics import views as _views
 from factory_kit.durable.store import _iso_to_epoch
 from factory_kit.execution import ExecutionLane
 from factory_kit.execution import findings as _findings
+from factory_kit.execution.local import is_local_authority
 from factory_kit.execution import plan as _plan
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
@@ -255,9 +256,11 @@ class Driver:
     - ``store``/``registrations``/``configs`` — the same durable rows
       every service rechecks.
     - ``services`` — the :func:`compose` namespace.
-    - ``worker`` — the worker port (``result_for`` re-reads finished
-      attempts; ``cleanup_workspace`` runs only after a merged
-      read-back).
+    - ``worker`` — the lifecycle worker port the lane dispatches.
+    - ``results``/``cleanup`` — the explicitly registered optional
+      providers: ``results.result_for`` re-reads finished attempts and
+      ``cleanup.cleanup_workspace`` runs only after a merged read-back.
+      They default to ``worker`` for legacy direct construction.
     - ``remote`` — the remote port for verification reads and the
       publish actor identity.
     - ``git_bin``/``runner`` — the read-only worktree probes.
@@ -275,13 +278,15 @@ class Driver:
                  services, worker, remote, base_branch="main",
                  git_bin="git",
                  check_grace_s=_views.DEFAULT_CHECK_GRACE_S, now=None,
-                 log=None, classifier=None):
+                 log=None, classifier=None, results=None, cleanup=None):
         self.repo = os.path.abspath(repo)
         self.store = store
         self.registrations = registrations
         self.effective = effective
         self.services = services
         self.worker = worker
+        self.results = worker if results is None else results
+        self.cleanup = worker if cleanup is None else cleanup
         self.remote = remote
         self.base_branch = base_branch
         self.git_bin = git_bin
@@ -426,7 +431,8 @@ class Driver:
             if not self._driver_owned(row):
                 continue
             work = self.store.get_work(row["work_key"])
-            if work is not None and work["state"] == "active":
+            if work is not None and work["state"] == "active" and \
+                    not is_local_authority(work.get("authority_key")):
                 out.append(row)
         return out
 
@@ -454,7 +460,8 @@ class Driver:
 
     def _drive(self, work_key, report):
         work = self.store.get_work(work_key)
-        if work is None or work["state"] != "active":
+        if work is None or work["state"] != "active" or \
+                is_local_authority(work.get("authority_key")):
             return
         stages = report["stages"].setdefault(work_key, [])
         try:
@@ -726,7 +733,7 @@ class Driver:
                            "outcome": "parked"})
             return False
         row = review_rows[-1]
-        info = self.worker.result_for(row["attempt_id"])
+        info = self.results.result_for(row["attempt_id"])
         if info is None:
             # The runtime could not resolve the task — transient
             # unavailability waits for the next tick; durable
@@ -1052,7 +1059,7 @@ class Driver:
             self.services.preview.terminate(work_key, reason="merged")
             if workspace:
                 try:
-                    self.worker.cleanup_workspace(workspace)
+                    self.cleanup.cleanup_workspace(workspace)
                 except Exception:
                     pass          # cleanup best-effort post-merge
             self._log(f"{work_key}: merged {out.get('merge_sha')}")

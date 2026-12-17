@@ -19,12 +19,17 @@ above or no `harness` key at all. A null, unknown or unsupported value is
 rejected, and the pre-dispatch gate repeats that fail-closed check for the
 effective config, including optional roles such as `triage` and `planning`.
 
-Registration is admission: the driver binds the admitted adapter and the
-exact optional seams it will use — result re-read and workspace cleanup for
-implementation/review, triage for the triage role — in a
-`HarnessRegistration`. Discovery is only a safe read of that registration's
-name and declared capabilities. It does not instantiate, probe, call or
-inspect a worker, and a method merely existing on an adapter is not a
-capability. A role whose selected registration is missing or lacks a
-required capability fails before dispatch; there is no fallback to the
-default harness.
+Registration is admission: the driver composes one lifecycle adapter with
+the exact optional providers it will use. Every selected role must resolve to
+the same adapter instance, but the capability providers are mapped by role:
+the review role supplies `results.result_for`, the implementation role
+supplies `cleanup.cleanup_workspace`, and the triage role supplies the triage
+session/cancellation seam when the triage stage or role is configured. The
+composed `HarnessRegistration` is therefore a capability mapping, not
+permission to dispatch several workers. Discovery is only a safe read of a
+registration's name and declared capabilities. It does not instantiate,
+probe, call or inspect a worker, and a method merely existing on an adapter
+is not a capability. A role whose selected registration is missing or lacks
+a required capability fails before dispatch; there is no fallback to the
+default harness. When a role is absent, the default registration is selected
+and must itself provide the required seam.
