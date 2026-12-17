@@ -65,7 +65,7 @@ from factory_kit.publication.remote import RemoteError
 from factory_kit.recovery import RecoveryService
 from factory_kit.recovery.poller import issue_observation
 from factory_kit.run import flow as _run_flow
-from factory_kit.run import override as _run_override
+from factory_kit.run import observation as _observation
 from factory_kit.triage import engine as _triage_engine
 from factory_kit.triage.service import TriageService, triage_stage
 from factory_kit.verification import VerificationService
@@ -1495,17 +1495,7 @@ class Driver:
     def _git(self, cwd, *argv):
         """Read-only worktree probe; ``None`` when it cannot answer —
         callers classify, never guess a head."""
-        if not cwd:
-            return None
-        try:
-            proc = subprocess.run(
-                [self.git_bin, "-C", str(cwd), *argv],
-                capture_output=True, text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired):
-            return None
-        if proc.returncode != 0:
-            return None
-        return proc.stdout.strip() or None
+        return _observation.git_read(cwd, *argv, git_bin=self.git_bin)
 
     # ------------------------------------------------------------------ #
     # status surface
@@ -1521,56 +1511,7 @@ class Driver:
                                  check_grace_s=self.check_grace_s)
 
     def status(self):
-        """One block per known work — durable state only."""
-        blocks = []
-        for work in self.store.work_rows():
-            work_key = work["work_key"]
-            queued = self.store.queue_entry(work_key)
-            records = self.store.attempt_record_rows(work_key)
-            impl = [r for r in records if r["role"] == "implementation"]
-            rev = [r for r in records if r["role"] == "review"]
-            workspace = records[-1].get("workspace") if records else None
-            head = self._git(workspace, "rev-parse", "HEAD")
-            evidence = self.store.latest_evidence(work_key)
-            preview = self.services.preview.status(work_key)
-            approval = self.services.approval.status(work_key)
-            merge_rows = self.store.merge_intent_rows(work_key)
-            last_merge = merge_rows[-1] if merge_rows else None
-            smoke_age = preview.get("smoke_age_s")
-            smoke_age = (round(smoke_age)
-                         if smoke_age is not None else None)
-            live = approval.get("live_request") or {}
-            blocks.append({
-                "issue": work.get("issue"),
-                "work_key": work_key,
-                "state": work.get("state"),
-                "state_reason": work.get("parked_reason"),
-                "queue_state": (queued or {}).get("state"),
-                "queue_reason": (queued or {}).get("reason"),
-                "attempts": {"implementation": len(impl),
-                             "review": len(rev)},
-                "head_sha": head,
-                "linked_pr": work.get("linked_pr"),
-                "verification": {
-                    "status": (evidence or {}).get("status"),
-                    "reason": (evidence or {}).get("reason"),
-                },
-                "preview": {
-                    "state": preview.get("status"),
-                    "url": preview.get("url"),
-                    "smoke_age_s": smoke_age,
-                },
-                "approval": {
-                    "request_id": live.get("request_id"),
-                    "state": live.get("state") or
-                    approval.get("state"),
-                    "expires_epoch": live.get("expires_epoch"),
-                },
-                "merge": {
-                    "state": (last_merge or {}).get("state"),
-                    "merge_sha": (last_merge or {}).get("merge_sha"),
-                },
-                "flow_override": _run_override.status_block(
-                    self.store, self.effective, work_key),
-            })
-        return {"repo": self.repo, "work": blocks}
+        """One block per known work — durable state and local git only."""
+        return _observation.work_status(
+            self.repo, self.store, self.effective,
+            git=self._git, now=self._now())

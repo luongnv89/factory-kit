@@ -1,22 +1,20 @@
 """``factorykit status`` (epic #174, issue #178).
 
-The dashboard of :mod:`factory_kit.cli.render.status` over the driver's
-read-only status data: ``build(recover=False)`` from
-:mod:`factory_kit.run.cli`, then
-:func:`~factory_kit.run.cli.status_payload`. This handler is the only
-impure layer: it reads the manifest, the state directory, git and the
-GitHub identity, then picks the output form.
+The dashboard of :mod:`factory_kit.cli.render.status` over the entirely
+local observation of :func:`factory_kit.run.cli.observe_status`: durable
+state, the manifest when present, and read-only git probes only. This
+handler constructs no execution driver and makes no remote call.
 
 - ``--format json`` prints the payload exactly as ``python3 -m
   factory_kit.run status --json`` does (``indent=2``, sorted keys).
 - Text on a terminal (or under ``FORCE_COLOR``) is the styled box at the
   terminal width; piped text is the tab-separated plain form.
 
-A build refusal (:class:`factory_kit.run.cli.Refusal`) maps to the
-shared exit codes of :mod:`factory_kit.cli.exitcodes` through
+An observation refusal (:class:`factory_kit.run.cli.Refusal`) maps to
+the shared exit codes of :mod:`factory_kit.cli.exitcodes` through
 :func:`factory_kit.cli.commands._refusal.refused`: 3 for a manifest or
-``flow.extends`` base problem, 4 for an unreadable GitHub identity, 1
-with an ``error:`` line on stderr for every other refusal.
+``flow.extends`` base problem, 1 with an ``error:`` line on stderr for a
+local state refusal. GitHub identity is never read here.
 
 ``factory_kit.run.cli`` and the renderer are imported inside the
 handler, so ``factorykit --help`` and ``--version`` never load them.
@@ -58,10 +56,9 @@ def cmd_status(args: argparse.Namespace, opts: Options) -> int:
                             profile=opts.profile,
                             board=getattr(args, "board", None))
     try:
-        driver = run_cli.build(ns, recover=False, readonly=True)
+        payload = run_cli.observe_status(ns)
     except run_cli.Refusal as exc:
         return refused(exc, opts)
-    payload = run_cli.status_payload(driver)
     if opts.format == "json":
         print(json.dumps(payload, indent=2, sort_keys=True, default=str))
         return ExitCode.OK

@@ -123,6 +123,12 @@ def _git_common_dir(repo, env) -> Path | None:
     return common
 
 
+def is_git_checkout(repo, env=None) -> bool:
+    """Whether ``repo`` is the root of a real, readable git checkout."""
+    return _git_common_dir(repo, dict(os.environ if env is None else env)) \
+        is not None
+
+
 def _profile_component(profile) -> str:
     text = str(profile)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()

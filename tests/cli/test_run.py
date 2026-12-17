@@ -271,8 +271,7 @@ class RunCommand(unittest.TestCase):
              "error: identity-unreadable: offline"),
         )
         for refusal, want, line in cases:
-            for command in (["status"], ["watch"],
-                            ["retry", "--issue", "3"]):
+            for command in (["watch"], ["retry", "--issue", "3"]):
                 with self.subTest(reason=refusal.reason, command=command):
                     self.build.side_effect = refusal
                     code, out, err = self.factorykit(
@@ -280,6 +279,22 @@ class RunCommand(unittest.TestCase):
                         "--state-dir", str(self.state))
                     self.assertEqual((code, out), (want, ""))
                     self.assertIn(line, err)
+
+    def test_a_status_observation_refusal_maps_to_the_shared_codes(self):
+        cases = (
+            (run_cli.Refusal("manifest-invalid", "bad"), 3,
+             "error: manifest-invalid: bad"),
+            (run_cli.Refusal("status-state-unreadable", "corrupt"), 1,
+             "error: status-state-unreadable: corrupt"),
+        )
+        for refusal, want, line in cases:
+            with self.subTest(reason=refusal.reason), mock.patch.object(
+                    run_cli, "observe_status", side_effect=refusal):
+                code, out, err = self.factorykit(
+                    "run", "status", "--repo", str(self.repo),
+                    "--state-dir", str(self.state))
+                self.assertEqual((code, out), (want, ""))
+                self.assertIn(line, err)
 
     def test_run_without_a_subcommand_is_a_usage_error(self):
         err = io.StringIO()
