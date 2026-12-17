@@ -65,7 +65,7 @@ def readiness_command(opts: Options) -> str:
     if opts.sources.get("profile") != "default":
         argv += ["--profile", opts.profile]
     argv += ["readiness", "--repo", opts.repo]
-    if opts.sources.get("state_dir") != "profile":
+    if opts.sources.get("state_dir") in ("flag", "env", "manifest"):
         argv += ["--state-dir", opts.state_dir, "--registrations",
                  os.path.join(opts.state_dir, "registrations.json")]
     return shlex.join(argv)

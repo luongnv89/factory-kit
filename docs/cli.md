@@ -70,8 +70,51 @@ Global options work before or after the command. For example,
 Flags override `FACTORYKIT_PROFILE`, `FACTORYKIT_STATE_DIR` and
 `FACTORYKIT_FORMAT`, which override the `cli:` settings in `.factory-kit.yml`.
 Selecting a profile by flag or environment variable ignores the manifest's
-state directory. Defaults are profile `default`, that profile's state
-directory and `text` output.
+state directory. Defaults are profile `default`, the state directory
+selected by the rules below and `text` output.
+
+## State storage
+
+Factory state is per operator profile, but a git checkout can own an
+independent copy. Selection is deliberately conservative:
+
+1. A per-file setup flag (`--state`, `--registrations` or `--intake-db`)
+   wins for that file. `--state-dir`, `FACTORYKIT_STATE_DIR` and then
+   `cli.state_dir` win for the state directory as a whole; no git ownership
+   probe is needed for an explicit directory.
+2. Without an explicit directory, an existing legacy profile store is used
+   in place: `~/.hermes/factory-kit` for profile `default` and
+   `~/.hermes/profiles/<name>/factory-kit` for a named profile. The legacy
+   evidence is `registrations.json`, `setup-state.json`, `intake.db` or
+   `run.lock`; an empty directory alone is not evidence.
+3. A fresh git checkout has independent state under
+   `$XDG_STATE_HOME/factory-kit/checkouts/<profile-key>/<id>` (or
+   `~/.local/state/...` when `XDG_STATE_HOME` is unset or relative). The
+   random `<id>` is recorded in a small binding file in the checkout's git
+   common directory. Because worktrees share that common directory they
+   share state; moving the checkout moves the binding with it; a clone has
+   a different git directory and receives independent state.
+4. Before that binding exists, read-only commands use only a deterministic
+   unbound preview location. They may read a flow cache through memory, but
+   they do not create the preview as a live store. `setup apply` publishes
+   the binding only after the reviewed plan validates; `setup readiness`
+   publishes it before recording the readiness ledger; `run tick` and
+   `run watch` publish it before taking `run.lock` and pin the same
+   directory for the driver. Status, doctor, plan, uninstall, upgrade,
+   rollback and operator queries never initialize it.
+
+Storage is never migrated or deleted. A valid binding plus legacy evidence,
+a corrupt or symlinked binding, a binding written for another XDG root,
+durable files inside an unbound preview, or broken `.git` metadata is
+ambiguous and fails closed with exit 3 in the unified CLI. Pass an explicit
+`--state-dir` after choosing the owner.
+
+Rollback is therefore non-destructive: legacy data remains where it always
+was, and independent data remains under its `<id>` even if the binding is
+removed or replaced. You can inspect or reuse either directory explicitly
+with `--state-dir`; removing a binding does not delete or merge the data it
+named, and a later first write claims a fresh independent identity rather
+than silently adopting the old bytes.
 
 ## Exit codes
 

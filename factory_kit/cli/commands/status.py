@@ -54,10 +54,11 @@ def cmd_status(args: argparse.Namespace, opts: Options) -> int:
     from ..render import status as render_status
 
     ns = argparse.Namespace(repo=opts.repo, state_dir=opts.state_dir,
+                            state_dir_source=opts.sources.get("state_dir"),
                             profile=opts.profile,
                             board=getattr(args, "board", None))
     try:
-        driver = run_cli.build(ns, recover=False)
+        driver = run_cli.build(ns, recover=False, readonly=True)
     except run_cli.Refusal as exc:
         return refused(exc, opts)
     payload = run_cli.status_payload(driver)

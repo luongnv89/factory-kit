@@ -98,10 +98,13 @@ def _namespace(args: argparse.Namespace, opts: Options, *,
     ns.repo = repo
     ns.profile = opts.profile
     ns.state_dir = opts.state_dir
-    ns.state = getattr(args, "state", None) or \
-        str(state_dir / "setup-state.json")
-    ns.registrations = getattr(args, "registrations", None) or \
-        str(state_dir / "registrations.json")
+    ns.state_dir_source = opts.sources.get("state_dir")
+    # Leave the per-file defaults unset: the setup cores resolve them
+    # from ns.state_dir at the moment they write. In particular apply
+    # claims an unbound checkout only after the plan validates; filling
+    # these paths here would accidentally pin the read-only preview.
+    ns.state = getattr(args, "state", None)
+    ns.registrations = getattr(args, "registrations", None)
     intake = state_dir / "intake.db"
     ns.intake_db = getattr(args, "intake_db", None) or \
         (str(intake) if intake.is_file() else None)
@@ -117,7 +120,9 @@ def _factorykit(opts: Options, *command: str) -> list[str]:
     if opts.sources.get("profile") != "default":
         argv += ["--profile", opts.profile]
     argv += [*command, "--repo", opts.repo]
-    if opts.sources.get("state_dir") != "profile":
+    if opts.sources.get("state_dir") in ("flag", "env", "manifest"):
+        # A checkout-derived directory is implicit for this same repo and
+        # profile; only an operator-chosen directory must be repeated.
         argv += ["--state-dir", opts.state_dir]
     return argv
 
