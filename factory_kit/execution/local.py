@@ -32,14 +32,14 @@ def is_local_work_key(work_key) -> bool:
     return isinstance(work_key, str) and work_key.startswith(LOCAL_PREFIX)
 
 
-def local_repository_id(common_dir) -> str:
-    digest = hashlib.sha256(str(common_dir).encode("utf-8")).hexdigest()
+def local_repository_id(identity) -> str:
+    digest = hashlib.sha256(str(identity).encode("utf-8")).hexdigest()
     return f"{LOCAL_PREFIX}{digest}"
 
 
-def local_task_key(common_dir, task_id) -> str:
+def local_task_key(identity, task_id) -> str:
     digest = hashlib.sha256(
-        (str(common_dir) + "\0" + str(task_id)).encode("utf-8")).hexdigest()
+        (str(identity) + "\0" + str(task_id)).encode("utf-8")).hexdigest()
     return f"{LOCAL_PREFIX}{digest}"
 
 

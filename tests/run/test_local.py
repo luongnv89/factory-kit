@@ -62,11 +62,15 @@ class LocalFixture(unittest.TestCase):
             store.close()
 
     def run_local(self, command, *args, timeout=10):
+        state_args = [] if self.state is None else \
+            ["--state-dir", str(self.state)]
+        env = dict(os.environ, HOME=self.tmp.name,
+                   XDG_STATE_HOME=str(Path(self.tmp.name) / "xdg"))
         proc = subprocess.run(
             [sys.executable, "-m", "factory_kit.run.local", command,
-             "--repo", str(self.repo), *args,
-             "--state-dir", str(self.state)],
-            cwd=ROOT, capture_output=True, text=True, timeout=timeout)
+             "--repo", str(self.repo), *args, *state_args],
+            cwd=ROOT, capture_output=True, text=True, timeout=timeout,
+            env=env)
         return proc
 
     def submit(self, task_id="task", description="plain local work"):
@@ -261,6 +265,84 @@ class TestLocalAdmission(LocalFixture):
 
 
 class TestLocalExecution(LocalFixture):
+
+    def _assert_worktree_and_clone_identity(self):
+        first_proc = self.submit()
+        self.assertEqual(first_proc.returncode, 0, first_proc.stderr)
+        first = json.loads(first_proc.stdout)
+        self.assertEqual(first["outcome"], "accepted")
+        original = self.repo
+
+        linked = Path(self.tmp.name) / "linked"
+        _git(original, "worktree", "add", "--detach", str(linked))
+        self.repo = linked
+        linked_proc = self.submit()
+        self.assertEqual(linked_proc.returncode, 0, linked_proc.stderr)
+        linked_out = json.loads(linked_proc.stdout)
+        self.assertEqual(linked_out["outcome"], "existing")
+        self.assertEqual(linked_out["task_id"], first["task_id"])
+        self.assertEqual(linked_out["work_key"], first["work_key"])
+
+        clone = Path(self.tmp.name) / "clone"
+        subprocess.run(["git", "clone", "-q", str(original), str(clone)],
+                       capture_output=True, text=True, check=True)
+        self.repo = clone
+        clone_proc = self.submit()
+        self.assertEqual(clone_proc.returncode, 0, clone_proc.stderr)
+        clone_out = json.loads(clone_proc.stdout)
+        self.assertEqual(clone_out["outcome"], "accepted")
+        self.assertNotEqual(clone_out["task_id"], first["task_id"])
+        self.assertNotEqual(clone_out["work_key"], first["work_key"])
+
+    def test_independent_checkout_identity_worktree_and_clone(self):
+        self.state = None
+        self._assert_worktree_and_clone_identity()
+
+    def test_shared_explicit_state_identity_worktree_and_clone(self):
+        self._assert_worktree_and_clone_identity()
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_legacy_state_identity_worktree_and_clone(self):
+        self.state = None
+        legacy = Path(self.tmp.name) / ".hermes" / "factory-kit"
+        legacy.mkdir(parents=True)
+        (legacy / "intake.db").touch()
+        self._assert_worktree_and_clone_identity()
+        self.state = legacy
+        self.assertEqual(len(self.rows()), 2)
+
+    def test_bound_checkout_rename(self):
+        self.state = None
+        first = json.loads(self.submit().stdout)
+        self.repo = self.repo.rename(self.repo.with_name("moved"))
+        second = json.loads(self.submit().stdout)
+        self.assertEqual(second["outcome"], "existing")
+        self.assertEqual(second["work_key"], first["work_key"])
+        self.assertEqual(self.tick(execute=True)["outcome"], "launched")
+
+        self.repo = self.repo.rename(self.repo.with_name("moved-again"))
+        settled = self.wait_settled()
+        self.assertEqual(len(settled["settled"]), 1)
+        self.assertEqual(settled["settled"][0]["work_key"],
+                         first["work_key"])
+        self.assertEqual(settled["settled"][0]["outcome"], "completed")
+        idle = self.tick(execute=True)
+        self.assertEqual(idle["outcome"], "idle")
+        self.assertEqual(idle["launched"], [])
+        self.assertEqual(idle["settled"], [])
+
+        env = {"HOME": self.tmp.name,
+               "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg")}
+        with mock.patch.object(localmod.state_paths, "HERMES_HOME",
+                               Path(self.tmp.name) / ".hermes"):
+            self.state = localmod.state_paths.checkout_state(
+                self.repo, "default", env=env).path
+        rows = self.rows()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["work_key"], first["work_key"])
+        self.assertEqual(rows[0]["state"], "completed")
+        self.assertEqual(len(self.store().attempt_record_rows(
+            first["work_key"])), 1)
 
     def test_tick_requires_execute_and_duplicate_tick_never_relaunches(self):
         self.assertEqual(self.submit("one", "ordinary input").returncode, 0)

@@ -30,7 +30,7 @@ from factory_kit.execution import limits as limitmod
 from factory_kit.execution.limits import LaneLimits
 from factory_kit.execution.worker import DispatchContext, new_session_id
 
-from .cli import Refusal, _locked, _manifest, _open_store, _state_dir
+from .cli import Refusal, _locked, _manifest, _open_store, _state_info
 
 CANCEL_WAIT_S = 2.0
 TERMINAL_STATES = ("completed", "parked", "quarantined", "blocked",
@@ -110,7 +110,7 @@ class LocalScheduler:
     """Submit, supervise and cancel this checkout's local fixture tasks."""
 
     def __init__(self, repo, state_dir, store, effective, *,
-                 manifest_present=False, now=None):
+                 manifest_present=False, now=None, identity=None):
         self.repo = os.path.abspath(repo)
         self.state_dir = os.path.abspath(state_dir)
         self.store = store
@@ -118,7 +118,8 @@ class LocalScheduler:
         self.manifest_present = manifest_present
         self._now = now or time.time
         self.common_dir = _git_common(self.repo)
-        self.repo_id = fixture.local_repository_id(self.common_dir)
+        self.identity = identity if identity is not None else self.common_dir
+        self.repo_id = fixture.local_repository_id(self.identity)
         self.authority = self.repo_id
         self.config_digest = schema.effective_digest(effective)
         self.policy_digest = schema.policy_digest(effective)
@@ -138,7 +139,7 @@ class LocalScheduler:
     # ------------------------------------------------------------------
 
     def task_key(self, public_id) -> str:
-        return fixture.local_task_key(self.common_dir, public_id)
+        return fixture.local_task_key(self.identity, public_id)
 
     def _find_task(self, public_id):
         task_id = self.task_key(public_id)
@@ -911,10 +912,15 @@ def _parser():
 
 def _build_scheduler(args):
     repo = os.path.abspath(args.repo)
-    state_dir = _state_dir(args)
+    state = _state_info(args)
+    state_dir = str(state.path)
     # Validate repository identity first; it keys every local row.
     common = _git_common(repo)
-    repo_id = fixture.local_repository_id(common)
+    # _locked pins the validated binding path as an explicit argument.
+    bound = state.kind == "checkout" or \
+        getattr(args, "state_dir_source", None) == "checkout-claimed"
+    identity = f"checkout:{state.path.name}" if bound else common
+    repo_id = fixture.local_repository_id(identity)
     admission = args.command == "submit" or \
         (args.command == "tick" and args.execute)
     try:
@@ -928,7 +934,8 @@ def _build_scheduler(args):
         effective, present = _plain_effective(repo_id), False
     store = _open_store(state_dir)
     return store, LocalScheduler(
-        repo, state_dir, store, effective, manifest_present=present)
+        repo, state_dir, store, effective, manifest_present=present,
+        identity=identity)
 
 
 def _print(payload):

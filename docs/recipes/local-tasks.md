@@ -58,11 +58,23 @@ python3 -m factory_kit.run.local submit \
   --description "Inspect the flaky parser test and summarize the cause."
 ```
 
-The public id is hashed together with the checkout's canonical Git common
-directory, producing a stable `local:…` task key. Repeating the same id
-with the same description returns `"outcome": "existing"`. Repeating it
-with different content returns `"outcome": "conflict"`; choose a new id
-rather than mutating a task in place.
+The public id is hashed together with the local repository identity,
+producing a stable `local:…` task key (`factory_kit/execution/local.py:35-43`,
+`factory_kit/run/local.py:141-142`). For binding-owned independent checkout
+state, that identity is `checkout:<binding id>` rather than the checkout's
+filesystem path (`factory_kit/run/local.py:919-923`). The binding lives in
+the Git common directory and names the stable state leaf, so renaming the
+checkout does not split existing rows. Linked worktrees share that common
+directory and binding, so they reuse the same task key; clones have their
+own common directory and independent binding, so the same public id is a
+distinct task (`factory_kit/config/paths.py:260-263`,
+`factory_kit/config/paths.py:271`, `factory_kit/config/paths.py:310`).
+When state comes from an explicit `--state-dir` or the legacy profile
+location, the identity remains the canonical Git common path rather than
+the state directory alone (`factory_kit/run/local.py:918-923`). Repeating
+the same id with the same description returns `"outcome": "existing"`.
+Repeating it with different content returns `"outcome": "conflict"`;
+choose a new id rather than mutating a task in place.
 
 The description is stored once as bytes under the local state directory.
 The input file is written before the SQL commit, but the filesystem and
