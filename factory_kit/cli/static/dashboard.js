@@ -75,6 +75,14 @@
       gate.hidden = true;
       board.hidden = false;
       say("updated " + new Date().toLocaleTimeString());
+      if (typeof window.loadGit === "function") {
+        try {
+          return window.loadGit(code);
+        } catch (ignore) {
+          return null;
+        }
+      }
+      return null;
     }).catch(function () {
       board.hidden = true;
       gate.hidden = true;
