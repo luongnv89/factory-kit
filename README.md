@@ -38,6 +38,18 @@ factorykit setup plan --repo /path/to/project \
 
 Review `plan.json` before applying it. Exit code `0` means the plan can be applied, and `1` means its `conflicts[]` list names what blocks it. Either way, the project is unchanged.
 
+### Let a coding agent set it up
+
+From the project you want to set up, give your coding agent this prompt:
+
+```text
+Set up this project for factory-kit. Follow
+https://raw.githubusercontent.com/luongnv89/factory-kit/main/docs/recipes/agent-setup.md
+step by step, and stop at every operator stop it lists.
+```
+
+The [agent setup recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/agent-setup.md) works for a new or an existing project. The agent installs the kit, adds the CI and required checks the project lacks, drafts `.factory-kit.yml` from the project's own facts, runs plan, apply and readiness, and finishes with the `hermes cron` driver. It stops for your decision before anything that publishes or grants authority: creating the repository, accepting the plan, changing branch protection and starting the factory.
+
 [Set up a repository](https://github.com/luongnv89/factory-kit/#set-up-a-repository) · [Run the driver](https://github.com/luongnv89/factory-kit/#run-the-driver) · [Configuration](https://github.com/luongnv89/factory-kit/#configuration) · [Beta guide](https://github.com/luongnv89/factory-kit/blob/main/docs/beta-testing.md) · [Changelog](https://github.com/luongnv89/factory-kit/blob/main/CHANGELOG.md)
 
 ## Features

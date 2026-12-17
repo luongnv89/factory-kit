@@ -115,7 +115,7 @@ factory-setup plan --repo "$REPO" --state-dir "$STATE" \
 Show the operator, in this order:
 
 1. `plan_digest` (first 12 characters) and the `$STATE/plan.json` path.
-2. Each `entries[]` item: id, kind and target. Print the proposed `.factory-kit.yml` bytes in full.
+2. Each `entries[]` item: id, kind, action and, for a file entry, path. Print the proposed `.factory-kit.yml` bytes in full.
 3. The `inventory`: existing CI workflows and `.gitissue.yml` ownership.
 4. The `preserved[]` count and any `conflicts[]`.
 
