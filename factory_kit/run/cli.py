@@ -71,7 +71,10 @@ from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        publication_identity)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
-from factory_kit.execution.worker import HermesKanbanWorker
+from factory_kit.execution.harness import (Capability,
+                                           HarnessRegistration,
+                                           HarnessRegistry)
+from factory_kit.execution.worker import HermesKanbanWorker, WorkerError
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
@@ -204,6 +207,28 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
     return {"tools": tools, "models": models, "skills": skills}
 
 
+def _validate_harness_contract(effective, registry):
+    """Fail build unless the default and every configured role resolve
+    to registrations with the seams the composed driver will use."""
+    roles = ((effective.get("runtime") or {}).get("roles") or {})
+    try:
+        default = registry.default()
+        for role in roles:
+            required = ()
+            if role in ("implementation", "review"):
+                required = (Capability.RESULTS, Capability.CLEANUP)
+            elif role == "triage":
+                required = (Capability.TRIAGE,)
+            if registry.resolve(role, required=required).adapter is not \
+                    default.adapter:
+                raise WorkerError(
+                    f"role {role}: shared driver cannot dispatch a "
+                    "different harness")
+    except WorkerError as exc:
+        raise Refusal("unsupported-harness", str(exc)) from exc
+    return default.adapter
+
+
 def _open_store(state_dir, *, readonly=False):
     if not readonly:
         os.makedirs(state_dir, exist_ok=True)
@@ -325,6 +350,11 @@ def build(args, *, log=None, recover=True, readonly=False):
         acceptance_commands=((effective.get("verification") or {})
                              .get("acceptance_commands") or ()),
         review_policy=effective.get("review"))
+    registration = HarnessRegistration(
+        worker, results=worker, cleanup=worker, triage=worker)
+    harnesses = HarnessRegistry(
+        effective.get("runtime") or {}, {"hermes-kanban": registration})
+    worker = _validate_harness_contract(effective, harnesses)
     issue_source = GhIssuePoller(repo_id, full_name,
                                  opt_in_label=OPT_IN_LABEL)
     services = compose(

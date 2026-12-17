@@ -38,7 +38,9 @@ authorization:
 # CFG03 — runtime and roles. The spike-selected supported runtime is the
 # Hermes Kanban profile worker; implementation and review each pin an
 # available model (role separation is independent sessions, never one
-# session playing both).
+# session playing both). A role may explicitly override the default harness
+# with `harness: hermes-kanban`; absent means runtime.name. See
+# docs/recipes/harness-selection.md.
 runtime:
   name: hermes-kanban
   roles:

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from factory_kit.config import schema, yamlmini  # noqa: E402
+from factory_kit.execution.preflight import dispatch_gate  # noqa: E402
 from factory_kit.verification import testguard  # noqa: E402
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
@@ -233,6 +234,53 @@ class RuntimeRoleSkillTests(unittest.TestCase):
         def mutate(raw):
             del raw["factory_kit"]
         self.assertIn("factory_kit", paths(problems_of(mutate)))
+
+
+    def test_valid_role_harness_override_is_persisted(self):
+        raw = load_valid()
+        raw["runtime"]["roles"]["implementation"]["harness"] = \
+            "hermes-kanban"
+        effective = schema.validate(raw)
+        self.assertEqual(
+            effective["runtime"]["roles"]["implementation"]["harness"],
+            "hermes-kanban")
+        self.assertNotIn("harness",
+                         effective["runtime"]["roles"]["review"],
+                         "an absent override gains no effective default")
+
+    def test_unsupported_role_harness_override_fails(self):
+        def mutate(raw):
+            raw["runtime"]["roles"]["implementation"]["harness"] = \
+                "codex-cli"
+        problems = problems_of(mutate)
+        self.assertIn("runtime.roles.implementation.harness",
+                      paths(problems))
+        self.assertTrue(any("supported" in p["message"]
+                            for p in problems))
+
+    def test_null_role_harness_override_fails(self):
+        def mutate(raw):
+            raw["runtime"]["roles"]["review"]["harness"] = None
+        self.assertIn("runtime.roles.review.harness",
+                      paths(problems_of(mutate)))
+
+    def test_preflight_rejects_unvalidated_optional_role_harness(self):
+        effective = schema.load_manifest_file(MANIFEST)
+        effective["runtime"]["roles"]["triage"] = {
+            "model": "openai-codex/gpt-6-luna",
+            "harness": "codex-cli",
+        }
+        readings = {
+            "tools": {"git": "/git", "hermes": "/hermes"},
+            "models": {"openai-codex": {"authenticated": True,
+                                        "available": None}},
+            "skills": {"issue-resolver": "0.19.0",
+                       "issue-pr-review": "0.19.0"},
+        }
+        gate = dispatch_gate(effective, readings=readings)
+        self.assertFalse(gate["dispatchable"])
+        self.assertIn("unsupported-role-harness",
+                      {blocker["code"] for blocker in gate["blockers"]})
 
 
 class VerificationLimitTests(unittest.TestCase):
