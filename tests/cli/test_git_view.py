@@ -205,6 +205,23 @@ class SnapshotStates(RepoCase):
         self.assertNotIn(str(self.repo), encoded)
         self.assertNotIn(str(linked), encoded)
 
+    def test_escaped_paths_and_directional_controls_are_distinct(self):
+        self.commit_one(subject="name\u202e.txt")
+        self.write("a\nb", "one")
+        self.write(r"a\nb", "two")
+        snap = git_view.snapshot(str(self.repo))
+        self.assertEqual({c["path"] for c in snap["changes"]},
+                         {r"a\nb", r"a\\nb"})
+        self.assertEqual(snap["commits"][0]["subject"], r"name\u202e.txt")
+
+    def test_log_output_encoding_does_not_hide_history(self):
+        self.commit_one(subject="first")
+        self.commit_one(text="two\n", subject="second")
+        git(self.repo, "config", "i18n.logOutputEncoding", "UTF-16")
+        snap = git_view.snapshot(str(self.repo))
+        self.assertEqual([c["subject"] for c in snap["commits"]],
+                         ["second", "first"])
+
     def test_snapshot_refreshes_after_commit_and_edit(self):
         self.commit_one(subject="first")
         first = git_view.snapshot(str(self.repo))

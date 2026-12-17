@@ -86,14 +86,20 @@ def _escape_controls(text: str) -> str:
     out = []
     for char in text:
         code = ord(char)
-        if char == "\n":
+        if char == "\\":
+            out.append("\\\\")
+        elif char == "\n":
             out.append("\\n")
         elif char == "\r":
             out.append("\\r")
         elif char == "\t":
             out.append("\\t")
         elif code < 32 or 127 <= code < 160:
-            out.append(f"\\x{code:02x}" if code < 256 else f"\\u{code:04x}")
+            out.append(f"\\x{code:02x}")
+        elif (code in (0x061C, 0x200E, 0x200F)
+              or 0x202A <= code <= 0x202E
+              or 0x2066 <= code <= 0x2069):
+            out.append(f"\\u{code:04x}")
         else:
             out.append(char)
     return "".join(out)
@@ -261,7 +267,7 @@ def snapshot(repo: str) -> dict:
     else:
         log_data = _run(repo, [
             "log", "-5", "-z", "--no-show-signature", "--no-notes",
-            "--format=%H%x00%s", "HEAD", "--",
+            "--encoding=UTF-8", "--format=%H%x00%s", "HEAD", "--",
         ])
         commits = None if log_data is None else _parse_log(log_data)
 
