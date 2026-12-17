@@ -4,6 +4,34 @@ Operational guide for the tested single support recipe. Every mechanism
 named here is implemented and exercised by the suite paths cited — no
 undocumented commands are required to operate it.
 
+## Local status and diagnostic scopes
+
+Both status front doors — `python3 -m factory_kit.run status` and
+`python3 -m factory_kit status` — are entirely local read-only
+observations. They open the durable intake store read-only, read the
+checkout with git probes, and do not contact GitHub or the remote, load
+registration state, start Hermes or preview configuration, create state,
+or run recovery. A checkout without `.factory-kit.yml` is observed with
+the default flow when it is a real git checkout; write commands keep
+their registration, identity, readiness and remote gates unchanged.
+
+`factorykit doctor --scope` partitions diagnostics:
+
+- `local` — Python, git, state-directory and manifest checks;
+- `execution` — the local checks plus Hermes runtime diagnostics;
+- `publication` — the local checks plus GitHub authentication
+  diagnostics;
+- `all` — the legacy full check set and order (the default).
+
+These diagnostics explain missing tools or credentials. They do not
+grant execution, merge or publication authority: readiness still reports
+one overall verdict and `dispatch` is denied when any blocker exists.
+Its `capability_blockers` field only partitions blocker codes between
+execution prerequisites (Hermes runtime, models, skills, worker
+profiles and transport) and publication prerequisites (GitHub/repository
+protection, the verification contract, publication identity and hosted
+preview publication); it is diagnostic, never an authorization.
+
 ## Supervision model — restart recovery through durable ownership
 
 - **Authority is the durable pair**, never chat history or a second

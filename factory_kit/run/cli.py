@@ -57,8 +57,10 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 from factory_kit.config import flow_extends
@@ -82,6 +84,7 @@ from factory_kit.triage.questions import OPT_IN_LABEL
 
 from .arguments import SUBCOMMANDS
 from .driver import Driver, compose
+from .observation import git_read, work_status
 
 
 class Refusal(Exception):
@@ -437,20 +440,51 @@ def status_payload(driver):
     return out
 
 
+def observe_status(args):
+    """The local status payload for either status front door.
+
+    Resolution is read-only: the state directory is never initialized,
+    no remote or execution service is constructed, and the store is
+    opened read-only. With no manifest a real git checkout observes the
+    default flow; any other directory keeps the manifest-missing refusal.
+    """
+    repo = os.path.abspath(args.repo)
+    try:
+        state_dir = _state_dir(args, initialize=False)
+        if os.path.lexists(os.path.join(repo, ".factory-kit.yml")):
+            effective = _manifest(repo, state_dir)
+        elif state_paths.is_git_checkout(repo):
+            effective = {}
+        else:
+            raise Refusal("manifest-missing",
+                          f"{repo}/.factory-kit.yml does not exist")
+        with closing(_open_store(state_dir, readonly=True)) as store:
+            now = time.time()
+            out = views.stage_view(store, effective, now=now)
+            status = work_status(repo, store, effective,
+                                 git=git_read, now=now)
+            out.update(status, work=_redacted_work(status["work"]))
+            return out
+    except state_paths.StateError as exc:
+        raise Refusal("checkout-state-error", str(exc)) from exc
+    except (IntakeStoreError, sqlite3.Error) as exc:
+        raise Refusal("status-state-unreadable", str(exc)) from exc
+
+
 def cmd_status(args):
     """Where each work is in the flow, how long it has been there, what
     happened last and what is stuck — plain text by default; ``--json``
     emits the stage view plus the per-work blocks under ``work``.
 
-    Status is a read-only second process — it must never run the
-    recovery pass a live ``watch`` already owns under the run lock,
-    and it writes no store row."""
-    driver = build(args, recover=False, readonly=True)
+    Status is an entirely local read-only observation — it constructs no
+    execution driver or remote client, runs no recovery pass and writes
+    no store row."""
+    payload = observe_status(args)
     if getattr(args, "json", False):
-        print(json.dumps(status_payload(driver), indent=2, sort_keys=True,
+        print(json.dumps(payload, indent=2, sort_keys=True,
                          default=str))
     else:
-        print(views.render_stage_text(driver.stage_view()))
+        print(views.render_stage_text(payload))
     return 0
 
 

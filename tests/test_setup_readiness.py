@@ -93,6 +93,65 @@ class EvaluateFixtureTests(unittest.TestCase):
         self.assertIn("unsupported-version", codes(report))
         self.assertEqual(report["dispatch"], "denied")
 
+    def test_capability_blockers_partition_execution_and_publication(self):
+        execution = readiness.evaluate(readings("model-unavailable"),
+                                       EFFECTIVE)
+        self.assertIn("model-unavailable",
+                      execution["capability_blockers"]["execution"])
+        self.assertNotIn("model-unavailable",
+                         execution["capability_blockers"]["publication"])
+        publication = readiness.evaluate(readings("base-unprotected"),
+                                         EFFECTIVE)
+        self.assertIn("base-unprotected",
+                      publication["capability_blockers"]["publication"])
+        self.assertNotIn("base-unprotected",
+                         publication["capability_blockers"]["execution"])
+        schema_bad = dict(EFFECTIVE, factory_kit=99)
+        schema_report = readiness.evaluate(readings(), schema_bad)
+        self.assertIn("unsupported-version",
+                      schema_report["capability_blockers"]["execution"])
+        self.assertNotIn("unsupported-version",
+                         schema_report["capability_blockers"]["publication"])
+        for report in (execution, publication, schema_report):
+            self.assertEqual(report["dispatch"], "denied")
+            self.assertFalse(report["dispatched"])
+            accounted = (report["capability_blockers"]["execution"] +
+                         report["capability_blockers"]["publication"])
+            self.assertEqual(sorted(accounted),
+                             sorted(report["blocker_codes"]))
+
+    def test_publication_identity_blockers_are_publication_only(self):
+        published = with_publication(EFFECTIVE)
+        pages = with_preview(EFFECTIVE, "github-pages")
+        for fixture, code, effective in (
+                ("publication-identity-unauthenticated",
+                 "publication-identity-unauthenticated", published),
+                ("publication-identity-insufficient-permission",
+                 "publication-identity-insufficient-permission", published),
+                ("pages-not-configured", "pages-not-configured", pages),
+                ("vercel-project-unlinked", "vercel-project-unlinked",
+                 EFFECTIVE)):
+            with self.subTest(fixture=fixture):
+                report = readiness.evaluate(readings(fixture), effective)
+                self.assertIn(code, report["capability_blockers"]
+                              ["publication"])
+                self.assertNotIn(code, report["capability_blockers"]
+                                 ["execution"])
+                self.assertEqual(report["dispatch"], "denied")
+
+    def test_missing_hermes_version_is_not_marked_pass(self):
+        report = readiness.evaluate(readings(), EFFECTIVE)
+        self.assertEqual(report["prerequisite_outcomes"][1]["name"],
+                         "hermes-version")
+        r = readings()
+        r["hermes"] = {"version": None, "error": "hermes not found"}
+        report = readiness.evaluate(r, EFFECTIVE)
+        outcome = [o for o in report["prerequisite_outcomes"]
+                   if o["name"] == "hermes-version"][0]
+        self.assertEqual(outcome["status"], "blocked")
+        self.assertIn("missing-executable",
+                      report["capability_blockers"]["execution"])
+
     def test_unsupported_runtime_blocks(self):
         effective = dict(EFFECTIVE)
         effective["runtime"] = dict(EFFECTIVE["runtime"],

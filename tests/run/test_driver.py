@@ -884,9 +884,17 @@ class TestCliNoRecover(unittest.TestCase):
         driver.effective = {"identity": {"repo_id": "R_x"}}
         return driver
 
-    def test_decide_status_retry_never_recover(self):
-        for cmd in (run_cli.cmd_status, run_cli.cmd_approve,
-                    run_cli.cmd_reject, run_cli.cmd_retry):
+    def test_status_never_builds_an_execution_driver(self):
+        with mock.patch.object(run_cli, "build") as build, \
+                mock.patch.object(run_cli, "observe_status",
+                                  return_value={"flow": [], "stages": [],
+                                                "work": []}):
+            run_cli.cmd_status(self._args())
+        build.assert_not_called()
+
+    def test_decide_and_retry_never_recover(self):
+        for cmd in (run_cli.cmd_approve, run_cli.cmd_reject,
+                    run_cli.cmd_retry):
             driver = self._driver()
             with mock.patch.object(run_cli, "build",
                                    return_value=driver) as build:

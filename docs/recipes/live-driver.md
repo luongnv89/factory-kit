@@ -22,10 +22,13 @@ added after that run and are tested by the suite only.
 
 ## 1 — What the driver checks before it runs
 
-Every subcommand loads `<repo>/.factory-kit.yml` and the registration,
-then refuses by name, before it opens the store or dispatches anything,
-when a prerequisite is missing. The manifest and registration checks are
-local; the identity check and the Pages check call GitHub:
+The execution and write subcommands load `<repo>/.factory-kit.yml` and
+the registration, then refuse by name, before they open the store or
+dispatch anything, when a prerequisite is missing. `status` is the
+exception: it is an entirely local observation and performs none of the
+remote, registration, runtime or preview checks. The manifest and
+registration checks are local; the identity check and the Pages check
+call GitHub:
 
 | Refusal | Cause |
 |---|---|
@@ -39,6 +42,7 @@ local; the identity check and the Pages check call GitHub:
 | `vercel-project-unlinked` | `vercel` provider, but `.vercel/project.json` lacks `projectId`/`orgId` |
 | `driver-already-running` | `tick`/`watch` only, checked first: another driver holds `<state-dir>/run.lock` |
 | `checkout-state-error` | checkout state ownership is ambiguous or unsafe (for example legacy state plus an independent binding, a corrupt binding, or broken `.git` metadata); choose the owner and pass `--state-dir` explicitly |
+| `status-state-unreadable` | `status` only: the durable intake store cannot be opened or read cleanly; no repair or schema write is attempted |
 
 `--profile <name>` and `--state-dir <dir>` choose the state directory
 (`--state-dir` wins). Without an explicit directory, an existing legacy
@@ -89,8 +93,9 @@ python3 -m factory_kit.run status --repo /path/to/project [--json]
 Plain text grouped by flow stage: each work item's age in the stage,
 attempts, last event and state reason, then the stuck items. Held work
 lists its live request ids. `--json` adds the per-work blocks. `status`
-is read-only: it never takes the run lock and never runs recovery, so it
-is safe beside a running driver.
+is read-only and entirely local: it never takes the run lock, builds an
+execution driver, contacts GitHub, inspects registration or runs recovery,
+so it is safe beside a running driver.
 
 ## 4 — Approvals from the operator CLI
 

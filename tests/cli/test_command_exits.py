@@ -97,6 +97,8 @@ class InProcess(_Base):
 
         for patch in (
                 mock.patch.object(run_cli, "build", side_effect=core),
+                mock.patch.object(run_cli, "observe_status",
+                                  side_effect=core),
                 mock.patch.dict(setup_cli.CORES,
                                 dict.fromkeys(setup_cli.CORES, core)),
                 mock.patch.object(testguard, "main", side_effect=core)):

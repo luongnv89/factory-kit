@@ -20,6 +20,9 @@ same seams ``TestBuildRefusals`` uses).
 import contextlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -230,6 +233,103 @@ class StatusCli(unittest.TestCase):
             first, "remote stale since 2027-01-15T08:00:00+00:00 — "
                    "evidence stages paused until reconciliation "
                    "succeeds")
+
+
+class IsolatedLocalStatus(unittest.TestCase):
+    """No manifest, no origin and no credentials: both front doors are
+    exact local observations over a real git checkout."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.repo = root / "repo"
+        self.home = root / "home"
+        self.xdg = root / "xdg"
+        self.bin = root / "bin"
+        for directory in (self.repo, self.home, self.xdg, self.bin):
+            directory.mkdir()
+        subprocess.run(["git", "init", "-q"], cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.email", "a@example.test"],
+                       cwd=self.repo, check=True)
+        subprocess.run(["git", "config", "user.name", "A"],
+                       cwd=self.repo, check=True)
+        (self.repo / "file").write_text("x", encoding="utf-8")
+        subprocess.run(["git", "add", "file"], cwd=self.repo, check=True)
+        subprocess.run(["git", "commit", "-qm", "init"], cwd=self.repo,
+                       check=True)
+        os.symlink(shutil.which("git"), self.bin / "git")
+
+    def env(self):
+        return {"HOME": str(self.home), "XDG_STATE_HOME": str(self.xdg),
+                "PATH": str(self.bin), "PYTHONPATH": str(ROOT),
+                "TMPDIR": tempfile.gettempdir()}
+
+    def run_front(self, module):
+        argv = [sys.executable, "-m", module, "status", "--repo",
+                str(self.repo)]
+        argv += ["--json"] if module == "factory_kit.run" else \
+            ["--format", "json"]
+        return subprocess.run(argv, capture_output=True, text=True,
+                              env=self.env(), timeout=60)
+
+    def assert_empty_observation(self, proc):
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        out = json.loads(proc.stdout)
+        self.assertEqual(out["repo"], str(self.repo))
+        self.assertEqual(out["work"], [])
+        self.assertEqual(out["stuck"], [])
+        self.assertEqual(out["remote"], None)
+        self.assertEqual(out["flow"], ["implement", "review", "publish",
+                                       "verify", "preview", "approve",
+                                       "merge"])
+        self.assertEqual(
+            [(stage["stage"], stage["count"], stage["items"])
+             for stage in out["stages"]],
+            [(stage, 0, []) for stage in
+             ["implement", "review", "publish", "verify", "preview",
+              "approve", "merge", "paused", "parked", "quarantined",
+              "blocked", "completed", "canceled"]])
+        self.assertEqual(set(out), {"flow", "banner", "stages", "stuck",
+                                    "rules", "remote", "repo", "work",
+                                    "now_epoch"})
+        self.assertIsInstance(out["now_epoch"], float)
+        self.assertEqual([p for base in (self.home, self.xdg)
+                          for p in base.rglob("*")], [])
+
+    def test_both_fronts_empty_git_only_exact_json_and_no_files(self):
+        for module in ("factory_kit.run", "factory_kit"):
+            with self.subTest(module=module):
+                self.assert_empty_observation(self.run_front(module))
+
+    def test_independent_bound_seeded_checkout_without_execution_services(self):
+        with mock.patch.dict(os.environ, {"HOME": str(self.home),
+                                          "XDG_STATE_HOME": str(self.xdg)},
+                             clear=False), \
+                mock.patch.object(paths, "HERMES_HOME",
+                                  self.home / ".hermes"), \
+                mock.patch.object(run_cli, "build") as build, \
+                mock.patch.object(run_cli, "GhCliRemote") as remote, \
+                mock.patch.object(run_cli, "_preflight_readings") as preflight, \
+                mock.patch.object(RecoveryService, "recover") as recover:
+            state = paths.checkout_state(self.repo, "default",
+                                         initialize=True).path
+            store = IntakeStore(state / "intake.db")
+            key = work_key_for("gh:R_local", 7, 1)
+            store.insert_work(key, "gh:R_local", "R_local", 7, 1,
+                              "task-7", "pending", "fp", "rev", "{}",
+                              "c", "p")
+            store.enqueue_work(key, 1, state="queued")
+            store.close()
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = run_cli.main(["status", "--repo", str(self.repo),
+                                     "--json"])
+            self.assertEqual(code, 0)
+            payload = json.loads(out.getvalue())
+            self.assertEqual([w["work_key"] for w in payload["work"]], [key])
+            for seam in (build, remote, preflight, recover):
+                seam.assert_not_called()
 
 
 if __name__ == "__main__":

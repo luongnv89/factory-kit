@@ -1,6 +1,10 @@
 """``factorykit doctor`` (epic #174, issue #182).
 
-Read-only environment checks, one line each, in this order:
+Read-only environment checks, one line each. ``--scope all`` keeps the
+legacy order: ``python``, ``git``, ``gh-auth``, ``hermes``,
+``state-dir`` and ``manifest``. ``local`` runs only Python, git, the
+state directory and the manifest; ``execution`` adds Hermes to those;
+``publication`` adds GitHub authentication. The checks are:
 
 - ``python``: the interpreter is at least :data:`PYTHON_MIN_VERSION`;
 - ``git``: ``git`` is on PATH and ``git --version`` runs;
@@ -100,6 +104,11 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
              "and .factory-kit.yml",
         description="One line per environment check: ok, warn or fail. "
                     "Exits 1 when any check fails. Read-only.")
+    parser.add_argument("--scope", choices=("local", "execution",
+                                             "publication", "all"),
+                        default="all",
+                        help="which capability diagnostics to run "
+                             "(default: all)")
     parser.set_defaults(func=cmd_doctor)
 
 
@@ -225,13 +234,33 @@ def check_manifest(opts: Options) -> Check:
     return _check("manifest", "ok", f"{path} is valid")
 
 
-def run_checks(opts: Options, probes: Probes | None = None) -> list[Check]:
-    """Every check, in the order the module docstring lists them."""
+def run_checks(opts: Options, probes: Probes | None = None, *,
+               scope: str = "all") -> list[Check]:
+    """The checks for ``scope``: local state and manifest are common;
+    GitHub authentication is publication diagnostics and Hermes is
+    execution diagnostics. ``all`` preserves the legacy order."""
     if probes is None:
         probes = default_probes()
-    return [check_python(probes), check_git(probes), check_gh_auth(probes),
-            check_hermes(probes), check_state_dir(opts.state_dir, probes),
-            check_manifest(opts)]
+    checks = [check_python(probes), check_git(probes)]
+    if scope in ("all", "publication"):
+        check = check_gh_auth(probes)
+        if scope == "publication" and check["level"] == "fail":
+            check = dict(check, detail=check["detail"] +
+                         "; install the GitHub CLI and run "
+                         "'gh auth login' — publication diagnostics do "
+                         "not grant merge or publication authority")
+        checks.append(check)
+    if scope in ("all", "execution"):
+        check = check_hermes(probes)
+        if scope == "execution" and check["level"] == "fail":
+            check = dict(check, detail=check["detail"] +
+                         "; install Hermes or fix PATH, then configure "
+                         "the profile and provider login the manifest "
+                         "requires")
+        checks.append(check)
+    checks += [check_state_dir(opts.state_dir, probes),
+               check_manifest(opts)]
+    return checks
 
 
 def render(checks: Sequence[Check], mode: style.Mode) -> list[str]:
@@ -253,7 +282,7 @@ def render(checks: Sequence[Check], mode: style.Mode) -> list[str]:
 
 def cmd_doctor(args: argparse.Namespace, opts: Options) -> int:
     """Print the checks; 1 when any fails, else 0."""
-    checks = run_checks(opts)
+    checks = run_checks(opts, scope=getattr(args, "scope", "all"))
     if opts.format == "json":
         print(json.dumps(checks, indent=2, sort_keys=True))
     else:

@@ -12,14 +12,15 @@ patched.
 - Piped text (not a TTY) is the tab-separated plain form, with no ESC;
   ``FORCE_COLOR`` draws the box at ``COLUMNS``, and ``--no-color`` or a
   machine format drops every escape code.
-- A refusal maps to the shared exit codes: an unreadable identity is 4,
-  a mismatched identity 1, an invalid manifest 3.
+- Identity and registration problems do not refuse this local status:
+  the observation succeeds without a remote call, while the execution
+  build keeps the same refusal gates. An invalid manifest is 3.
 
 As subprocesses (``python3 -m factory_kit``): a bad ``FACTORYKIT_FORMAT`` is
-3, a repo without ``.factory-kit.yml`` is 3 (``manifest-missing``), and a
-valid manifest over an empty state directory is 1
-(``registration-not-enabled``, refused before any GitHub call). Each
-error path leaves stdout empty and stderr free of ESC.
+3, a non-git repo without ``.factory-kit.yml`` is 3
+(``manifest-missing``), and a valid manifest over an empty state
+directory statuses locally without registration or GitHub. Error paths
+leave stdout empty and stderr free of ESC.
 """
 
 import contextlib
@@ -164,24 +165,32 @@ class StatusCommand(unittest.TestCase):
         self.assertEqual(style.strip_sgr(text), no_color)
         json.loads(as_json)
 
-    def test_an_unreadable_identity_is_exit_4(self):
+    def build_args(self):
+        return type("A", (), {"repo": str(self.repo),
+                              "state_dir": str(self.state),
+                              "profile": "default", "board": None})()
+
+    def test_an_unreadable_identity_does_not_affect_local_status(self):
         self.remote.repository_identity.side_effect = RemoteError(
             "gh: not logged in")
-        code, text, err = self.factorykit()
-        self.assertEqual(code, 4)
-        self.assertEqual(text, "")
-        self.assertIn("error: identity-unreadable: gh: not logged in", err)
-        self.assertIn("hint: check 'gh auth status'", err)
+        code, text, err = self.factorykit("--format", "json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(text)["work"], [])
+        self.remote.repository_identity.assert_not_called()
+        with self.assertRaises(run_cli.Refusal) as cm:
+            run_cli.build(self.build_args(), recover=False)
+        self.assertEqual(cm.exception.reason, "identity-unreadable")
 
-    def test_a_mismatched_identity_is_exit_1(self):
+    def test_a_mismatched_identity_does_not_affect_local_status(self):
         self.remote.repository_identity.return_value = {
             "repo_id": "R_other", "full_name": "o/other"}
-        code, text, err = self.factorykit()
-        self.assertEqual(code, 1)
-        self.assertEqual(text, "")
-        self.assertIn("error: identity-mismatch: remote serves 'R_other'",
-                      err)
-        self.assertIn("hint: identity.repo_id", err)
+        code, text, err = self.factorykit("--format", "json")
+        self.assertEqual((code, err), (0, ""))
+        self.assertEqual(json.loads(text)["work"], [])
+        self.remote.repository_identity.assert_not_called()
+        with self.assertRaises(run_cli.Refusal) as cm:
+            run_cli.build(self.build_args(), recover=False)
+        self.assertEqual(cm.exception.reason, "identity-mismatch")
 
     def test_an_invalid_manifest_is_exit_3(self):
         (self.repo / ".factory-kit.yml").write_text(
@@ -224,27 +233,41 @@ class StatusSubprocess(unittest.TestCase):
 
     def test_a_repo_without_a_manifest_is_exit_3(self):
         proc = self.run_status()
-        # The manifest loader reports a missing file as unreadable.
-        self.assert_refused(proc, 3, "error: manifest-unreadable: ")
-        self.assertIn("No such file or directory", proc.stderr)
+        self.assert_refused(proc, 3, "error: manifest-missing: ")
+        self.assertIn(".factory-kit.yml does not exist", proc.stderr)
         self.assertIn("hint: pass --repo <the repository root>; ",
                       proc.stderr)
 
-    def test_an_unregistered_repo_is_exit_1(self):
+    def test_an_unregistered_repo_statuses_locally_but_build_refuses(self):
         _none_manifest(self.repo / ".factory-kit.yml")
-        proc = self.run_status()
-        self.assert_refused(proc, 1, "error: registration-not-enabled: ")
-        self.assertIn("python3 -m factory_kit.setup readiness",
-                      proc.stderr)
+        IntakeStore(self.state / "intake.db").close()
+        tools = self.repo.parent / "tools"
+        tools.mkdir()
+        # Neither gh nor git is on PATH: the local empty observation does
+        # not need either when an explicit state directory is supplied.
+        proc = subprocess.run(
+            [sys.executable, "-m", "factory_kit", "status",
+             "--repo", str(self.repo), "--state-dir", str(self.state),
+             "--format", "json"],
+            capture_output=True, text=True, cwd=str(self.repo),
+            env=_env(PATH=str(tools)), timeout=60)
+        self.assertEqual((proc.returncode, proc.stderr), (0, ""))
+        self.assertEqual(json.loads(proc.stdout)["work"], [])
+        args = type("A", (), {"repo": str(self.repo),
+                              "state_dir": str(self.state),
+                              "profile": "default", "board": None})()
+        with self.assertRaises(run_cli.Refusal) as cm:
+            run_cli.build(args, recover=False)
+        self.assertEqual(cm.exception.reason, "registration-not-enabled")
 
     def test_the_readiness_hint_names_this_repo_and_state(self):
-        _none_manifest(self.repo / ".factory-kit.yml")
-        proc = self.run_status()
-        self.assert_refused(proc, 1, "error: registration-not-enabled: ")
-        hint = [line for line in proc.stderr.splitlines()
-                if line.startswith("hint: ")]
-        self.assertEqual(len(hint), 1, proc.stderr)
-        command = hint[0].split(": ", 2)[2]
+        opts = Options(profile="default", state_dir=str(self.state),
+                       repo=str(self.repo), format="text", no_color=False,
+                       verbosity=0,
+                       sources={"profile": "default", "state_dir": "flag",
+                                "repo": "flag", "format": "default"})
+        hint = _refusal._hint("registration-not-enabled", opts)
+        command = hint.split(": ", 1)[1]
         self.assertEqual(shlex.split(command), [
             "python3", "-m", "factory_kit.setup", "readiness",
             "--repo", str(self.repo), "--state-dir", str(self.state),

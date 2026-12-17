@@ -370,6 +370,41 @@ class RunChecks(FakedMachine):
         self.assertEqual([os.path.basename(argv[0]) for argv in tools.ran],
                          ["git", "gh", "hermes"])
 
+    def test_scopes_run_only_their_capability_probes(self):
+        self.write_manifest()
+        expectations = {
+            "local": (["python", "git", "state-dir", "manifest"],
+                      ["git"]),
+            "execution": (["python", "git", "hermes", "state-dir",
+                           "manifest"], ["git", "hermes"]),
+            "publication": (["python", "git", "gh-auth", "state-dir",
+                             "manifest"], ["git", "gh"]),
+            "all": (NAMES, ["git", "gh", "hermes"]),
+        }
+        for scope, (names, ran) in expectations.items():
+            with self.subTest(scope=scope):
+                tools = FakeTools()
+                checks = doctor.run_checks(self.opts(), tools.probes(),
+                                           scope=scope)
+                self.assertEqual([c["name"] for c in checks], names)
+                self.assertEqual([os.path.basename(argv[0])
+                                  for argv in tools.ran], ran)
+
+    def test_scoped_missing_tools_name_the_action_and_no_authority(self):
+        self.write_manifest()
+        gh = [c for c in doctor.run_checks(
+            self.opts(), _probes(tools=("git",)), scope="publication")
+            if c["name"] == "gh-auth"][0]
+        self.assertIn("install", gh["detail"])
+        self.assertIn("gh auth login", gh["detail"])
+        self.assertIn("do not grant merge or publication authority",
+                      gh["detail"])
+        hermes = [c for c in doctor.run_checks(
+            self.opts(), _probes(tools=("git",)), scope="execution")
+            if c["name"] == "hermes"][0]
+        self.assertIn("install Hermes or fix PATH", hermes["detail"])
+        self.assertIn("provider login", hermes["detail"])
+
     def test_without_probes_the_checks_use_default_probes(self):
         self.write_manifest()
         with mock.patch.object(doctor, "default_probes",

@@ -447,6 +447,26 @@ def _evaluate_app_publication(reading, login, rules, nwo, summary):
 # Evaluation — the substantive verdict (A3, A4, A5).
 # ---------------------------------------------------------------------------
 
+def _capability_blockers(blockers):
+    """Diagnostic blocker codes partitioned by the capability they
+    describe. The partition explains what cannot be executed or
+    published; it never grants authority, and ``dispatch`` remains the
+    single overall gate."""
+    publication_codes = {
+        "conflicting-task-owner", "base-unprotected",
+        "verification-contract-unmet",
+        "publication-identity-unauthenticated",
+        "publication-identity-insufficient-permission",
+        "pages-not-configured", "vercel-project-unlinked",
+    }
+    execution, publication = [], []
+    for blocker in blockers:
+        code = blocker["code"]
+        target = publication if code in publication_codes else execution
+        target.append(code)
+    return {"execution": execution, "publication": publication}
+
+
 def evaluate(readings, effective, *, project_id=None, checked_at=None,
              duration_ms=None):
     """Evaluate recorded ``readings`` against the manifest ``effective``.
@@ -478,7 +498,10 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                                  f"hermes {'.'.join(map(str, hermes_version))}"))
 
     # -- supported Hermes / runtime / host / schema versions ---------------------
-    if hermes_version is not None and hermes_version < HERMES_MIN_VERSION:
+    if hermes_version is None:
+        outcomes.append(_outcome("hermes-version", "blocked",
+                                 "no version read"))
+    elif hermes_version < HERMES_MIN_VERSION:
         blockers.append(_b(
             "unsupported-version",
             f"hermes {'.'.join(map(str, hermes_version))} < pinned "
@@ -853,6 +876,7 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
         "dispatched": False,   # no dispatch path exists here, by design
         "blockers": blockers,
         "blocker_codes": [b["code"] for b in blockers],
+        "capability_blockers": _capability_blockers(blockers),
         "prerequisite_outcomes": outcomes,
         "operations": ops,
         "cancellation": {
@@ -1474,6 +1498,8 @@ def record_flow_base_blocked(*, error, store=None,
         "dispatched": False,
         "blockers": [_b(error.code, detail)],
         "blocker_codes": [error.code],
+        "capability_blockers": {"execution": [error.code],
+                                "publication": []},
         "prerequisite_outcomes": [_outcome("flow-base", "blocked",
                                            detail)],
         "version_set": {"kit": VERSION},
