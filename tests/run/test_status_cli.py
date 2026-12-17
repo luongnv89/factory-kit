@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from factory_kit.config import registration, schema  # noqa: E402
+from factory_kit.config import paths, registration, schema  # noqa: E402
 from factory_kit.durable.store import IntakeStore, work_key_for  # noqa: E402
 from factory_kit.recovery import RecoveryService  # noqa: E402
 from factory_kit.run import cli as run_cli  # noqa: E402
@@ -192,6 +192,33 @@ class StatusCli(unittest.TestCase):
         self.assertEqual(before, self.snapshot())
         self.assertEqual(
             self.store.event_rows("recovery_completed"), [])
+
+    def test_status_selects_legacy_profile_without_state_dir(self):
+        home = self.state.parent / ".hermes"
+        named = home / "profiles" / "fk-ops" / "factory-kit"
+        for directory, issue in ((home / "factory-kit", 21), (named, 42)):
+            directory.mkdir(parents=True)
+            registration.RegistrationStore(
+                directory / "registrations.json").register(
+                self.eff, readiness=READY, supported_versions=VERSIONS)
+            store = IntakeStore(directory / "intake.db")
+            key = work_key_for("gh:R_1", issue, 1)
+            store.insert_work(key, "gh:R_1", "R_1", issue, 1, f"t-{issue}",
+                              "pending", "fp", "rev", "{}", "c", "p")
+            store.enqueue_work(key, 1, state="queued")
+        with mock.patch.object(paths, "HERMES_HOME", home):
+            for flags, issue in (([], 21), (["--profile", "fk-ops"], 42)):
+                with self.subTest(flags=flags):
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        code = run_cli.main(
+                            [*flags, "status", "--repo", str(self.repo),
+                             "--json"])
+                    self.assertEqual(code, 0)
+                    self.assertEqual(
+                        [w["issue"]
+                         for w in json.loads(out.getvalue())["work"]],
+                        [issue])
 
     def test_stale_watermark_banner_first(self):
         self.seed()
