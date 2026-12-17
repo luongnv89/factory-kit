@@ -5,7 +5,7 @@ license: MIT
 compatibility: "Requires git, GitHub CLI (gh) and the factory-kit Python package (stdlib-only) importable — run from the kit checkout or an installed profile. Live readiness needs Hermes on PATH."
 effort: high
 metadata:
-  version: 0.4.0
+  version: 0.4.1
   author: "Luong NGUYEN <luongnv89@gmail.com>"
 ---
 
@@ -214,7 +214,7 @@ reports as JSON files and cite their paths. Lead with the result:
 - A plan edited after review fails the digest check: apply exits 1 and writes nothing. Re-run `plan`.
 - A drifted planned target is a conflict; drift elsewhere shows only in `preserved.violations`. Re-run `plan` in either case; never overwrite.
 - A secret canary hit makes the plan non-appliable. Secrets exist only as approved-storage references (`env:`, `hermes-secrets:`); never print a secret or token value.
-- A request to `pip install` the kit or `hermes plugins install` it: no install command exists — public distribution is unresolved under Q8 (`docs/decisions/q8-distribution.md`). Say so; never improvise one.
+- A request to install the kit: `pip install factorykit` (PyPI, Python 3.14+) installs it; `hermes plugins install` is not supported (`docs/decisions/q8-distribution.md`). Never improvise another install command.
 - Branch-specific cases (edited owned files, open migrations, removal outcomes) are in `references/lifecycle.md`.
 
 ## Acceptance criteria

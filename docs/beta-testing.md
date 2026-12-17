@@ -1,8 +1,8 @@
 # Beta testing factory-kit 0.2.0b1
 
 This is the first beta-testing version of factory-kit. It is intended for
-careful evaluation from a source checkout, not package installation or
-unattended production use. See the [changelog](../CHANGELOG.md) for the
+careful evaluation, not unattended production use. Install it from PyPI
+(`pip install factorykit`) or run it from a source checkout. See the [changelog](../CHANGELOG.md) for the
 changes since 0.1.0.
 
 ## Prerequisites and tested pins
@@ -17,8 +17,9 @@ permissions and explicit unsupported combinations. Read the
 
 ## Run from a source checkout
 
-Clone the repository and work from its root; there is no package installation
-step. Run the setup and driver modules with Python from the checkout:
+Install the package with `pip install factorykit` in a Python 3.14 virtual
+environment, or clone the repository and work from its root. From the
+checkout, run the setup and driver modules with Python:
 
 ```bash
 cd /path/to/factory-kit
@@ -27,8 +28,8 @@ python3 -m factory_kit.run --help
 ```
 
 The tested installation path and its tested prerequisites are documented in
-[recipes/installation.md](recipes/installation.md). Do not substitute
-`pip install factory-kit` or `hermes plugins install`; neither is supported.
+[recipes/installation.md](recipes/installation.md). `hermes plugins install`
+is not supported.
 
 ## Set up a repository
 
@@ -164,8 +165,8 @@ refused before any send, never stored as an outbox row, and recorded as a
 
 ## Known limitations
 
-- Source checkout is the only supported distribution path. There is no
-  `pip install`, `hermes plugins install`, or package-registry publication.
+- PyPI (`pip install factorykit`) and the source checkout are the supported
+  distribution paths. There is no `hermes plugins install`.
 - Support is limited to the tested pins and the `hermes-kanban` worker path
   in the support matrix. Unlisted combinations are unsupported.
 - The lane is single-task by contract; concurrent multi-project execution,
