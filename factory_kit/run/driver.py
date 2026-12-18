@@ -812,7 +812,7 @@ class Driver:
                 changed_lines=lines,
                 changed_file_count=len(set(files)) if files is not None else None,
             )
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             files = None
             facts = _policy_gates.GateFacts()
         return {
@@ -1024,7 +1024,7 @@ class Driver:
             return []
         try:
             paths = _plan.out_of_plan(listing[0], live.get("files") or ())
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return []
         return paths
 
@@ -1813,7 +1813,7 @@ class Driver:
                 text=True,
                 timeout=30,
             )
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             return None
         if proc.returncode != 0:
             return None

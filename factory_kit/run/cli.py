@@ -355,7 +355,7 @@ def build(args, *, log=None, recover=True, readonly=False):
                 link_json = json.loads(link.read_text(encoding="utf-8"))
                 project_id = link_json.get("projectId")
                 org_id = link_json.get("orgId")
-            except (OSError, json.JSONDecodeError):
+            except OSError, json.JSONDecodeError:
                 pass
         if not project_id or not org_id:
             raise Refusal(

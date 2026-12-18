@@ -534,7 +534,7 @@ class HermesKanbanWorker(WorkerPort):
                 rng,
                 check=False,
             )
-        except (WorkerError, UnicodeDecodeError):
+        except WorkerError, UnicodeDecodeError:
             return None
         return [name for name in out.split("\0") if name]
 
@@ -1226,7 +1226,7 @@ def _auth_providers(hermes_bin):
         proc = subprocess.run(
             [hermes_bin, "auth", "list"], capture_output=True, text=True, timeout=30
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return set()
     if proc.returncode != 0:
         return set()

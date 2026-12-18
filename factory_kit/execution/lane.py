@@ -117,7 +117,7 @@ class LaneError(Exception):
 def _iso_to_epoch(ts) -> float:
     try:
         return datetime.fromisoformat(str(ts)).timestamp()
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return 0.0
 
 
@@ -402,7 +402,7 @@ class ExecutionLane:
                 plan_entries=True,
                 changed_file_count=None,
             )
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             return dataclasses.replace(
                 facts,
                 changed_files=None,
