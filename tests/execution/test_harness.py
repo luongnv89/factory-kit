@@ -373,7 +373,7 @@ class RegistryResolutionTests(unittest.TestCase):
         self.assertIsInstance(descriptor, HarnessDescriptor)
         self.assertEqual(
             [field.name for field in dataclasses.fields(descriptor)],
-            ["name", "capabilities"],
+            ["name", "capabilities", "remote"],
         )
         self.assertEqual(descriptor.name, "safe")
         self.assertEqual(
@@ -488,6 +488,231 @@ class CliHarnessContractTests(unittest.TestCase):
         ports = _validate_harness_contract(effective, registry)
         self.assertIs(ports.adapter, worker)
         self.assertIsNone(ports.triage)
+
+
+class RemoteBoundaryTests(unittest.TestCase):
+    """Remote execution boundary: trusted constructor opt-in only (#221)."""
+
+    def test_local_default_and_consented_remote_review_lifecycle(self):
+        local = FullHarness()
+        remote = FullHarness()
+        registrations = {
+            "local-harness": full_registration(local),
+            "remote-harness": dataclasses.replace(
+                full_registration(remote), remote=True
+            ),
+        }
+        registry = HarnessRegistry(
+            {
+                "name": "local-harness",
+                "roles": {"review": {"harness": "remote-harness"}},
+            },
+            registrations,
+            remote_opt_ins=frozenset({("review", "remote-harness")}),
+        )
+
+        local_worker = registry.resolve("implementation").adapter
+        self.assertIs(local_worker, local)
+        local_ctx = dispatch_ctx("task-a01", role="implementation")
+        local_handle = local_worker.start(local_ctx)
+        local_worker.heartbeat(local_handle)
+        self.assertEqual(local_worker.collect(local_handle).verdict, "completed")
+
+        remote_worker = registry.resolve("review").adapter
+        self.assertIs(remote_worker, remote)
+        remote_ctx = dispatch_ctx("task-a02", role="review")
+        remote_handle = remote_worker.start(remote_ctx)
+        remote_worker.heartbeat(remote_handle)
+        self.assertEqual(remote_worker.collect(remote_handle).verdict, "completed")
+
+        self.assertEqual(
+            local.events,
+            [
+                ("start", "task-a01"),
+                ("heartbeat", "task-a01"),
+                ("collect", "task-a01"),
+            ],
+        )
+        self.assertEqual(
+            remote.events,
+            [
+                ("start", "task-a02"),
+                ("heartbeat", "task-a02"),
+                ("collect", "task-a02"),
+            ],
+        )
+
+    def test_consented_remote_discovery_is_safe_and_makes_no_calls(self):
+        remote = FullHarness()
+        registry = HarnessRegistry(
+            {"name": "local-harness", "roles": {"review": {"harness": "remote-harness"}}},
+            {
+                "local-harness": HarnessRegistration(FullHarness()),
+                "remote-harness": dataclasses.replace(
+                    HarnessRegistration(remote), remote=True
+                ),
+            },
+            remote_opt_ins=frozenset({("review", "remote-harness")}),
+        )
+        descriptor = registry.discover("review")
+        self.assertEqual(descriptor.name, "remote-harness")
+        self.assertIs(descriptor.remote, True)
+        self.assertEqual(descriptor.capabilities, frozenset({Capability.ADAPTER}))
+        self.assertEqual(registry.discover("implementation").remote, False)
+        self.assertEqual(remote.events, [])
+        self.assertEqual(remote.probe_reads, 0)
+
+    def test_remote_without_opt_in_fails_closed_with_no_calls(self):
+        remote = FullHarness()
+        registry = HarnessRegistry(
+            {"name": "local-harness", "roles": {"review": {"harness": "remote-harness"}}},
+            {
+                "local-harness": HarnessRegistration(FullHarness()),
+                "remote-harness": dataclasses.replace(
+                    HarnessRegistration(remote), remote=True
+                ),
+            },
+        )
+        for action in (
+            lambda: registry.resolve("review"),
+            lambda: registry.discover("review"),
+        ):
+            with self.assertRaises(WorkerError) as caught:
+                action()
+            self.assertIn(
+                "remote harness requires explicit role and registration opt-in",
+                str(caught.exception),
+            )
+            self.assertNotIn("remote-harness", str(caught.exception))
+            self.assertNotIn("review", str(caught.exception).split("requires")[0])
+        self.assertEqual(remote.events, [])
+        self.assertEqual(remote.probe_reads, 0)
+
+    def test_runtime_keys_are_never_read_as_consent(self):
+        remote = FullHarness()
+        runtime = {
+            "name": "local-harness",
+            "remote_opt_ins": [["review", "remote-harness"]],
+            "roles": {
+                "review": {"harness": "remote-harness", "remote_opt_in": True}
+            },
+        }
+        registry = HarnessRegistry(
+            runtime,
+            {
+                "local-harness": HarnessRegistration(FullHarness()),
+                "remote-harness": dataclasses.replace(
+                    HarnessRegistration(remote), remote=True
+                ),
+            },
+        )
+        with self.assertRaises(WorkerError) as caught:
+            registry.resolve("review")
+        self.assertIn("remote harness requires", str(caught.exception))
+        self.assertEqual(remote.events, [])
+
+    def test_wrong_role_wrong_name_and_changed_provider_are_refused(self):
+        remote = FullHarness()
+        other = FullHarness()
+
+        def build(opt_ins, selected="remote-harness"):
+            return HarnessRegistry(
+                {"name": "local-harness", "roles": {"review": {"harness": selected}}},
+                {
+                    "local-harness": HarnessRegistration(FullHarness()),
+                    "remote-harness": dataclasses.replace(
+                        HarnessRegistration(remote), remote=True
+                    ),
+                    "other-remote": dataclasses.replace(
+                        HarnessRegistration(other), remote=True
+                    ),
+                },
+                remote_opt_ins=opt_ins,
+            )
+
+        cases = [
+            ("wrong role", frozenset({("implementation", "remote-harness")})),
+            ("wrong name", frozenset({("review", "other-remote")})),
+        ]
+        for label, opt_ins in cases:
+            with self.subTest(label=label):
+                registry = build(opt_ins)
+                with self.assertRaises(WorkerError) as caught:
+                    registry.resolve("review")
+                self.assertIn("remote harness requires", str(caught.exception))
+
+        with self.subTest(label="changed provider"):
+            registry = build(
+                frozenset({("review", "remote-harness")}), selected="other-remote"
+            )
+            with self.assertRaises(WorkerError) as caught:
+                registry.resolve("review")
+            self.assertIn("remote harness requires", str(caught.exception))
+        self.assertEqual(remote.events, [])
+        self.assertEqual(other.events, [])
+
+    def test_role_less_default_is_always_refused_remote(self):
+        remote = FullHarness()
+        registration = dataclasses.replace(
+            HarnessRegistration(remote), remote=True
+        )
+        registry = HarnessRegistry(
+            {"name": "remote-harness", "roles": {}},
+            {"remote-harness": registration},
+            remote_opt_ins=frozenset({("implementation", "remote-harness")}),
+        )
+        with self.assertRaises(WorkerError) as caught:
+            registry.default()
+        self.assertIn("remote harness requires", str(caught.exception))
+        self.assertEqual(remote.events, [])
+
+    def test_remote_default_selected_by_role_still_needs_that_roles_opt_in(self):
+        remote = FullHarness()
+        registration = dataclasses.replace(
+            HarnessRegistration(remote), remote=True
+        )
+        registry = HarnessRegistry(
+            {"name": "remote-harness", "roles": {}},
+            {"remote-harness": registration},
+            remote_opt_ins=frozenset({("implementation", "remote-harness")}),
+        )
+        self.assertIs(registry.resolve("implementation").adapter, remote)
+        with self.assertRaises(WorkerError):
+            registry.resolve("review")
+
+    def test_invalid_opt_in_shapes_are_rejected_at_construction(self):
+        registrations = {"local-harness": HarnessRegistration(FullHarness())}
+        runtime = {"name": "local-harness", "roles": {}}
+        cases = [
+            ("bare string", "review,remote-harness"),
+            ("frozenset of strings", frozenset({"review,remote-harness"})),
+            ("list not frozenset", [("review", "remote-harness")]),
+            ("short tuple", frozenset({("review",)})),
+            ("long tuple", frozenset({("review", "remote-harness", "extra")})),
+            ("empty part", frozenset({("review", "")})),
+            ("non-string part", frozenset({("review", 42)})),
+            ("list not tuple", frozenset({frozenset({"a", "b"})})),
+        ]
+        for label, opt_ins in cases:
+            with self.subTest(label=label):
+                with self.assertRaises(WorkerError) as caught:
+                    HarnessRegistry(runtime, registrations, remote_opt_ins=opt_ins)
+                self.assertIn(
+                    "invalid remote harness opt-ins", str(caught.exception)
+                )
+
+    def test_non_bool_remote_boundary_is_rejected(self):
+        worker = FullHarness()
+        registration = dataclasses.replace(
+            HarnessRegistration(worker), remote="yes"
+        )
+        registry = HarnessRegistry(
+            {"name": "harness", "roles": {}}, {"harness": registration}
+        )
+        with self.assertRaises(WorkerError) as caught:
+            registry.resolve("implementation")
+        self.assertIn("invalid harness execution boundary", str(caught.exception))
+        self.assertEqual(worker.events, [])
 
 
 if __name__ == "__main__":
