@@ -8,6 +8,7 @@ window must be injected deterministically.
 """
 
 import hashlib
+import io
 import json
 import os
 import sqlite3
@@ -317,13 +318,14 @@ class TestLocalExecution(LocalFixture):
         self._assert_worktree_and_clone_identity()
         self.assertEqual(len(self.rows()), 2)
 
-    def test_legacy_state_identity_worktree_and_clone(self):
-        self.state = None
+    def test_explicit_legacy_state_identity_worktree_and_clone(self):
         legacy = Path(self.tmp.name) / ".hermes" / "factory-kit"
         legacy.mkdir(parents=True)
         (legacy / "intake.db").touch()
-        self._assert_worktree_and_clone_identity()
+        # The fixture never discovers legacy state on its own; selecting
+        # it requires the explicit --state-dir passed by this helper.
         self.state = legacy
+        self._assert_worktree_and_clone_identity()
         self.assertEqual(len(self.rows()), 2)
 
     def test_bound_checkout_rename(self):
@@ -353,13 +355,125 @@ class TestLocalExecution(LocalFixture):
             localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
         ):
             self.state = localmod.state_paths.checkout_state(
-                self.repo, "default", env=env
+                self.repo, "default", env=env, fixture_only=True
             ).path
         rows = self.rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["work_key"], first["work_key"])
         self.assertEqual(rows[0]["state"], "completed")
         self.assertEqual(len(self.store().attempt_record_rows(first["work_key"])), 1)
+
+    def test_fixture_never_probes_profiles(self):
+        self.state = None
+        env = {
+            "HOME": self.tmp.name,
+            "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg"),
+        }
+        for profile in ("default", "named"):
+            with (
+                mock.patch.dict(os.environ, env),
+                mock.patch.object(
+                    localmod.state_paths,
+                    "profile_state_dir",
+                    side_effect=AssertionError("profile lookup"),
+                ),
+                mock.patch("sys.stdout", new_callable=io.StringIO),
+            ):
+                submit = localmod.main(
+                    [
+                        "--profile",
+                        profile,
+                        "submit",
+                        "--repo",
+                        str(self.repo),
+                        "--id",
+                        "one",
+                        "--description",
+                        "example",
+                    ]
+                )
+                tick = localmod.main(
+                    ["--profile", profile, "tick", "--repo", str(self.repo)]
+                )
+                cancel = localmod.main(
+                    [
+                        "--profile",
+                        profile,
+                        "cancel",
+                        "--repo",
+                        str(self.repo),
+                        "--id",
+                        "one",
+                    ]
+                )
+            self.assertEqual(submit, 0)
+            self.assertEqual(tick, 0)
+            self.assertEqual(cancel, 0)
+
+    def test_implicit_fixture_leaves_seeded_legacy_untouched(self):
+        self.state = None
+        legacy = Path(self.tmp.name) / ".hermes" / "factory-kit"
+        legacy.mkdir(parents=True)
+        intake = legacy / "intake.db"
+        intake.touch()
+        proc = self.submit()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        work_key = json.loads(proc.stdout)["work_key"]
+        self.assertEqual(intake.stat().st_size, 0)
+
+        env = {
+            "HOME": self.tmp.name,
+            "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg"),
+        }
+        with mock.patch.object(
+            localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
+        ):
+            live = localmod.state_paths.checkout_state(self.repo, "default", env=env)
+        # The fixture published no live binding, so pre-existing legacy
+        # state stays the unambiguous owner of live resolution.
+        self.assertEqual(live.kind, "legacy")
+        self.assertEqual(live.path, legacy)
+
+        fixture_state = localmod.state_paths.checkout_state(
+            self.repo, "default", env=env, fixture_only=True
+        )
+        self.assertEqual(fixture_state.kind, "checkout")
+        self.assertNotEqual(fixture_state.path, legacy)
+        self.state = fixture_state.path
+        self.assertEqual([row["work_key"] for row in self.rows()], [work_key])
+
+    def test_existing_shared_binding_is_reused_by_implicit_submit(self):
+        self.state = None
+        env = {
+            "HOME": self.tmp.name,
+            "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg"),
+        }
+        with mock.patch.object(
+            localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
+        ):
+            bound = localmod.state_paths.checkout_state(
+                self.repo, "default", initialize=True, env=env
+            )
+        self.assertEqual(bound.kind, "checkout")
+        proc = self.submit()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        work_key = json.loads(proc.stdout)["work_key"]
+
+        # The pre-existing live binding is reused as-is; no separate
+        # local binding is published next to it.
+        common = _git(
+            self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
+        ).stdout.strip()
+        self.assertEqual(list(Path(common).glob("*.local.json")), [])
+        with mock.patch.object(
+            localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
+        ):
+            again = localmod.state_paths.checkout_state(self.repo, "default", env=env)
+        self.assertEqual(again.kind, "checkout")
+        self.assertEqual(again.path, bound.path)
+
+        self.state = bound.path
+        self.assertEqual([row["work_key"] for row in self.rows()], [work_key])
 
     def test_tick_requires_execute_and_duplicate_tick_never_relaunches(self):
         self.assertEqual(self.submit("one", "ordinary input").returncode, 0)

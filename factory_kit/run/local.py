@@ -1037,7 +1037,7 @@ def _parser():
 
 def _build_scheduler(args):
     repo = os.path.abspath(args.repo)
-    state = _state_info(args)
+    state = _state_info(args, fixture_only=True)
     state_dir = str(state.path)
     # Validate repository identity first; it keys every local row.
     common = _git_common(repo)
@@ -1073,7 +1073,7 @@ def main(argv=None):
     fd = None
     store = None
     try:
-        fd = _locked(args, None)
+        fd = _locked(args, None, fixture_only=True)
         store, scheduler = _build_scheduler(args)
         if args.command == "submit":
             out = scheduler.submit(args.id, args.description)

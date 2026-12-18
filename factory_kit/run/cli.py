@@ -110,7 +110,7 @@ def _log(msg):
     print(f"[{time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}] {msg}")
 
 
-def _state_info(args, *, initialize=False):
+def _state_info(args, *, initialize=False, fixture_only=False):
     """The explicit or checkout-aware state location for these args."""
     explicit = getattr(args, "state_dir", None)
     if explicit and getattr(args, "state_dir_source", None) != "checkout":
@@ -119,6 +119,7 @@ def _state_info(args, *, initialize=False):
         getattr(args, "repo", None),
         getattr(args, "profile", "default"),
         initialize=initialize,
+        fixture_only=fixture_only,
     )
 
 
@@ -419,13 +420,13 @@ def build(args, *, log=None, recover=True, readonly=False):
     return driver
 
 
-def _locked(args, log):
+def _locked(args, log, *, fixture_only=False):
     """Hold the exclusive run lock for tick/watch — a second driver
     refuses rather than double-driving the lane. This is the driver's
     first real write, so an unbound git checkout claims its independent
     state here and the same directory is pinned for build()."""
     try:
-        state = _state_info(args, initialize=True)
+        state = _state_info(args, initialize=True, fixture_only=fixture_only)
     except state_paths.StateError as exc:
         raise Refusal("checkout-state-error", str(exc)) from exc
     if state.kind in ("legacy", "checkout"):

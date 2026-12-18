@@ -251,7 +251,7 @@ class CheckoutState(NamedTuple):
 
 
 def checkout_state(repo, profile, *, initialize: bool = False,
-                   env=None) -> CheckoutState:
+                   env=None, fixture_only: bool = False) -> CheckoutState:
     """Resolve the state directory for one checkout and profile.
 
     Resolution never migrates or deletes state. Existing legacy state
@@ -261,16 +261,35 @@ def checkout_state(repo, profile, *, initialize: bool = False,
     only ``initialize=True`` publishes a binding in the checkout's git
     common directory. Worktrees share that common directory, while
     clones have their own and therefore receive independent state.
+
+    With ``fixture_only=True`` (the local task CLI) resolution never
+    computes or inspects the legacy per-profile location at all: a
+    non-git ``repo`` is an error rather than a legacy fallback. The
+    fixture reuses an already published live binding — local tasks
+    bound before this split must stay recoverable — but publishes its
+    own ``.local.json`` binding instead, so a live resolution of the
+    same checkout never discovers a binding that pre-existing legacy
+    state would make ambiguous.
     """
     environ = dict(os.environ if env is None else env)
-    legacy = profile_state_dir(profile)
+    legacy = None if fixture_only else profile_state_dir(profile)
     common = _git_common_dir(repo, environ)
     if common is None:
+        if legacy is None:
+            raise StateError("local fixture state requires a Git checkout")
         return CheckoutState(legacy, "legacy")
     root = _checkout_root(profile, environ)
     marker = _binding_path(common, profile)
-    payload = _binding_payload(marker, root)
-    legacy_owned = _has_evidence(legacy)
+    if fixture_only:
+        # Reuse older checkout bindings, but never publish a binding that
+        # would make an existing live profile ambiguous.
+        marker = marker.with_suffix(".local.json")
+        payload = _binding_payload(marker, root)
+        if payload is None:
+            payload = _binding_payload(_binding_path(common, profile), root)
+    else:
+        payload = _binding_payload(marker, root)
+    legacy_owned = legacy is not None and _has_evidence(legacy)
     if payload is not None:
         if legacy_owned:
             raise StateError(
@@ -286,7 +305,7 @@ def checkout_state(repo, profile, *, initialize: bool = False,
                     f"cannot create checkout state directory {path}: {exc}"
                 ) from exc
         return CheckoutState(path, "checkout")
-    if legacy_owned:
+    if legacy is not None and legacy_owned:
         return CheckoutState(legacy, "legacy")
 
     key = hashlib.sha256(str(common).encode("utf-8")).hexdigest()
@@ -304,7 +323,7 @@ def checkout_state(repo, profile, *, initialize: bool = False,
             f"cannot create checkout state root {root}: {exc}") from exc
     # Re-check immediately before publishing: legacy evidence is the
     # compatibility owner and must never be displaced.
-    if _has_evidence(legacy):
+    if legacy is not None and _has_evidence(legacy):
         return CheckoutState(legacy, "legacy")
     try:
         payload = _publish_binding(marker, root)
@@ -316,7 +335,7 @@ def checkout_state(repo, profile, *, initialize: bool = False,
             f"cannot read published checkout state binding {marker}")
     # A legacy writer racing the publication still owns the state. Never
     # silently choose the just-published independent owner over it.
-    if _has_evidence(legacy):
+    if legacy is not None and _has_evidence(legacy):
         raise StateError(
             f"ambiguous checkout state: both independent binding "
             f"{marker} and legacy state {legacy} exist; pass "
