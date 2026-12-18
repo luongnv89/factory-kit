@@ -135,3 +135,31 @@ python3 -m unittest tests.benchmarks.test_harness_admission -v
 Exit codes: `0` assessment-complete, `1`
 assessment-instrumentation-failed, `2` usage, `4` cannot-complete
 (source archive or candidate fixture unreadable / wrong kind).
+
+## Standalone Pi 1.9.0
+
+For [#220](https://github.com/luongnv89/factory-kit/issues/220), the
+candidate is standalone Pi, not the historical Codex bridge. The October
+archive remains evidence about that bridge only. Defer standalone Codex CLI
+evaluation until available. **Supported Pi versions: none.**
+
+On 2026-12-18 we inspected the installed `@earendil-works/pi-coding-agent`
+package (`package.json`: `1.9.0`) and its bundled `docs/rpc.md` and
+`docs/rpc-commands.md`. This was static inspection, not a session or a
+model call. Against `factory_kit/execution/harness.py`, a documented RPC
+operation does not supply a registered capability:
+
+| Contract | Protocol evidence | Missing proof |
+|---|---|---|
+| Start and heartbeat | `prompt` can be handled without starting a run; `get_state` reports session state. | Bind a running attempt to its workspace and detect a stale worker. |
+| Collect and results | `agent_end` can precede retries; `agent_settled` ends automatic continuation. | Validate a structured `WorkerResult` and retrieve it by attempt ID. Settlement alone is not success. |
+| Restart | `switch_session` selects a session. | Recover the same attempt without replay or duplicate work. |
+| Cancellation and cleanup | `abort` requests cancellation. | Confirm termination and clean up only the owned workspace. |
+| Live messaging | `steer` and `follow_up` are protocol commands. | No registered delivery to a bound handle. Live messaging is unsupported in factory-kit. |
+| Missing authentication | No credential test was run. | Fail closed without leaking credentials or falling back to operator authority. |
+
+No Pi capabilities, including triage, are registered. After
+[admission](../decisions/f13-admission.md) and only within the approved
+scope, demonstrate a local task in an isolated worktree without Hermes,
+Telegram or publish rights. Test the lifecycle, result, restart,
+cancellation and missing-auth cases above before claiming support.

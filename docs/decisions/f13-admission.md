@@ -109,3 +109,17 @@ confirmed deferral or rejection is the owner's act._
 **Recorder:** issue-resolver run for #32 — evidence audited and
 cross-checked; no gate waived, no demand fabricated, no adapter code
 executed.
+
+## 2026-12-18 — standalone Pi evaluation (#220)
+
+[Luong's
+decision](https://github.com/luongnv89/factory-kit/issues/220#issuecomment-7852379121)
+is to continue **evaluation only** of standalone Pi 1.9.0. This is neither the pilot `continue` verdict nor an
+adoption, rejection or confirmation of the earlier deferral. Admission
+remains deferred. No adapter implementation, live execution, support or
+release is authorized.
+
+The [Pi assessment](../adapters/admission-assessment.md#standalone-pi-190)
+identifies protocol evidence, not a supported version. The pilot, repeated
+use, demand, authority and cost gates above still apply. Only a separate
+scoped owner adoption can authorize implementation and bounded testing.
