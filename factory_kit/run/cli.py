@@ -506,8 +506,9 @@ def status_payload(driver):
     return out
 
 
-def observe_status(args):
-    """The local status payload for either status front door.
+def observe_status(args, *, projection=None):
+    """The local status payload, or ``projection`` over the same local
+    resolution when one is passed.
 
     Resolution is read-only: the state directory is never initialized,
     no remote or execution service is constructed, and the store is
@@ -526,6 +527,8 @@ def observe_status(args):
                           f"{repo}/.factory-kit.yml does not exist")
         with closing(_open_store(state_dir, readonly=True)) as store:
             now = time.time()
+            if projection is not None:
+                return projection(store, effective, state_dir, now=now)
             out = views.stage_view(store, effective, now=now)
             status = work_status(repo, store, effective,
                                  git=git_read, now=now)

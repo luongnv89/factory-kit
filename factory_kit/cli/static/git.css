@@ -1,0 +1,82 @@
+#git {
+  margin: 0 0 1.5rem;
+  padding-bottom: 1rem;
+  border-bottom: 2px solid var(--black);
+}
+.git-heading { margin-bottom: .45rem; }
+.git-state {
+  border: 1px solid var(--black);
+  padding: .1rem .4rem;
+  font-size: .75rem;
+  text-transform: uppercase;
+  letter-spacing: .04em;
+}
+.git-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .3rem .8rem;
+  margin: .4rem 0 .8rem;
+}
+.git-line {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: .88rem;
+}
+.git-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .8rem;
+}
+.git-panel {
+  min-width: 0;
+  margin-top: .3rem;
+}
+.git-panel h3 {
+  margin: 0 0 .25rem;
+  font-size: .85rem;
+  font-weight: normal;
+  color: var(--gray);
+  text-transform: uppercase;
+  letter-spacing: .05em;
+}
+.git-scroll {
+  max-height: 11rem;
+  overflow: auto;
+  border-top: 1px solid var(--black);
+}
+.git-table {
+  width: 100%;
+  margin: 0;
+  table-layout: fixed;
+}
+.git-table th, .git-table td {
+  padding: .25rem .2rem;
+  vertical-align: top;
+}
+.git-table th:first-child, .git-table td:first-child { width: 4.8rem; }
+.git-table th:last-child, .git-table td:last-child { text-align: left; }
+#git .mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+#git .wrap {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}
+#git > .git-panel:last-child {
+  margin-top: .8rem;
+}
+#git > .git-panel:last-child .git-table th:nth-child(1),
+#git > .git-panel:last-child .git-table td:nth-child(1) { width: 30%; }
+#git > .git-panel:last-child .git-table th:nth-child(2),
+#git > .git-panel:last-child .git-table td:nth-child(2) { width: 30%; }
+#git > .git-panel:last-child .git-table th:nth-child(3),
+#git > .git-panel:last-child .git-table td:nth-child(3) { width: 20%; }
+#git > .git-panel:last-child .git-table th:nth-child(4),
+#git > .git-panel:last-child .git-table td:nth-child(4) { width: 18%; }
+@media (max-width: 42rem) {
+  .git-summary, .git-grid { grid-template-columns: 1fr; }
+  .git-scroll { max-height: 8rem; }
+}
