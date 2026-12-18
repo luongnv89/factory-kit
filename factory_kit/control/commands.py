@@ -235,6 +235,11 @@ def validate(message):
     if chat_ref is None:
         return {"ok": False, "reason": "no-chat"}
 
+    return _typed(message, command_id, actor_ref, chat_ref)
+
+
+def _typed(message, command_id, actor_ref, chat_ref):
+    """Shared command grammar after the adapter supplies identity."""
     action = str(message.get("action") or "").strip().lower()
     if action not in ACTIONS:
         return {"ok": False, "reason": "unsupported-action"}
@@ -309,7 +314,9 @@ def propose(text):
             if pattern.search(body):
                 action = candidate
                 break
-    if action is None:
+    # A decision requires an explicit structured action, never prose or
+    # a slash command guessed from the body of a conversation.
+    if action is None or action in ("approve", "reject"):
         return None
     proposal = {"action": action}
     repo = _NL_REPO.search(body)

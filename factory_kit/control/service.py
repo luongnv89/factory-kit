@@ -181,7 +181,10 @@ class ControlService:
                 effective, telegram_user=user, telegram_chat=chat):
             return self._reject_cmd(cmd, "not-authorized", received_at)
 
-        # Resolve the explicit durable target.
+        return self._dispatch(cmd, effective, received_at)
+
+    def _dispatch(self, cmd, effective, received_at):
+        """Route only validated commands from authorized adapters."""
         authority = schema.authority_key({"repo_id": cmd["repo_id"]})
         work = self._resolve(authority, cmd)
         if work is None:
@@ -236,6 +239,9 @@ class ControlService:
             issue=cmd["issue"], generation=cmd["generation"],
             work_key=cmd.get("work_key"), outcome=outcome,
             reason=reason, detail=detail, seq=tx.next_seq())
+        if cmd.get("conversation"):
+            tx._q("UPDATE conversation_receipts SET state=? WHERE receipt=?",
+                  (outcome, cmd["command_id"]))
 
     def _reject(self, message, reason, received_at, missing=None):
         """Persist a rejected record for a message that never reached a
@@ -486,6 +492,16 @@ class ControlService:
         stage = steering.checkpoint_stage(self.store, work_key)
         needs_terminate = False
         with self.store.transact() as tx:
+            # A conversation may target a specific running attempt. It
+            # must still own the checkpoint when the fence commits.
+            if "attempt_id" in cmd and (
+                    cmd["attempt_id"] not in tx.active_attempt_ids(work_key)
+                    or (tx.fence_state(work_key) or {}).get("fenced")
+                    or tx.pending_steer(work_key) is not None):
+                self._record(tx, cmd, received_at, "rejected",
+                             reason="stale-attempt")
+                return {"ok": False, "outcome": "rejected",
+                        "reason": "stale-attempt"}
             rec = steering.record_steer_tx(
                 tx, self.store, cmd=cmd, work=work,
                 fingerprint=fingerprint, received_at=received_at)
