@@ -11,35 +11,63 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from factory_kit.execution.harness import (  # noqa: E402
-    AttemptResult, Capability, HarnessDescriptor, HarnessRegistration,
-    HarnessRegistry, Termination, TriageOutcome)
+    AttemptResult,
+    Capability,
+    HarnessDescriptor,
+    HarnessRegistration,
+    HarnessRegistry,
+    Termination,
+    TriageOutcome,
+)
 from factory_kit.execution.worker import (  # noqa: E402
-    DispatchContext, SessionHandle, TriageRequest, WorkerError,
-    WorkerResult)
+    DispatchContext,
+    SessionHandle,
+    TriageRequest,
+    WorkerError,
+    WorkerResult,
+)
 from factory_kit.run.cli import (  # noqa: E402
-    Refusal, _validate_harness_contract)
+    Refusal,
+    _validate_harness_contract,
+)
 
 
 def dispatch_ctx(attempt="task-a01", role="implementation"):
     return DispatchContext(
-        work_key="gh:o/r#1:g1", task_id="task", issue=1, generation=1,
-        attempt_id=attempt, role=role, session_id=f"sess-{attempt}",
-        runtime="hermes-kanban", model="provider/model", skills={},
-        config_digest="c", policy_digest="p", workspace="/tmp/workspace",
-        limits={}, acceptance_ref="acceptance")
+        work_key="gh:o/r#1:g1",
+        task_id="task",
+        issue=1,
+        generation=1,
+        attempt_id=attempt,
+        role=role,
+        session_id=f"sess-{attempt}",
+        runtime="hermes-kanban",
+        model="provider/model",
+        skills={},
+        config_digest="c",
+        policy_digest="p",
+        workspace="/tmp/workspace",
+        limits={},
+        acceptance_ref="acceptance",
+    )
 
 
 def handle_for(ctx, ref="runtime-1"):
-    return SessionHandle(session_id=ctx.session_id,
-                         attempt_id=ctx.attempt_id, role=ctx.role,
-                         started_epoch=1.0, runtime_ref=ref)
+    return SessionHandle(
+        session_id=ctx.session_id,
+        attempt_id=ctx.attempt_id,
+        role=ctx.role,
+        started_epoch=1.0,
+        runtime_ref=ref,
+    )
 
 
 class FullHarness:
     """A typed fixture implementing the lifecycle and every optional seam."""
 
-    def __init__(self, model_calls=0, terminations=None,
-                 active_seconds=None, usage=None):
+    def __init__(
+        self, model_calls=0, terminations=None, active_seconds=None, usage=None
+    ):
         self._model_calls = model_calls
         self.terminations = dict(terminations or {})
         self.active_seconds = active_seconds
@@ -49,10 +77,11 @@ class FullHarness:
         self.results = {}
 
     def _worker_result(self):
-        return WorkerResult(verdict="completed",
-                            active_seconds=self.active_seconds,
-                            usage=dict(self.usage)
-                            if self.usage is not None else None)
+        return WorkerResult(
+            verdict="completed",
+            active_seconds=self.active_seconds,
+            usage=dict(self.usage) if self.usage is not None else None,
+        )
 
     def start(self, ctx: DispatchContext) -> SessionHandle:
         self.events.append(("start", ctx.attempt_id))
@@ -60,9 +89,14 @@ class FullHarness:
             self._model_calls += 1
         handle = handle_for(ctx)
         self.results[ctx.attempt_id] = AttemptResult(
-            kanban_task_id=str(handle.runtime_ref), status="done",
-            summary="done", metadata={}, observed_head=None,
-            role=ctx.role, result=self._worker_result())
+            kanban_task_id=str(handle.runtime_ref),
+            status="done",
+            summary="done",
+            metadata={},
+            observed_head=None,
+            role=ctx.role,
+            result=self._worker_result(),
+        )
         return handle
 
     def heartbeat(self, handle: SessionHandle) -> None:
@@ -86,7 +120,7 @@ class FullHarness:
         result = self.results.get(attempt_id)
         return dict(result) if result is not None else None
 
-    def cleanup_workspace(self, workspace: str) -> None:
+    def cleanup_workspace(self, workspace: str, *, work: dict, head: str) -> None:
         self.events.append(("cleanup_workspace", workspace))
 
     def recover(self, handle: SessionHandle) -> SessionHandle | None:
@@ -95,8 +129,9 @@ class FullHarness:
 
     def triage_session(self, request: TriageRequest) -> TriageOutcome:
         self.events.append(("triage_session", request.key))
-        return TriageOutcome(state="done", task_id="triage-task",
-                             metadata={"answers": {}})
+        return TriageOutcome(
+            state="done", task_id="triage-task", metadata={"answers": {}}
+        )
 
     def cancel_triage(self, task_id: str) -> Termination:
         self.events.append(("cancel_triage", task_id))
@@ -108,30 +143,41 @@ class FullHarness:
 
 def full_registration(worker):
     return HarnessRegistration(
-        worker, results=worker, cleanup=worker, recovery=worker,
-        triage=worker, messaging=worker)
+        worker,
+        results=worker,
+        cleanup=worker,
+        recovery=worker,
+        triage=worker,
+        messaging=worker,
+    )
 
 
 class LifecycleFixtureTests(unittest.TestCase):
     def test_resolved_registration_lifecycle_and_optional_seams(self):
-        fixture = FullHarness(terminations={"task-a01": "confirmed",
-                                            "task-a02": "uncertain"})
+        fixture = FullHarness(
+            terminations={"task-a01": "confirmed", "task-a02": "uncertain"}
+        )
         registration = full_registration(fixture)
-        registry = HarnessRegistry({"name": "full", "roles": {}},
-                                   {"full": registration})
+        registry = HarnessRegistry(
+            {"name": "full", "roles": {}}, {"full": registration}
+        )
         resolved = registry.resolve(
             "implementation",
-            required=(Capability.RESULTS, Capability.CLEANUP,
-                      Capability.RECOVERY, Capability.TRIAGE,
-                      Capability.MESSAGING))
+            required=(
+                Capability.RESULTS,
+                Capability.CLEANUP,
+                Capability.RECOVERY,
+                Capability.TRIAGE,
+                Capability.MESSAGING,
+            ),
+        )
         worker = resolved.adapter
         results = resolved.results
         cleanup = resolved.cleanup
         recovery = resolved.recovery
         triage_port = resolved.triage
         messaging = resolved.messaging
-        for interface in (results, cleanup, recovery, triage_port,
-                          messaging):
+        for interface in (results, cleanup, recovery, triage_port, messaging):
             self.assertIsNotNone(interface)
 
         ctx = dispatch_ctx()
@@ -153,22 +199,33 @@ class LifecycleFixtureTests(unittest.TestCase):
         self.assertIsNone(first_read["result"].usage)
         self.assertIs(recovery.recover(handle), handle)
 
-        triage = triage_port.triage_session(TriageRequest(
-            key="round-1", repository="o/r", issue=1, title="title",
-            body="body", questions=(), role="triage",
-            model="provider/model"))
+        triage = triage_port.triage_session(
+            TriageRequest(
+                key="round-1",
+                repository="o/r",
+                issue=1,
+                title="title",
+                body="body",
+                questions=(),
+                role="triage",
+                model="provider/model",
+            )
+        )
         self.assertEqual(triage["state"], "done")
-        self.assertEqual(triage_port.cancel_triage("triage-task"),
-                         "uncertain")
-        cleanup.cleanup_workspace(ctx.workspace)
+        self.assertEqual(triage_port.cancel_triage("triage-task"), "uncertain")
+        cleanup.cleanup_workspace(
+            ctx.workspace, work={"work_key": ctx.work_key}, head="verified-sha"
+        )
 
         self.assertEqual(worker.terminate(handle), "confirmed")
         uncertain = handle_for(dispatch_ctx("task-a02"), ref="runtime-2")
         self.assertEqual(worker.terminate(uncertain), "uncertain")
         self.assertEqual(worker.model_calls, 1)
         self.assertIn(("cleanup_workspace", ctx.workspace), fixture.events)
-        self.assertIn(("send_message", ctx.attempt_id,
-                       "continue within the contract"), fixture.events)
+        self.assertIn(
+            ("send_message", ctx.attempt_id, "continue within the contract"),
+            fixture.events,
+        )
 
     def test_unknown_usage_is_not_zero_usage(self):
         zero = FullHarness(model_calls=0)
@@ -196,13 +253,16 @@ class RegistryResolutionTests(unittest.TestCase):
             "default-harness": HarnessRegistration(default),
             "override-harness": HarnessRegistration(override),
         }
-        registry = HarnessRegistry({
-            "name": "default-harness",
-            "roles": {
-                "implementation": {"harness": "override-harness"},
-                "review": {"model": "provider/model"},
+        registry = HarnessRegistry(
+            {
+                "name": "default-harness",
+                "roles": {
+                    "implementation": {"harness": "override-harness"},
+                    "review": {"model": "provider/model"},
+                },
             },
-        }, registrations)
+            registrations,
+        )
 
         self.assertIs(registry.resolve("implementation").adapter, override)
         self.assertIs(registry.resolve("review").adapter, default)
@@ -212,13 +272,19 @@ class RegistryResolutionTests(unittest.TestCase):
     def test_all_registered_capabilities_resolve(self):
         worker = FullHarness()
         registration = full_registration(worker)
-        registry = HarnessRegistry({"name": "full", "roles": {}},
-                                   {"full": registration})
+        registry = HarnessRegistry(
+            {"name": "full", "roles": {}}, {"full": registration}
+        )
         resolved = registry.resolve(
             "implementation",
-            required=(Capability.RESULTS, Capability.CLEANUP,
-                      Capability.RECOVERY, Capability.TRIAGE,
-                      Capability.MESSAGING))
+            required=(
+                Capability.RESULTS,
+                Capability.CLEANUP,
+                Capability.RECOVERY,
+                Capability.TRIAGE,
+                Capability.MESSAGING,
+            ),
+        )
         self.assertIs(resolved, registration)
         descriptor = registry.discover("implementation")
         self.assertEqual(descriptor.name, "full")
@@ -227,15 +293,16 @@ class RegistryResolutionTests(unittest.TestCase):
     def test_capability_requires_registration_not_duck_typing(self):
         worker = FullHarness()
         registration = HarnessRegistration(worker)
-        registry = HarnessRegistry({"name": "adapter-only", "roles": {}},
-                                   {"adapter-only": registration})
+        registry = HarnessRegistry(
+            {"name": "adapter-only", "roles": {}}, {"adapter-only": registration}
+        )
         with self.assertRaises(WorkerError) as caught:
-            registry.resolve("implementation",
-                             required=(Capability.CLEANUP,))
+            registry.resolve("implementation", required=(Capability.CLEANUP,))
         self.assertIn("cleanup", str(caught.exception))
         self.assertIn("HarnessRegistration", str(caught.exception))
-        self.assertEqual(worker.events, [],
-                         "capability resolution must not probe the adapter")
+        self.assertEqual(
+            worker.events, [], "capability resolution must not probe the adapter"
+        )
 
     def test_invalid_missing_and_unregistered_selections_fail(self):
         capable = HarnessRegistration(FullHarness())
@@ -243,11 +310,14 @@ class RegistryResolutionTests(unittest.TestCase):
             ({}, "invalid"),
             ({"name": None}, "invalid"),
             ({"name": "ghost"}, "not registered"),
-            ({"name": "capable",
-              "roles": {"implementation": {"harness": None}}}, "invalid"),
-            ({"name": "capable",
-              "roles": {"implementation": {"harness": "ghost"}}},
-             "not registered"),
+            (
+                {"name": "capable", "roles": {"implementation": {"harness": None}}},
+                "invalid",
+            ),
+            (
+                {"name": "capable", "roles": {"implementation": {"harness": "ghost"}}},
+                "not registered",
+            ),
         ]
         for runtime, expected in cases:
             with self.subTest(expected=expected, runtime=runtime):
@@ -255,64 +325,74 @@ class RegistryResolutionTests(unittest.TestCase):
                 with self.assertRaises(WorkerError) as caught:
                     registry.resolve("implementation")
                 self.assertIn(expected, str(caught.exception))
-                self.assertNotIn("ghost", str(caught.exception),
-                                 "errors must not echo untrusted names")
+                self.assertNotIn(
+                    "ghost",
+                    str(caught.exception),
+                    "errors must not echo untrusted names",
+                )
 
     def test_registered_incapable_override_gets_no_capable_default_fallback(self):
         default_adapter = FullHarness()
         capable_default = HarnessRegistration(
-            default_adapter, results=default_adapter,
-            cleanup=default_adapter)
+            default_adapter, results=default_adapter, cleanup=default_adapter
+        )
         incapable_adapter = FullHarness()
         incapable_override = HarnessRegistration(
-            incapable_adapter, results=incapable_adapter)
+            incapable_adapter, results=incapable_adapter
+        )
         registry = HarnessRegistry(
-            {"name": "capable",
-             "roles": {"implementation": {"harness": "incapable"}}},
-            {"capable": capable_default, "incapable": incapable_override})
+            {"name": "capable", "roles": {"implementation": {"harness": "incapable"}}},
+            {"capable": capable_default, "incapable": incapable_override},
+        )
         with self.assertRaises(WorkerError) as caught:
-            registry.resolve("implementation",
-                             required=(Capability.RESULTS,
-                                       Capability.CLEANUP))
+            registry.resolve(
+                "implementation", required=(Capability.RESULTS, Capability.CLEANUP)
+            )
         self.assertIn("cleanup", str(caught.exception))
 
     def test_unregistered_override_gets_no_capable_default_fallback(self):
         capable = HarnessRegistration(
-            FullHarness(), results=FullHarness(), cleanup=FullHarness())
+            FullHarness(), results=FullHarness(), cleanup=FullHarness()
+        )
         registry = HarnessRegistry(
-            {"name": "capable",
-             "roles": {"implementation": {"harness": "missing"}}},
-            {"capable": capable})
+            {"name": "capable", "roles": {"implementation": {"harness": "missing"}}},
+            {"capable": capable},
+        )
         with self.assertRaises(WorkerError):
-            registry.resolve("implementation",
-                             required=(Capability.RESULTS,
-                                       Capability.CLEANUP))
+            registry.resolve(
+                "implementation", required=(Capability.RESULTS, Capability.CLEANUP)
+            )
 
     def test_discovery_is_safe_frozen_and_makes_no_calls(self):
         worker = FullHarness()
         registration = HarnessRegistration(worker, cleanup=worker)
-        registry = HarnessRegistry({"name": "safe", "roles": {}},
-                                   {"safe": registration})
+        registry = HarnessRegistry(
+            {"name": "safe", "roles": {}}, {"safe": registration}
+        )
         descriptor = registry.discover("review")
         self.assertIsInstance(descriptor, HarnessDescriptor)
-        self.assertEqual([field.name for field in dataclasses.fields(descriptor)],
-                         ["name", "capabilities"])
+        self.assertEqual(
+            [field.name for field in dataclasses.fields(descriptor)],
+            ["name", "capabilities"],
+        )
         self.assertEqual(descriptor.name, "safe")
-        self.assertEqual(descriptor.capabilities,
-                         frozenset({Capability.ADAPTER,
-                                    Capability.CLEANUP}))
+        self.assertEqual(
+            descriptor.capabilities, frozenset({Capability.ADAPTER, Capability.CLEANUP})
+        )
         self.assertNotIn("FullHarness", repr(descriptor))
         with self.assertRaises(dataclasses.FrozenInstanceError):
             descriptor.name = "changed"
         self.assertEqual(worker.events, [])
-        self.assertEqual(worker.probe_reads, 0,
-                         "discovery must not even read model_calls")
+        self.assertEqual(
+            worker.probe_reads, 0, "discovery must not even read model_calls"
+        )
 
     def test_runtime_and_registrations_are_copied(self):
-        runtime = {"name": "one",
-                   "roles": {"review": {"harness": "two"}}}
-        registrations = {"one": HarnessRegistration(FullHarness()),
-                         "two": HarnessRegistration(FullHarness())}
+        runtime = {"name": "one", "roles": {"review": {"harness": "two"}}}
+        registrations = {
+            "one": HarnessRegistration(FullHarness()),
+            "two": HarnessRegistration(FullHarness()),
+        }
         registry = HarnessRegistry(runtime, registrations)
         runtime["name"] = "two"
         runtime["roles"]["review"]["harness"] = "one"
@@ -326,13 +406,16 @@ class CliHarnessContractTests(unittest.TestCase):
         default_worker = FullHarness()
         override_worker = FullHarness()
         registry = HarnessRegistry(
-            {"name": "default",
-             "roles": {"implementation": {"harness": "override"},
-                       "review": {}}},
-            {"default": full_registration(default_worker),
-             "override": full_registration(override_worker)})
-        effective = {"runtime": {"roles": {"implementation": {},
-                                           "review": {}}}}
+            {
+                "name": "default",
+                "roles": {"implementation": {"harness": "override"}, "review": {}},
+            },
+            {
+                "default": full_registration(default_worker),
+                "override": full_registration(override_worker),
+            },
+        )
+        effective = {"runtime": {"roles": {"implementation": {}, "review": {}}}}
         with self.assertRaises(Refusal) as caught:
             _validate_harness_contract(effective, registry)
         self.assertIn("different harness", str(caught.exception))
@@ -341,9 +424,9 @@ class CliHarnessContractTests(unittest.TestCase):
         worker = FullHarness()
         registry = HarnessRegistry(
             {"name": "default", "roles": {}},
-            {"default": HarnessRegistration(worker, results=worker)})
-        effective = {"runtime": {"roles": {"implementation": {},
-                                           "review": {}}}}
+            {"default": HarnessRegistration(worker, results=worker)},
+        )
+        effective = {"runtime": {"roles": {"implementation": {}, "review": {}}}}
         with self.assertRaises(Refusal) as caught:
             _validate_harness_contract(effective, registry)
         self.assertIn("cleanup", str(caught.exception))
@@ -351,10 +434,9 @@ class CliHarnessContractTests(unittest.TestCase):
     def test_shared_capable_adapter_is_returned(self):
         worker = FullHarness()
         registry = HarnessRegistry(
-            {"name": "default", "roles": {}},
-            {"default": full_registration(worker)})
-        effective = {"runtime": {"roles": {"implementation": {},
-                                           "review": {}}}}
+            {"name": "default", "roles": {}}, {"default": full_registration(worker)}
+        )
+        effective = {"runtime": {"roles": {"implementation": {}, "review": {}}}}
         ports = _validate_harness_contract(effective, registry)
         self.assertIs(ports.adapter, worker)
         self.assertIs(ports.results, worker)
@@ -365,19 +447,16 @@ class CliHarnessContractTests(unittest.TestCase):
         shared = FullHarness()
         capable_default = full_registration(shared)
         cases = [
-            ("implementation", HarnessRegistration(shared, results=shared),
-             "cleanup"),
-            ("review", HarnessRegistration(shared, cleanup=shared),
-             "results"),
+            ("implementation", HarnessRegistration(shared, results=shared), "cleanup"),
+            ("review", HarnessRegistration(shared, cleanup=shared), "results"),
             ("triage", HarnessRegistration(shared), "triage"),
         ]
         for role, override, missing in cases:
             with self.subTest(role=role):
                 registry = HarnessRegistry(
-                    {"name": "default",
-                     "roles": {role: {"harness": "override"}}},
-                    {"default": capable_default,
-                     "override": override})
+                    {"name": "default", "roles": {role: {"harness": "override"}}},
+                    {"default": capable_default, "override": override},
+                )
                 effective = {"runtime": {"roles": {role: {}}}}
                 with self.assertRaises(Refusal) as caught:
                     _validate_harness_contract(effective, registry)
@@ -392,8 +471,8 @@ class CliHarnessContractTests(unittest.TestCase):
         for registration, missing in cases:
             with self.subTest(missing=missing):
                 registry = HarnessRegistry(
-                    {"name": "default", "roles": {}},
-                    {"default": registration})
+                    {"name": "default", "roles": {}}, {"default": registration}
+                )
                 effective = {"runtime": {"roles": {}}}
                 with self.assertRaises(Refusal) as caught:
                     _validate_harness_contract(effective, registry)
@@ -401,13 +480,11 @@ class CliHarnessContractTests(unittest.TestCase):
 
     def test_absent_triage_role_and_disabled_stage_need_no_triage_seam(self):
         worker = FullHarness()
-        registration = HarnessRegistration(
-            worker, results=worker, cleanup=worker)
+        registration = HarnessRegistration(worker, results=worker, cleanup=worker)
         registry = HarnessRegistry(
-            {"name": "default", "roles": {}},
-            {"default": registration})
-        effective = {"runtime": {"roles": {"implementation": {},
-                                           "review": {}}}}
+            {"name": "default", "roles": {}}, {"default": registration}
+        )
+        effective = {"runtime": {"roles": {"implementation": {}, "review": {}}}}
         ports = _validate_harness_contract(effective, registry)
         self.assertIs(ports.adapter, worker)
         self.assertIsNone(ports.triage)

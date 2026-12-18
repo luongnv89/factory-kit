@@ -2,14 +2,14 @@
 """factory_kit.execution — the one bounded sequential IDD execution
 lane (issue #9 / Task 2.4, F03).
 
-Three cooperating pieces over the durable intake tables:
+Cooperating pieces over the durable intake tables:
 
 - :mod:`~factory_kit.execution.preflight` — the fail-closed gate: tools,
   models, capabilities, skills and endpoint safety must verify before
   any session exists (A3).
-- :mod:`~factory_kit.execution.worker` — the worker port: the Hermes
-  kanban adapter (supported claims/transitions only) and the scripted
-  test fixture. Implementation and review run in distinct sequential
+- :mod:`~factory_kit.execution.worker` — the worker port and scripted
+  test fixture. :mod:`~factory_kit.execution.hermes` implements the
+  production adapter. Implementation and review run in distinct sequential
   sessions (A2); worker output is a request, never a committed
   transition (A3).
 - :mod:`~factory_kit.execution.limits` — the §7.3 budget arithmetic:
@@ -22,13 +22,19 @@ Three cooperating pieces over the durable intake tables:
   idle audit (A7).
 """
 
-from .harness import (Capability, HarnessRegistration, HarnessRegistry)
+from .harness import Capability, HarnessRegistration, HarnessRegistry
 from .lane import ExecutionLane, LaneError
 from .limits import LaneLimits, budget_status
 from .preflight import dispatch_gate
-from .worker import (DispatchContext, HermesKanbanWorker,
-                     ScriptedWorker, SessionHandle, WorkerError,
-                     WorkerPort, WorkerResult, new_session_id)
+from .worker import (
+    DispatchContext,
+    ScriptedWorker,
+    SessionHandle,
+    WorkerError,
+    WorkerPort,
+    WorkerResult,
+    new_session_id,
+)
 
 __all__ = [
     "Capability",
@@ -48,3 +54,11 @@ __all__ = [
     "dispatch_gate",
     "new_session_id",
 ]
+
+
+def __getattr__(name):
+    if name == "HermesKanbanWorker":
+        from .hermes import HermesKanbanWorker
+
+        return HermesKanbanWorker
+    raise AttributeError(name)

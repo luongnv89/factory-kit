@@ -46,9 +46,14 @@ python3 -m factory_kit.run.local cancel \
 ```
 
 `--state-dir` selects the same checkout-aware state directory as the
-other CLIs. Omit it to use normal profile/default resolution. The CLI
-prints one JSON object. Exit 1 is a refusal or conflict; exit 0 means the
-command reached a durable answer.
+other CLIs. Omit it to use the fixture's own checkout resolution —
+which is *not* the normal profile/default resolution: the local CLI
+never discovers, computes or even inspects the legacy per-profile
+Hermes location, and it requires a real Git checkout. If you have local
+tasks recorded in a legacy profile state directory from before this
+split, pass that directory explicitly with `--state-dir` to keep
+supervising them. The CLI prints one JSON object. Exit 1 is a refusal
+or conflict; exit 0 means the command reached a durable answer.
 
 ## Submit
 
@@ -62,8 +67,15 @@ The public id is hashed together with the local repository identity,
 producing a stable `local:…` task key (`factory_kit/execution/local.py:35-43`,
 `factory_kit/run/local.py:141-142`). For binding-owned independent checkout
 state, that identity is `checkout:<binding id>` rather than the checkout's
-filesystem path (`factory_kit/run/local.py:919-923`). The binding lives in
-the Git common directory and names the stable state leaf, so renaming the
+filesystem path (`factory_kit/run/local.py:919-923`). The fixture shares
+the one independent checkout binding with the live driver rather than
+publishing a split marker of its own, so the checkout keeps a single
+`intake.db` and `run.lock` and the lane, termination and cancellation rows
+never fork into two stores. Because the binding is shared, a checkout that
+also has pre-existing legacy state is exactly the live ambiguity case:
+resolution refuses, and only an explicit `--state-dir` pointing at that
+legacy state keeps supervising its tasks. The binding names the stable
+state leaf, so renaming the
 checkout does not split existing rows. Linked worktrees share that common
 directory and binding, so they reuse the same task key; clones have their
 own common directory and independent binding, so the same public id is a

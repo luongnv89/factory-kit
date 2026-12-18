@@ -33,3 +33,21 @@ is not a capability. A role whose selected registration is missing or lacks
 a required capability fails before dispatch; there is no fallback to the
 default harness. When a role is absent, the default registration is selected
 and must itself provide the required seam.
+
+## Workspace ownership
+
+Local fixtures run offline at the original detached commit. The Hermes
+adapter uses `fk/issue-<number>-g<generation>` and accepts descendants of
+the pinned base for implementation and review. Restarting the controller
+does not move that base. The worker port and fixture do not load the
+adapter; older imports of `HermesKanbanWorker` still work.
+
+The shared lifecycle writes a sibling `.<workspace>.factory-kit.json`
+record and a matching `factory-kit.json` inside Git's private worktree
+directory. A missing or mismatched record, including a legacy checkout
+without a binding, prevents reuse. Inspect the checkout and preserve any
+work before reconciling manually; do not copy bindings to new worktrees.
+After a confirmed merge the driver calls
+`cleanup_workspace(path, work=work, head=verified_head)`. Cleanup refuses
+an unexpected owner, repository, registration, branch, base or head and
+leaves dirty worktrees in place.

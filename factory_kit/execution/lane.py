@@ -90,8 +90,6 @@ from __future__ import annotations
 
 import dataclasses
 import json
-import os
-import re
 import time
 from datetime import datetime
 
@@ -106,6 +104,7 @@ from .local import is_local_authority
 from . import limits as _limits
 from . import plan as _plan
 from .preflight import dispatch_gate
+from .workspace import workspace_path
 from .worker import DispatchContext, WorkerError, new_session_id
 
 __all__ = ["LaneError", "ExecutionLane"]
@@ -120,10 +119,6 @@ def _iso_to_epoch(ts) -> float:
         return datetime.fromisoformat(str(ts)).timestamp()
     except ValueError, TypeError:
         return 0.0
-
-
-def _workspace_name(work_key) -> str:
-    return re.sub(r"[^A-Za-z0-9._-]", "-", work_key)
 
 
 class ExecutionLane:
@@ -636,8 +631,7 @@ class ExecutionLane:
         self._mark_queued(work_key, "dispatched")
 
         limits = _limits.LaneLimits.from_effective(effective)
-        workspace = os.path.join(self.workspace_root, _workspace_name(work_key))
-        os.makedirs(workspace, exist_ok=True)
+        workspace = workspace_path(self.workspace_root, work_key, allocate=True)
         acceptance_ref = (
             f"{work['authority_key']}#{work['issue']}"
             f"/criteria@{(work['context_fingerprint'] or '')[:12]}"

@@ -14,10 +14,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, NotRequired, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
-from .worker import (DispatchContext, SessionHandle, TriageRequest,
-                     WorkerError, WorkerResult)
+from .worker import (
+    DispatchContext,
+    SessionHandle,
+    TriageRequest,
+    WorkerError,
+    WorkerResult,
+)
 
 __all__ = [
     "AttemptResult",
@@ -33,6 +38,7 @@ __all__ = [
     "Triage",
     "TriageOutcome",
     "WorkspaceCleanup",
+    "WorkspaceValidator",
 ]
 
 #: Termination is evidence, not intent: ``confirmed`` only when the
@@ -86,7 +92,14 @@ class ResultLookup(Protocol):
 
 
 class WorkspaceCleanup(Protocol):
-    def cleanup_workspace(self, workspace: str) -> None: ...
+    def cleanup_workspace(self, workspace: str, *, work: dict, head: str) -> None: ...
+
+
+@runtime_checkable
+class WorkspaceValidator(Protocol):
+    """Optional read-only binding check on the workspace cleanup provider."""
+
+    def validate_workspace(self, workspace: str, *, work: dict) -> tuple[str, str]: ...
 
 
 class Recovery(Protocol):
@@ -149,8 +162,9 @@ class HarnessRegistry:
     missing one. Otherwise it selects the copied ``runtime.name``.
     """
 
-    def __init__(self, runtime: Mapping,
-                 registrations: Mapping[str, HarnessRegistration]):
+    def __init__(
+        self, runtime: Mapping, registrations: Mapping[str, HarnessRegistration]
+    ):
         self._runtime_name = (runtime or {}).get("name")
         overrides = {}
         roles = (runtime or {}).get("roles") or {}
@@ -162,38 +176,47 @@ class HarnessRegistry:
         self._registrations = dict(registrations or {})
 
     @staticmethod
-    def _capabilities(registration: HarnessRegistration
-                      ) -> frozenset[Capability]:
+    def _capabilities(registration: HarnessRegistration) -> frozenset[Capability]:
         out = {Capability.ADAPTER}
-        for capability in (Capability.RESULTS, Capability.CLEANUP,
-                           Capability.RECOVERY, Capability.TRIAGE,
-                           Capability.MESSAGING):
+        for capability in (
+            Capability.RESULTS,
+            Capability.CLEANUP,
+            Capability.RECOVERY,
+            Capability.TRIAGE,
+            Capability.MESSAGING,
+        ):
             if getattr(registration, capability.value) is not None:
                 out.add(capability)
         return frozenset(out)
 
-    def _registration_for(self, role: str | None
-                          ) -> tuple[str, HarnessRegistration]:
-        selected = self._runtime_name if role is None else \
-            self._overrides.get(role, self._runtime_name)
+    def _registration_for(self, role: str | None) -> tuple[str, HarnessRegistration]:
+        selected = (
+            self._runtime_name
+            if role is None
+            else self._overrides.get(role, self._runtime_name)
+        )
         if not isinstance(selected, str) or not selected:
             raise WorkerError(
                 f"role {role}: invalid harness selection — set "
                 "runtime.roles.<role>.harness to a registered harness "
-                "name or remove the override")
+                "name or remove the override"
+            )
         if selected not in self._registrations:
             raise WorkerError(
                 f"role {role}: selected harness is not registered — "
-                "register it explicitly; no default fallback is used")
+                "register it explicitly; no default fallback is used"
+            )
         registration = self._registrations[selected]
-        if not isinstance(registration, HarnessRegistration) or \
-                registration.adapter is None:
-            raise WorkerError(
-                f"role {role}: selected harness registration is invalid")
+        if (
+            not isinstance(registration, HarnessRegistration)
+            or registration.adapter is None
+        ):
+            raise WorkerError(f"role {role}: selected harness registration is invalid")
         return selected, registration
 
-    def resolve(self, role: str, *,
-                required: Iterable[Capability] = ()) -> HarnessRegistration:
+    def resolve(
+        self, role: str, *, required: Iterable[Capability] = ()
+    ) -> HarnessRegistration:
         """The registration ``role`` explicitly resolves to.
 
         Missing capabilities and bad selections are actionable
@@ -213,7 +236,8 @@ class HarnessRegistry:
                 raise WorkerError(
                     f"role {role}: harness lacks required capability "
                     f"{capability.value!r}; bind that seam in its "
-                    "HarnessRegistration")
+                    "HarnessRegistration"
+                )
         return registration
 
     def default(self) -> HarnessRegistration:
@@ -224,4 +248,5 @@ class HarnessRegistry:
         """Safe facts about the selected registration — no probes or calls."""
         selected, registration = self._registration_for(role)
         return HarnessDescriptor(
-            name=selected, capabilities=self._capabilities(registration))
+            name=selected, capabilities=self._capabilities(registration)
+        )
