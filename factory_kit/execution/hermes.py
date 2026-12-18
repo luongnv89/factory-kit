@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import time
@@ -1233,6 +1234,21 @@ def _auth_providers(hermes_bin):
     return set(
         re.findall(r"^([a-z][\w-]*) \(\d+ credentials?\)", proc.stdout or "", re.M)
     )
+
+
+def preflight_readings(effective, *, hermes_bin="hermes"):
+    """The Hermes-specific preflight probe: the executable lookup plus
+    model readings keyed by the providers the configured role pins name
+    (``available=None`` — the dispatch gate only requires an
+    authenticated provider)."""
+    providers = set()
+    for spec in ((effective.get("runtime") or {}).get("roles") or {}).values():
+        model = str((spec or {}).get("model") or "")
+        if "/" in model:
+            providers.add(model.split("/", 1)[0])
+    authed = _auth_providers(hermes_bin)
+    models = {p: {"authenticated": p in authed, "available": None} for p in providers}
+    return shutil.which(hermes_bin), models
 
 
 class MissingProfile(WorkerError):

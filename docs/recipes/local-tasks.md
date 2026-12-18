@@ -67,13 +67,14 @@ The public id is hashed together with the local repository identity,
 producing a stable `local:…` task key (`factory_kit/execution/local.py:35-43`,
 `factory_kit/run/local.py:141-142`). For binding-owned independent checkout
 state, that identity is `checkout:<binding id>` rather than the checkout's
-filesystem path (`factory_kit/run/local.py:919-923`). The fixture binding
-lives in the Git common directory as a `.local.json` marker next to — and
-never instead of — the live driver's binding: the local CLI reuses an
-already published live binding so tasks bound before this split stay
-recoverable, but a checkout with no binding yet gets an independent local
-binding, so live resolution never discovers fixture state and never turns
-ambiguous against pre-existing legacy state. The binding names the stable
+filesystem path (`factory_kit/run/local.py:919-923`). The fixture shares
+the one independent checkout binding with the live driver rather than
+publishing a split marker of its own, so the checkout keeps a single
+`intake.db` and `run.lock` and the lane, termination and cancellation rows
+never fork into two stores. Because the binding is shared, a checkout that
+also has pre-existing legacy state is exactly the live ambiguity case:
+resolution refuses, and only an explicit `--state-dir` pointing at that
+legacy state keeps supervising its tasks. The binding names the stable
 state leaf, so renaming the
 checkout does not split existing rows. Linked worktrees share that common
 directory and binding, so they reuse the same task key; clones have their

@@ -265,11 +265,14 @@ def checkout_state(repo, profile, *, initialize: bool = False,
     With ``fixture_only=True`` (the local task CLI) resolution never
     computes or inspects the legacy per-profile location at all: a
     non-git ``repo`` is an error rather than a legacy fallback. The
-    fixture reuses an already published live binding — local tasks
-    bound before this split must stay recoverable — but publishes its
-    own ``.local.json`` binding instead, so a live resolution of the
-    same checkout never discovers a binding that pre-existing legacy
-    state would make ambiguous.
+    fixture shares the one independent checkout binding with the live
+    driver rather than publishing a split local marker, so checkout
+    state keeps a single ``intake.db`` and ``run.lock`` — the lane,
+    termination and cancellation rows must never fork into two stores.
+    Because the binding is shared, a checkout whose legacy state
+    pre-exists the binding is exactly the live ambiguity case and
+    refuses; explicit ``--state-dir`` remains the way to supervise
+    tasks recorded in legacy state.
     """
     environ = dict(os.environ if env is None else env)
     legacy = None if fixture_only else profile_state_dir(profile)
@@ -280,15 +283,7 @@ def checkout_state(repo, profile, *, initialize: bool = False,
         return CheckoutState(legacy, "legacy")
     root = _checkout_root(profile, environ)
     marker = _binding_path(common, profile)
-    if fixture_only:
-        # Reuse older checkout bindings, but never publish a binding that
-        # would make an existing live profile ambiguous.
-        marker = marker.with_suffix(".local.json")
-        payload = _binding_payload(marker, root)
-        if payload is None:
-            payload = _binding_payload(_binding_path(common, profile), root)
-    else:
-        payload = _binding_payload(marker, root)
+    payload = _binding_payload(marker, root)
     legacy_owned = legacy is not None and _has_evidence(legacy)
     if payload is not None:
         if legacy_owned:

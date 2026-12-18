@@ -181,10 +181,13 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
     ``shutil.which``, models keyed by the providers the configured
     role pins name (``available=None`` — the gate only requires an
     authenticated provider), skills via the readiness collector."""
+    from factory_kit.execution import hermes
+
+    executable, models = hermes.preflight_readings(effective, hermes_bin=hermes_bin)
     tools = {
         "git": shutil.which("git"),
         "gh": shutil.which("gh"),
-        "hermes": shutil.which(hermes_bin),
+        "hermes": executable,
         "vercel": shutil.which("vercel"),
         "curl": shutil.which("curl"),
     }
@@ -192,15 +195,6 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
         "allow"
     ) or []:
         tools.setdefault(tool, shutil.which(tool))
-    providers = set()
-    for spec in ((effective.get("runtime") or {}).get("roles") or {}).values():
-        model = str((spec or {}).get("model") or "")
-        if "/" in model:
-            providers.add(model.split("/", 1)[0])
-    from factory_kit.execution.hermes import _auth_providers
-
-    authed = _auth_providers(hermes_bin)
-    models = {p: {"authenticated": p in authed, "available": None} for p in providers}
     skills = readiness_mod._collect_idd(None).get("skills", {})
     return {"tools": tools, "models": models, "skills": skills}
 
@@ -315,6 +309,14 @@ def build(args, *, log=None, recover=True, readonly=False):
             "identity-mismatch",
             f"remote serves {identity.get('repo_id')!r}, manifest binds {repo_id!r}",
         )
+
+    # Reject unsupported selections before probing any adapter's profiles or tools.
+    runtime = effective.get("runtime") or {}
+    if runtime.get("name") != "hermes-kanban" or any(
+        (spec or {}).get("harness", runtime.get("name")) != "hermes-kanban"
+        for spec in (runtime.get("roles") or {}).values()
+    ):
+        raise Refusal("unsupported-harness", "selected harness is not registered")
 
     from factory_kit.execution import hermes
 

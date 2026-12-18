@@ -86,6 +86,35 @@ class WorkspaceParity(unittest.TestCase):
                 self.assertFalse(Path(ws.path).exists())
                 self.assertFalse(admin.exists())
 
+    def test_worktree_add_offline_flags_detached_only(self):
+        captured = []
+
+        def run(argv, **kwargs):
+            captured.append((list(argv), dict(kwargs.get("env") or {})))
+            return subprocess.run(argv, capture_output=True, text=True, **kwargs)
+
+        for ws in self.policies():
+            with self.subTest(branch=ws.branch):
+                captured.clear()
+                original = replace(ws, runner=run).prepare()
+                adds = [
+                    env
+                    for argv, env in captured
+                    if "worktree" in argv
+                    and argv[argv.index("worktree") + 1] == "add"
+                ]
+                self.assertTrue(adds)
+                env = adds[0]
+                self.assertEqual(env.get("GIT_NO_REPLACE_OBJECTS"), "1")
+                if ws.branch is None:
+                    self.assertEqual(env.get("GIT_NO_LAZY_FETCH"), "1")
+                    self.assertEqual(env.get("GIT_LFS_SKIP_SMUDGE"), "1")
+                else:
+                    self.assertNotIn("GIT_NO_LAZY_FETCH", env)
+                    self.assertNotIn("GIT_LFS_SKIP_SMUDGE", env)
+                ws.cleanup(original.head)
+                self.assertFalse(Path(ws.path).exists())
+
     def test_wrong_owner_task_repository_or_base_ref(self):
         for ws in self.policies():
             head = ws.prepare().head

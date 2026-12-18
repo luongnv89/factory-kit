@@ -53,9 +53,9 @@ class Workspace:
     def _git(self, cwd, *args):
         argv = [self.git_bin, "-c", "core.hooksPath=/dev/null", "-C", str(cwd), *args]
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(
-            GIT_NO_LAZY_FETCH="1", GIT_LFS_SKIP_SMUDGE="1", GIT_NO_REPLACE_OBJECTS="1"
-        )
+        env["GIT_NO_REPLACE_OBJECTS"] = "1"
+        if self.branch is None:
+            env.update(GIT_NO_LAZY_FETCH="1", GIT_LFS_SKIP_SMUDGE="1")
         if self.runner is not None:
             proc = self.runner(argv, env=env, timeout=self.timeout, cwd=None)
         else:

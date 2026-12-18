@@ -428,11 +428,15 @@ class TestLocalExecution(LocalFixture):
         with mock.patch.object(
             localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
         ):
-            live = localmod.state_paths.checkout_state(self.repo, "default", env=env)
-        # The fixture published no live binding, so pre-existing legacy
-        # state stays the unambiguous owner of live resolution.
-        self.assertEqual(live.kind, "legacy")
-        self.assertEqual(live.path, legacy)
+            # The fixture shares the one live binding, so pre-existing
+            # legacy evidence plus that binding is exactly the live
+            # ambiguity case and resolution refuses.
+            with self.assertRaisesRegex(
+                localmod.state_paths.StateError, "ambiguous checkout state"
+            ):
+                localmod.state_paths.checkout_state(self.repo, "default", env=env)
+        self.assertEqual(list(legacy.iterdir()), [intake])
+        self.assertFalse((legacy / "run.lock").exists())
 
         fixture_state = localmod.state_paths.checkout_state(
             self.repo, "default", env=env, fixture_only=True
@@ -459,12 +463,14 @@ class TestLocalExecution(LocalFixture):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         work_key = json.loads(proc.stdout)["work_key"]
 
-        # The pre-existing live binding is reused as-is; no separate
-        # local binding is published next to it.
-        common = _git(
-            self.repo, "rev-parse", "--path-format=absolute", "--git-common-dir"
-        ).stdout.strip()
-        self.assertEqual(list(Path(common).glob("*.local.json")), [])
+        # The pre-existing live binding is shared as-is: fixture
+        # resolution returns the identical checkout state.
+        self.assertEqual(
+            localmod.state_paths.checkout_state(
+                self.repo, "default", env=env, fixture_only=True
+            ),
+            bound,
+        )
         with mock.patch.object(
             localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
         ):
@@ -474,6 +480,37 @@ class TestLocalExecution(LocalFixture):
 
         self.state = bound.path
         self.assertEqual([row["work_key"] for row in self.rows()], [work_key])
+
+    def test_fixture_first_shares_live_lane(self):
+        self.state = None
+        proc = self.submit()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        work_key = json.loads(proc.stdout)["work_key"]
+        env = {
+            "HOME": self.tmp.name,
+            "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg"),
+        }
+        fixture_state = localmod.state_paths.checkout_state(
+            self.repo, "default", env=env, fixture_only=True
+        )
+        self.state = fixture_state.path
+        store = self.store()
+        store.acquire_lane(work_key, "local-task")
+        with mock.patch.object(
+            localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
+        ):
+            live = localmod.state_paths.checkout_state(
+                self.repo, "default", initialize=True, env=env
+            )
+        self.assertEqual(live.path, fixture_state.path)
+
+        live_store = IntakeStore(live.path / "intake.db")
+        self._stores.append(live_store)
+        with self.assertRaisesRegex(run_cli.Refusal, "main lane"):
+            run_cli.refuse_local_lane_occupant(live_store)
+        store.set_work_state(work_key, "quarantined")
+        with self.assertRaisesRegex(run_cli.Refusal, "main lane"):
+            run_cli.refuse_local_lane_occupant(live_store)
 
     def test_tick_requires_execute_and_duplicate_tick_never_relaunches(self):
         self.assertEqual(self.submit("one", "ordinary input").returncode, 0)

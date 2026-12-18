@@ -761,6 +761,51 @@ class TestBuildRefusals(unittest.TestCase):
             run_cli.build(args, recover=False)
         self.assertEqual(cm.exception.reason, "registration-not-enabled")
 
+    def test_unsupported_harness_refused_before_any_hermes_probe(self):
+        for alter in ("runtime", "role"):
+            with self.subTest(alter=alter):
+                eff, args = self._repo()
+                if alter == "runtime":
+                    eff["runtime"]["name"] = "unknown"
+                else:
+                    eff["runtime"]["roles"]["review"]["harness"] = "unknown"
+                with (
+                    mock.patch.object(run_cli, "_manifest", return_value=eff),
+                    mock.patch(
+                        "factory_kit.execution.hermes.worker_profiles",
+                        side_effect=AssertionError("hermes probe"),
+                    ) as probe,
+                ):
+                    with self.assertRaises(run_cli.Refusal) as raised:
+                        self._build(eff, args)
+                self.assertEqual(raised.exception.reason, "unsupported-harness")
+                probe.assert_not_called()
+
+    def test_preflight_readings_probe_is_hermes_scoped(self):
+        from factory_kit.execution import hermes as hermes_mod
+
+        effective = {
+            "runtime": {
+                "name": "hermes-kanban",
+                "roles": {"implementation": {"model": "demo/model"}},
+            }
+        }
+        with (
+            mock.patch(
+                "factory_kit.execution.hermes._auth_providers",
+                return_value={"demo"},
+            ) as auth,
+            mock.patch("shutil.which", side_effect=lambda name: f"/usr/bin/{name}"),
+        ):
+            executable, models = hermes_mod.preflight_readings(
+                effective, hermes_bin="fake-hermes"
+            )
+        self.assertEqual(executable, "/usr/bin/fake-hermes")
+        self.assertEqual(
+            models, {"demo": {"authenticated": True, "available": None}}
+        )
+        auth.assert_called_once_with("fake-hermes")
+
     def test_github_pages_provider_selects_pages_port(self):
         eff, args = self._repo(self._pages_manifest())
         captured = {}
