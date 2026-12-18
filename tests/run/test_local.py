@@ -707,6 +707,22 @@ class TestLocalCancellation(LocalFixture):
         self.assertEqual(store.fence_state(work_key)["termination"], "confirmed")
         self.assertIsNone((store.lane("main") or {}).get("occupied_work"))
 
+    def test_cancel_after_exit_quarantines_changed_detached_head(self):
+        scheduler = self.scheduler()
+        work_key = scheduler.submit("moved", "ordinary input")["work_key"]
+        self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
+        self.wait_child_exit(scheduler)
+        store = scheduler.store
+        (rec,) = store.attempt_record_rows(work_key)
+        _git(rec["workspace"], "commit", "--allow-empty", "-qm", "foreign")
+
+        out = scheduler.cancel("moved", wait_s=0.5)
+        self.assertEqual(out["outcome"], "quarantined")
+        self.assertEqual(out["termination"], "quarantined")
+        self.assertEqual(store.get_work(work_key)["state"], "quarantined")
+        self.assertEqual(store.fence_state(work_key)["termination"], "quarantined")
+        self.assertEqual((store.lane("main") or {})["occupied_work"], work_key)
+
     def test_uncertain_cancel_quarantines_blocks_next_and_rejects_late_output(self):
         scheduler = self.scheduler()
         first = scheduler.submit("uncertain", "ordinary input")

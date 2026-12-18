@@ -983,8 +983,14 @@ class LocalScheduler:
             # valid receipt — cooperative or natural — is positive proof
             # the process exited and cannot overlap replacement authority.
             if receipt is not None and not locked:
-                report = {"settled": []}
-                self._settle(work, rec, receipt, report, canceled=True)
+                report = {"settled": [], "quarantined": []}
+                status = self._settle(work, rec, receipt, report, canceled=True)
+                if status == "quarantined":
+                    return {
+                        "outcome": "quarantined",
+                        "work_key": work_key,
+                        "termination": "quarantined",
+                    }
                 return {
                     "outcome": "canceled",
                     "work_key": work_key,
