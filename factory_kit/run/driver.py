@@ -54,6 +54,8 @@ from factory_kit.execution import ExecutionLane
 from factory_kit.execution import findings as _findings
 from factory_kit.execution.local import is_local_authority
 from factory_kit.execution import plan as _plan
+from factory_kit.execution.harness import WorkspaceValidator
+from factory_kit.execution.worker import WorkerError
 from factory_kit.intake import service as intake_service
 from factory_kit.merge import MergeService
 from factory_kit.notifications import format as _ntf_format
@@ -607,8 +609,14 @@ class Driver:
         # (a) — the bound workspace + its exact head.
         records = self.store.attempt_record_rows(work_key)
         workspace = records[-1].get("workspace") if records else None
-        head = self._git(workspace, "rev-parse", "HEAD")
-        branch = self._git(workspace, "rev-parse", "--abbrev-ref", "HEAD")
+        if workspace and isinstance(self.cleanup, WorkspaceValidator):
+            try:
+                head, branch = self.cleanup.validate_workspace(workspace, work=work)
+            except WorkerError:
+                head = branch = None
+        else:
+            head = self._git(workspace, "rev-parse", "HEAD")
+            branch = self._git(workspace, "rev-parse", "--abbrev-ref", "HEAD")
         if not head:
             self._park(
                 work_key, "head-unreadable", "no readable head in the bound workspace"

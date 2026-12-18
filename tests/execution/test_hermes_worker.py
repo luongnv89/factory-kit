@@ -313,6 +313,20 @@ class TestArgvShape(unittest.TestCase):
             restarted.start(replace(request, task_id="other"))
         self.assertEqual(self.runner.created, 2)
 
+    def test_validate_workspace_checks_owner_after_restart(self):
+        request = ctx(self.ws)
+        self._worker().start(request)
+        head = _git(self.ws, "rev-parse", "HEAD")
+        restarted = self._worker()
+        self.assertEqual(
+            restarted.validate_workspace(self.ws, work=vars(request)),
+            (head, "fk/issue-7-g1"),
+        )
+        with self.assertRaisesRegex(WorkerError, "ownership mismatch"):
+            restarted.validate_workspace(
+                self.ws, work=dict(vars(request), task_id="other")
+            )
+
     def test_cleanup_checks_owner_and_verified_head_after_restart(self):
         request = ctx(self.ws)
         self._worker().start(request)

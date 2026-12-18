@@ -226,6 +226,15 @@ class HermesKanbanWorker(WorkerPort):
             ctx.workspace, ctx.work_key, ctx.task_id, ctx.issue, ctx.generation
         )
 
+    def _for_work(self, workspace, work):
+        return self._workspace(
+            workspace,
+            work["work_key"],
+            work["task_id"],
+            work["issue"],
+            work["generation"],
+        )
+
     # -- body files --------------------------------------------------------
 
     def _issue(self, ctx):
@@ -1070,13 +1079,12 @@ class HermesKanbanWorker(WorkerPort):
         poll liveness (``on_poll``), not this."""
 
     def cleanup_workspace(self, workspace, *, work, head):
-        self._workspace(
-            workspace,
-            work["work_key"],
-            work["task_id"],
-            work["issue"],
-            work["generation"],
-        ).cleanup(head)
+        self._for_work(workspace, work).cleanup(head)
+
+    def validate_workspace(self, workspace, *, work):
+        binding = self._for_work(workspace, work)
+        checkout = binding.prepare(create=False)
+        return checkout.head, binding.branch
 
     # -- triage session (#103) ---------------------------------------------
 

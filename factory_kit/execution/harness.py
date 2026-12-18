@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal, NotRequired, Protocol, TypedDict
+from typing import Literal, NotRequired, Protocol, TypedDict, runtime_checkable
 
 from .worker import (
     DispatchContext,
@@ -38,6 +38,7 @@ __all__ = [
     "Triage",
     "TriageOutcome",
     "WorkspaceCleanup",
+    "WorkspaceValidator",
 ]
 
 #: Termination is evidence, not intent: ``confirmed`` only when the
@@ -92,6 +93,13 @@ class ResultLookup(Protocol):
 
 class WorkspaceCleanup(Protocol):
     def cleanup_workspace(self, workspace: str, *, work: dict, head: str) -> None: ...
+
+
+@runtime_checkable
+class WorkspaceValidator(Protocol):
+    """Optional read-only binding check on the workspace cleanup provider."""
+
+    def validate_workspace(self, workspace: str, *, work: dict) -> tuple[str, str]: ...
 
 
 class Recovery(Protocol):

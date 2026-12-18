@@ -49,6 +49,7 @@ from factory_kit.execution.harness import (  # noqa: E402
 )
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle,
+    WorkerError,
     WorkerResult,
     WorkerPort,
 )
@@ -393,6 +394,34 @@ class TestLifecycle(DriverWorld):
         self.assertTrue(self.worker.cleaned)
         self.assertFalse(self.provider.deployments)
         self.assertEqual([c["op"] for c in self.provider.calls].count("remove"), 1)
+
+    def test_post_lane_rejects_unowned_reviewed_workspace(self):
+        key = self._accept(42)
+        self.driver.tick()
+        self.assertEqual(self.store.latest_review(key)["sha"], self._head(key))
+        work = self.store.get_work(key)
+        workspace = self.store.attempt_record_rows(key)[-1]["workspace"]
+
+        class RejectingProvider:
+            def validate_workspace(self, workspace, *, work):
+                raise WorkerError("workspace ownership mismatch")
+
+        provider = RejectingProvider()
+        self.driver.cleanup = provider
+        stages = []
+        with (
+            mock.patch.object(
+                provider, "validate_workspace", wraps=provider.validate_workspace
+            ) as validate,
+            mock.patch.object(self.driver, "_stage_review") as review,
+            mock.patch.object(self.driver, "_stage_publish") as publish,
+        ):
+            self.driver._stages(work, stages)
+            validate.assert_called_once_with(workspace, work=work)
+            review.assert_not_called()
+            publish.assert_not_called()
+        self.assertEqual(self.store.get_work(key)["state"], "parked")
+        self.assertEqual(stages[-1]["reason"], "head-unreadable")
 
     def test_second_issue_never_overlaps_in_flight(self):
         first = self._accept(42)
