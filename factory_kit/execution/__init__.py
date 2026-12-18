@@ -22,6 +22,7 @@ Three cooperating pieces over the durable intake tables:
   idle audit (A7).
 """
 
+from .harness import (Capability, HarnessRegistration, HarnessRegistry)
 from .lane import ExecutionLane, LaneError
 from .limits import LaneLimits, budget_status
 from .preflight import dispatch_gate
@@ -30,8 +31,11 @@ from .worker import (DispatchContext, HermesKanbanWorker,
                      WorkerPort, WorkerResult, new_session_id)
 
 __all__ = [
+    "Capability",
     "DispatchContext",
     "ExecutionLane",
+    "HarnessRegistration",
+    "HarnessRegistry",
     "HermesKanbanWorker",
     "LaneError",
     "LaneLimits",

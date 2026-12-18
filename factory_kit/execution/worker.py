@@ -30,6 +30,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from typing import Literal
 
 from . import findings as _findings
 from . import plan as _plan
@@ -1123,7 +1124,8 @@ class HermesKanbanWorker(WorkerPort):
                 "role": role or None,
                 "result": result}
 
-    def terminate(self, handle: SessionHandle) -> str:
+    def terminate(self, handle: SessionHandle
+                  ) -> Literal["confirmed", "uncertain"]:
         """Fence the runtime-side task. An already-terminal task needs
         no fencing — ``confirmed`` without touching reclaim/block.
         Otherwise ``reclaim`` releases any claim (a failure, e.g. no

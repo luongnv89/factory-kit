@@ -246,6 +246,7 @@ read goes to the operator as a question.
 | `identity.owner`, `identity.name`, `registration.owner` | `gh repo view --json nameWithOwner --jq .nameWithOwner`; keep it as `REPO_NAME`, the skill's `--repo-name` value |
 | `authorization.github_actors` | the operator's GitHub login; `gh api user --jq .login` is a suggestion, not a decision |
 | `runtime.roles.*.model` | ask the operator; the tested model is in [support-matrix.md](support-matrix.md#tested-pin-set) |
+| `runtime.roles.*.harness` | normally absent; see [harness-selection.md](harness-selection.md) |
 | `skills.approved` | the template's pins, which match the support matrix; readiness compares them with the host |
 | `verification.acceptance_commands` | the command the CI job runs; else the README, `package.json` scripts, `Makefile`, `pyproject.toml`; else propose the stack's default runner (`python3 -m unittest discover -s tests`, `npm test`) and ask |
 | `verification.required_checks.contexts` | the job `name:` values of the CI workflows that run on every pull request, plus `Test guard` (Step 6) and `Gitleaks`, `Semgrep`, `OSV-Scanner` (Step 4) |

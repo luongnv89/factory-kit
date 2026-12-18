@@ -102,6 +102,13 @@ def dispatch_gate(effective, *, readings=None, which=None) -> dict:
 
     # -- roles + configured models --------------------------------------
     roles = runtime.get("roles") or {}
+    for role, spec in roles.items():
+        if isinstance(spec, dict) and "harness" in spec and \
+                spec.get("harness") not in schema.SUPPORTED_RUNTIMES:
+            blockers.append(_blocker(
+                "unsupported-role-harness",
+                f"role {role}: unsupported harness selection — supported: "
+                f"{list(schema.SUPPORTED_RUNTIMES)}"))
     models = readings.get("models") or {}
     selected_models = {}
     for role in _checked_roles(effective):

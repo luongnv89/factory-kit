@@ -65,14 +65,18 @@ from pathlib import Path
 
 from factory_kit.config import flow_extends
 from factory_kit.config import paths as state_paths
+from factory_kit.config.flow import flow_of
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
                                        FlowBaseError, load_manifest_file,
                                        publication_identity)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
+from factory_kit.execution.harness import (Capability,
+                                           HarnessRegistration,
+                                           HarnessRegistry)
 from factory_kit.execution.local import is_local_work_key
-from factory_kit.execution.worker import HermesKanbanWorker
+from factory_kit.execution.worker import HermesKanbanWorker, WorkerError
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
@@ -81,6 +85,7 @@ from factory_kit.publication.credentials import env_ref_name
 from factory_kit.publication.remote import GhCliRemote, RemoteError
 from factory_kit.recovery.poller import GhIssuePoller
 from factory_kit.setup import readiness as readiness_mod
+from factory_kit.triage.engine import engine_for
 from factory_kit.triage.questions import OPT_IN_LABEL
 
 from .arguments import SUBCOMMANDS
@@ -203,6 +208,40 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
               for p in providers}
     skills = readiness_mod._collect_idd(None).get("skills", {})
     return {"tools": tools, "models": models, "skills": skills}
+
+
+def _validate_harness_contract(effective, registry):
+    """Fail build unless the default and every configured role resolve
+    to registrations with the seams the composed driver will use.
+
+    The selected adapters must stay one shared lifecycle worker; their
+    result, cleanup and triage providers may be distinct registrations'
+    explicitly declared seams. Capability resolution never falls back
+    to a capable default for a selected role."""
+    roles = ((effective.get("runtime") or {}).get("roles") or {})
+    try:
+        default = registry.default()
+        stage = (flow_of(effective).get("stages") or {}).get("triage") or {}
+        triage_role = stage.get("role") or "triage"
+        required = {"implementation": [Capability.CLEANUP],
+                    "review": [Capability.RESULTS]}
+        if triage_role in roles or stage.get("enabled"):
+            required.setdefault(triage_role, []).append(Capability.TRIAGE)
+        resolved = {}
+        for role in dict.fromkeys((*roles, *required)):
+            resolved[role] = registry.resolve(
+                role, required=required.get(role, ()))
+            if resolved[role].adapter is not default.adapter:
+                raise WorkerError(
+                    f"role {role}: shared driver cannot dispatch a "
+                    "different harness")
+    except WorkerError as exc:
+        raise Refusal("unsupported-harness", str(exc)) from exc
+    return HarnessRegistration(
+        default.adapter,
+        results=resolved["review"].results,
+        cleanup=resolved["implementation"].cleanup,
+        triage=resolved.get(triage_role, default).triage)
 
 
 def _open_store(state_dir, *, readonly=False):
@@ -337,29 +376,39 @@ def build(args, *, log=None, recover=True, readonly=False):
                                   effective["identity"]["name"])
     readings = _preflight_readings(effective)
 
-    worker = HermesKanbanWorker(
+    concrete_worker = HermesKanbanWorker(
         repo, full_name, profiles, board=args.board,
         acceptance_commands=((effective.get("verification") or {})
                              .get("acceptance_commands") or ()),
         review_policy=effective.get("review"))
+    registration = HarnessRegistration(
+        concrete_worker, results=concrete_worker,
+        cleanup=concrete_worker, triage=concrete_worker)
+    harnesses = HarnessRegistry(
+        effective.get("runtime") or {}, {"hermes-kanban": registration})
+    ports = _validate_harness_contract(effective, harnesses)
     issue_source = GhIssuePoller(repo_id, full_name,
                                  opt_in_label=OPT_IN_LABEL)
     services = compose(
         opt_in_label=OPT_IN_LABEL,
         store=store, registrations=registrations, effective=effective,
-        worker=worker, remote=remote, preview_port=preview_port,
+        worker=ports.adapter, remote=remote, preview_port=preview_port,
         issue_source=issue_source, workspace_root=workspace_root,
         readings=readings, now=time.time,
+        triage_engine=engine_for(effective, worker=ports.triage,
+                                 clock=time.time),
         # The live Telegram leg (#86) when the manifest allowlists a
         # chat; otherwise compose keeps its no-op transport.
         transport=telegram_transport_for(effective))
-    # The lane's heartbeat records poll liveness — the worker owns its
-    # beats; the controller only observes them.
-    worker._on_poll = lambda h: services.lane.record_heartbeat(
+    # The lane's heartbeat records poll liveness — the concrete worker
+    # owns its beats; the controller only observes them.
+    concrete_worker._on_poll = lambda h: services.lane.record_heartbeat(
         h.attempt_id)
     driver = Driver(repo, store=store, registrations=registrations,
                     effective=effective, services=services,
-                    worker=worker, remote=remote, log=log or _log)
+                    worker=ports.adapter, results=ports.results,
+                    cleanup=ports.cleanup, remote=remote,
+                    log=log or _log)
     driver.operator_remote = operator_remote
     if recover:
         driver.services.recovery.recover()

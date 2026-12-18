@@ -40,6 +40,8 @@ from factory_kit.config import (  # noqa: E402
 from factory_kit.durable import store as durable  # noqa: E402
 from factory_kit.events import schema as event_schema  # noqa: E402
 from factory_kit.execution import plan as fkplan  # noqa: E402
+from factory_kit.execution.harness import (  # noqa: E402
+    HarnessRegistration, HarnessRegistry)
 from factory_kit.execution.worker import (  # noqa: E402
     SessionHandle, WorkerResult, WorkerPort)
 from factory_kit.preview import ScriptedPreview  # noqa: E402
@@ -51,6 +53,8 @@ from factory_kit.recovery.poller import ScriptedIssueSource  # noqa: E402
 from factory_kit.run import cli as run_cli  # noqa: E402
 from factory_kit.run.driver import (  # noqa: E402
     Driver, _plan_binding_reader, compose)
+from factory_kit.triage.engine import (  # noqa: E402
+    EngineError, EnginePending, TriageSubject)
 
 MANIFEST = ROOT / "docs" / "examples" / "reference.factory-kit.yml"
 READY = {"verdict": "ready", "dispatch": "allowed", "blockers": [],
@@ -655,6 +659,121 @@ class TestBuildRefusals(unittest.TestCase):
             self._build(eff, args)
         self.assertEqual(cm.exception.reason,
                          "vercel-project-unlinked")
+
+    @classmethod
+    def _triage_pages_manifest(cls):
+        text = cls._pages_manifest().replace(
+            "factory_kit: 1", "factory_kit: 2", 1)
+        text = text.replace(
+            '    review:\n      model: "openai-codex/gpt-6-luna"\n',
+            '    review:\n      model: "openai-codex/gpt-6-luna"\n'
+            '    triage:\n      model: "openai-codex/gpt-6-luna"\n', 1)
+        text = text.replace(
+            '    issue-pr-review: "0.19.0"\n',
+            '    issue-pr-review: "0.19.0"\n'
+            '    issue-triage: "0.19.0"\n', 1)
+        return text + (
+            "\nflow:\n  stages:\n    triage:\n"
+            "      enabled: true\n      role: triage\n"
+            "      skill: issue-triage\n"
+            "      engine: hermes-issue-triage\n")
+
+    def test_distinct_capability_providers_wire_without_fallback(self):
+        eff, args = self._repo(self._triage_pages_manifest())
+
+        class FakePages:
+            def __init__(self, **kw):
+                pass
+
+            def provider_name(self):
+                return "github-pages"
+
+            def _site(self):
+                return "https://o.github.io/r/"
+
+        core = mock.Mock(spec=WorkerPort)
+        results = mock.Mock()
+        cleanup = mock.Mock()
+        triage = mock.Mock()
+        registry = HarnessRegistry(
+            {"name": "default",
+             "roles": {
+                 "implementation": {"harness": "implementation-role"},
+                 "review": {"harness": "review-role"},
+                 "triage": {"harness": "triage-role"}}},
+            {"default": HarnessRegistration(core),
+             "implementation-role": HarnessRegistration(
+                 core, cleanup=cleanup),
+             "review-role": HarnessRegistration(core, results=results),
+             "triage-role": HarnessRegistration(core, triage=triage)})
+        with mock.patch.object(run_cli, "HarnessRegistry",
+                               return_value=registry):
+            driver = self._build(eff, args, pages=FakePages)
+
+        self.assertIs(driver.services.lane.worker, core)
+        self.assertIs(driver.results, results)
+        self.assertIs(driver.cleanup, cleanup)
+        self.assertIs(driver.services.triage.engine.worker, triage)
+        for optional in ("result_for", "cleanup_workspace",
+                         "triage_session", "cancel_triage"):
+            self.assertFalse(hasattr(core, optional))
+
+        ctx = {"work_key": "wk-review", "head": "head-sha",
+               "records": [{"role": "review", "ended": "done",
+                            "attempt_id": "review-attempt",
+                            "session_id": "review-session"}]}
+        stages = []
+        results.result_for.return_value = None
+        with mock.patch.object(driver.store, "latest_review",
+                               return_value=None) as latest_review:
+            self.assertFalse(driver._stage_review(ctx, stages))
+        latest_review.assert_called_once_with("wk-review", "head-sha")
+        results.result_for.assert_called_once_with("review-attempt")
+        self.assertEqual(stages, [{"stage": "review",
+                                   "outcome": "waiting",
+                                   "reason": "result-unresolved"}])
+
+        ctx = {"work_key": "wk-merge", "work": {},
+               "workspace": "/workspace/wk-merge",
+               "live": {"request_id": "request-1"}}
+        stages = []
+        with mock.patch.object(
+                driver.services.merge, "merge",
+                return_value={"outcome": "merged",
+                              "merge_sha": "merge-sha"}) as merge, \
+                mock.patch.object(
+                    driver.services.preview, "terminate") as terminate:
+            self.assertTrue(driver._stage_merge(ctx, stages))
+        merge.assert_called_once_with("wk-merge", request_id="request-1")
+        terminate.assert_called_once_with("wk-merge", reason="merged")
+        cleanup.cleanup_workspace.assert_called_once_with(
+            "/workspace/wk-merge")
+
+        engine = driver.services.triage.engine
+        clock = [100.0]
+        engine._clock = lambda: clock[0]
+        engine.timeout_s = 10.0
+        triage.triage_session.return_value = {
+            "state": "pending", "task_id": "triage-task"}
+        questions = {"in_scope": "Is the issue in scope? (yes/no)"}
+        subject = TriageSubject(
+            repository="o/r", issue=42, title="title", body="body",
+            issue_digest="digest")
+        with self.assertRaises(EnginePending):
+            engine.raw_answer(questions, subject)
+        clock[0] += 11.0
+        with self.assertRaises(EngineError) as caught:
+            engine.raw_answer(questions, subject)
+        self.assertEqual(caught.exception.cause, "engine-timeout")
+        triage.cancel_triage.assert_called_once_with("triage-task")
+        self.assertEqual(triage.triage_session.call_count, 2)
+        request = triage.triage_session.call_args.args[0]
+        self.assertEqual(request.key,
+                         engine.session_key(questions, subject))
+        self.assertEqual(request.role, "triage")
+        self.assertEqual(request.model, "openai-codex/gpt-6-luna")
+        self.assertEqual(triage.triage_session.call_args_list,
+                         [mock.call(request), mock.call(request)])
 
 
 class TestCheckGrace(DriverWorld):

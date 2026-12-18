@@ -264,7 +264,7 @@ _GROUP_KEYS = {
     "cli": {"profile", "state_dir", "format"},
 }
 _SUB_KEYS = {
-    "runtime.roles": {"model", "profile"},
+    "runtime.roles": {"model", "profile", "harness"},
     "runtime.tools": {"allow", "deny"},
     "runtime.capabilities": {"allow", "deny"},
     "verification.required_checks": {"provider", "contexts", "conclusions"},
@@ -499,6 +499,12 @@ def _v_runtime(problems, node):
                                _SUB_KEYS["runtime.roles"])
                 _require_str(problems, spec.get("model"),
                              f"runtime.roles.{role}.model")
+                if "harness" in spec and \
+                        spec.get("harness") not in SUPPORTED_RUNTIMES:
+                    _err(problems, f"runtime.roles.{role}.harness",
+                         "unsupported harness selection — supported: "
+                         f"{', '.join(SUPPORTED_RUNTIMES)}; remove the "
+                         "key to use runtime.name")
         for role in roles:
             if role not in REQUIRED_ROLES + OPTIONAL_ROLES:
                 _err(problems, f"runtime.roles.{role}",
