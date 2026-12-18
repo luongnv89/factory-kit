@@ -127,6 +127,25 @@ class TestConversation(ControlFixture):
         self.assertEqual(self.channel.take(**self.target, attempt_id="one"), [])
         self.assertFalse(self.note(mid="2", action="follow-up")["ok"])
 
+    def test_retry_replay_after_generation_change_and_restart(self):
+        self.assertTrue(self.channel.handle(
+            self.context, "stop", action="cancel", **self.target)["ok"])
+        retry = self.channel.handle(self.context, "again", action="retry", **self.target)
+        self.assertEqual(retry["outcome"], "accepted")
+        self.assertEqual(self.registrations.get(self.repo_id)["active_generation"], 2)
+
+        reopened = IntakeStore(Path(self.tmp.name) / "in.db")
+        self.addCleanup(reopened.db.close)
+        fresh = self.adapter("first", ControlService(
+            reopened, None, self.registrations, {self.repo_id: self.eff}))
+        replay = fresh.handle(self.context, "again", action="retry", **self.target)
+        self.assertEqual(replay, {"ok": True, "outcome": "duplicate",
+                                  "recorded_outcome": "accepted"})
+        for action in ("retry", "cancel"):
+            stale = fresh.handle(self.context, "new-" + action, action=action, **self.target)
+            self.assertEqual(stale["reason"], "invalid-target")
+        self.assertEqual(len(reopened.control_rows()), 2)
+
     def test_finished_work_explicit_follow_up_only(self):
         self.assertFalse(self.note(action="follow-up")["ok"])
         self.store.end_attempt("one")

@@ -102,8 +102,7 @@ class ConversationService:
         actor_ref = "actor:" + _ref(actor.github_actor)
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)
-            if not work or work["repo_id"] != repo_id or \
-                    work["generation"] != generation:
+            if not work or work["repo_id"] != repo_id:
                 return _reject("invalid-target")
             prior = tx._q(
                 "SELECT work_key,attempt_id,actor_ref,action,state FROM "
@@ -117,6 +116,8 @@ class ConversationService:
                                            "sending", "uncertain"),
                         "outcome": "duplicate", "recorded_outcome": state}
 
+            if work["generation"] != generation:
+                return _reject("invalid-target")
             if attempt_id and not self._target(
                     tx, work, attempt_id, follow_up=action == "follow-up"):
                 return _reject("stale-attempt")
