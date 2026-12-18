@@ -18,6 +18,7 @@ resmoke → fresh-approval path.
 
 import contextlib
 import fcntl
+import itertools
 import io
 import json
 import os
@@ -762,13 +763,13 @@ class TestBuildRefusals(unittest.TestCase):
         self.assertEqual(cm.exception.reason, "registration-not-enabled")
 
     def test_unsupported_harness_refused_before_any_hermes_probe(self):
-        for alter in ("runtime", "role"):
-            with self.subTest(alter=alter):
+        for alter, name in itertools.product(("runtime", "role"), ("unknown", "pi")):
+            with self.subTest(alter=alter, name=name):
                 eff, args = self._repo()
                 if alter == "runtime":
-                    eff["runtime"]["name"] = "unknown"
+                    eff["runtime"]["name"] = name
                 else:
-                    eff["runtime"]["roles"]["review"]["harness"] = "unknown"
+                    eff["runtime"]["roles"]["review"]["harness"] = name
                 with (
                     mock.patch.object(run_cli, "_manifest", return_value=eff),
                     mock.patch(

@@ -1,0 +1,174 @@
+{
+  "schema": "factory-kit/harness-candidate@1",
+  "version": "1.0.0",
+  "recorded": "2026-12-18",
+  "issue": 220,
+  "task": "5.1",
+  "description": "Standalone Pi CLI 1.9.0 candidate assessed under task 5.1 / GATE-E04 for issue #220: a direct `pi` executable outside Hermes, not a supported integration path. This file is the assessment's input record: identity, provenance, the absence of measured demand, incremental maintenance surface and the capability/authority matrix claims. It asserts no admission and no support \u2014 the probe derives each claim's evidence state from the committed sources and any over-claim is an instrumentation breach.",
+  "candidate": {
+    "harness": "pi",
+    "readings_key": "pi",
+    "harness_version": "1.9.0",
+    "integration_path": "standalone Pi CLI (no Hermes)",
+    "provenance": {
+      "host": {
+        "observed": "Linux x86_64",
+        "binary_present": true,
+        "version_string": "1.9.0",
+        "node_version": "v22.23.4",
+        "source": "docs/adapters/admission-assessment.md#standalone-pi-190"
+      },
+      "model": {
+        "provider": null,
+        "model": null,
+        "auth": null,
+        "source": null
+      },
+      "skill": {
+        "bundle": null,
+        "source": null
+      },
+      "docs": [
+        "docs/adapters/admission-assessment.md#standalone-pi-190"
+      ]
+    },
+    "demand": {
+      "signals": [],
+      "requests_for_alternate_runtime": 0,
+      "note": "no Pi-specific measurements, external requests, repeat-use observations or internal blockages are on record"
+    },
+    "incremental_maintenance": {
+      "new_surfaces": [
+        "version tracking",
+        "isolation and credential review",
+        "lifecycle and fault tests",
+        "recipe upkeep"
+      ],
+      "estimated_setup_minutes": null,
+      "effort_class": "task-5.2 bound: \u2264 3 developer-days \u2014 hooks unproven, so the estimate cannot be grounded today",
+      "measured_context": "cohort setup+maintenance already amortizes to 7.5 min/issue, lifting total burden to 23.5 vs the 23.0 baseline \u2014 maintenance erases the per-issue saving before any second lane exists"
+    },
+    "capability_matrix": [
+      {
+        "capability": "readiness_auth",
+        "required": true,
+        "claim": "host binary/version evidence exists, but no provider pin, credential pin or lane authorization exists",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      },
+      {
+        "capability": "start",
+        "required": true,
+        "claim": "Pi accepts prompts in print/json/rpc modes, but prompt acceptance is not completion and no DispatchContext start seam is proven",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      },
+      {
+        "capability": "liveness",
+        "required": true,
+        "claim": "rpc state can be queried while idle, but no heartbeat semantics or attempt-bound liveness evidence exists",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      },
+      {
+        "capability": "structured_results",
+        "required": true,
+        "claim": "Pi emits JSON/RPC events, but agent_end/agent_settled are not a WorkerResult and no result translation is proven",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/worker.py:102-137"
+        ]
+      },
+      {
+        "capability": "independent_role_sessions",
+        "required": true,
+        "claim": "separate Pi processes or session dirs may be possible, but distinct implementation/review/plan role sessions are unproven",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/worker.py:38-81"
+        ]
+      },
+      {
+        "capability": "cancel_descendants",
+        "required": true,
+        "claim": "EOF/SIGTERM may be orderly and abort waits for idle, but neither proves descendant fencing or confirmed termination",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      },
+      {
+        "capability": "resume_steering",
+        "required": false,
+        "optional": true,
+        "claim": "session-dir/no-session and rpc steering exist as primitives, but restart versus reattach semantics are optional and unproven",
+        "evidence_state": "optional",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      },
+      {
+        "capability": "live_steering",
+        "required": false,
+        "optional": true,
+        "claim": "rpc steer queues during a run after the current turn\u2019s tools before the next LLM call; this is only an optional seam and no supported live messaging binding exists",
+        "evidence_state": "optional",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "factory_kit/execution/harness.py:44-145"
+        ]
+      }
+    ],
+    "probes": [
+      {
+        "probe": "current_generation_authorization",
+        "claim": "no model/provider/auth pin or current-generation worker authorization exists for Pi",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "docs/adapters/adapter-precondition.md"
+        ]
+      },
+      {
+        "probe": "credential_separation",
+        "claim": "Pi has no proven factory credential boundary; its writable state, provider credentials and GitHub credentials remain unreviewed",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "docs/adapters/adapter-precondition.md"
+        ]
+      },
+      {
+        "probe": "hermes_lifecycle_integration",
+        "claim": "standalone Pi is outside Hermes; the legacy external CLI boundary is a no-go and no supported replacement lifecycle is proven",
+        "evidence_state": "no-go",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "docs/adapters/adapter-precondition.md"
+        ]
+      },
+      {
+        "probe": "endpoint_compatibility",
+        "claim": "Pi has never driven the existing preview/human-approved merge endpoint, human gates, publish credentials, Hermes or Telegram paths",
+        "evidence_state": "unproven",
+        "evidence": [
+          "docs/adapters/admission-assessment.md#standalone-pi-190",
+          "docs/adapters/adapter-precondition.md"
+        ]
+      }
+    ]
+  }
+}

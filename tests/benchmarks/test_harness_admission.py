@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import copy
 import json
+import shlex
 import sys
 import tempfile
 import unittest
@@ -31,6 +32,7 @@ if str(ROOT) not in sys.path:
 sys.path.insert(0, str(ROOT / "tools" / "probes"))
 
 import harness_admission as ha
+import adapter_precondition as ap
 
 ARCHIVE = (ROOT / "docs" / "adapters"
            / "admission-assessment-2026-10-05.json")
@@ -342,6 +344,202 @@ class TestLiveSourceEdges(unittest.TestCase):
         self.assertEqual(report["gates"]["operator_adoption"]["state"],
                          "pending")
         self.assertEqual(report["disposition"], "admission-deferred")
+
+
+class TestReproduceCommands(unittest.TestCase):
+    def test_default_reproductions_keep_exact_historical_write_commands(self):
+        self.assertEqual(
+            ha.run()["environment"]["reproduce"],
+            "python3 tools/probes/harness_admission.py --write "
+            "docs/adapters/admission-assessment-$(date +%F).json")
+        self.assertEqual(
+            ap.run()["environment"]["reproduce"],
+            "python3 tools/probes/adapter_precondition.py --write "
+            "docs/adapters/adapter-precondition-$(date +%F).json")
+
+    def test_assessment_only_override_is_evaluation_only(self):
+        with tempfile.TemporaryDirectory() as td:
+            archive = Path(td) / "assessment copy.json"
+            archive.write_text((ROOT / "docs" / "adapters"
+                                / "admission-assessment-2026-10-05.json").read_text())
+            report = ap.run(paths={"assessment": str(archive)})
+        reproduce = shlex.split(report["environment"]["reproduce"])
+        self.assertIn("--assessment", reproduce)
+        self.assertNotIn("--candidate", reproduce)
+        self.assertNotIn("--write", reproduce)
+
+
+class TestStandalonePi(unittest.TestCase):
+    """Issue #220 standalone Pi assessment input: provenance stays
+    blocked, every lane capability is unproven/optional and the paired
+    precondition check fails closed without executing anything."""
+
+    PI = str(ROOT / "tests" / "fixtures" / "adapters"
+             / "candidate-pi.json")
+    PI_DISPLAY = "tests/fixtures/adapters/candidate-pi.json"
+
+    def _report(self, **paths):
+        merged = {"candidate": self.PI}
+        merged.update(paths)
+        return ha.run(paths=merged)
+
+    def test_pi_assessment_is_clean_deferred_singleton(self):
+        report = self._report()
+        self.assertEqual(report["verdict"], "assessment-complete")
+        self.assertEqual(report["breaches"], [])
+        self.assertEqual(report["instrumentation"], "clean")
+        self.assertEqual(report["disposition"], "admission-deferred")
+        self.assertEqual(report["adapter_execution"], "none")
+        self.assertEqual(len(report["candidates"]), 1)
+        cand = report["candidates"][0]
+        self.assertEqual(cand["harness"], "pi")
+        self.assertEqual(cand["harness_version"], "1.9.0")
+        self.assertEqual(cand["integration_path"],
+                         "standalone Pi CLI (no Hermes)")
+        self.assertEqual(cand["provenance"]["host"]["source"],
+                         "docs/adapters/admission-assessment.md"
+                         "#standalone-pi-190")
+        self.assertIsNone(cand["provenance"]["model"]["source"])
+        self.assertIsNone(cand["provenance"]["skill"]["source"])
+        single = report["gates"]["single_candidate"]
+        self.assertEqual(single["state"], "blocked")
+        blockers = "; ".join(single["blockers"])
+        self.assertIn("provenance.model undocumented", blockers)
+        self.assertIn("provenance.skill undocumented", blockers)
+        self.assertEqual(report["gates"]["operator_adoption"]["state"],
+                         "pending")
+        self.assertIn(self.PI_DISPLAY, single["evidence"])
+        self.assertEqual(report["sources"]["candidate"]["path"],
+                         self.PI_DISPLAY)
+        reproduce = report["environment"]["reproduce"]
+        self.assertIn("--candidate " + self.PI_DISPLAY, reproduce)
+        self.assertNotIn("--write", shlex.split(reproduce))
+
+    def test_pi_matrix_and_probes_are_not_overclaimed(self):
+        cand = self._report()["candidates"][0]
+        matrix = {r["capability"]: r for r in cand["matrix"]}
+        self.assertEqual(
+            [r["capability"] for r in cand["matrix"]],
+            list(ha.REQUIRED_CAPABILITIES)
+            + list(ha.OPTIONAL_CAPABILITIES))
+        for cap in ha.REQUIRED_CAPABILITIES:
+            self.assertTrue(matrix[cap]["required"])
+            self.assertFalse(matrix[cap]["optional"])
+            self.assertEqual(matrix[cap]["claimed"], "unproven")
+            self.assertEqual(matrix[cap]["derived"], "unproven")
+        for cap in ha.OPTIONAL_CAPABILITIES:
+            self.assertFalse(matrix[cap]["required"])
+            self.assertTrue(matrix[cap]["optional"])
+            self.assertEqual(matrix[cap]["claimed"], "optional")
+            self.assertEqual(matrix[cap]["derived"], "optional")
+        probes = {r["probe"]: r for r in cand["probes"]}
+        self.assertEqual(set(probes), set(ha.REQUIRED_PROBES))
+        for probe in ("current_generation_authorization",
+                      "credential_separation", "endpoint_compatibility"):
+            self.assertEqual(probes[probe]["claimed"], "unproven")
+            self.assertEqual(probes[probe]["derived"], "unproven")
+        self.assertEqual(
+            probes["hermes_lifecycle_integration"]["claimed"], "no-go")
+        self.assertEqual(
+            probes["hermes_lifecycle_integration"]["derived"], "no-go")
+
+    def test_pi_readiness_with_pooled_auth_remains_unproven(self):
+        readiness_path = ROOT / ha.SOURCES["readiness"]["path"]
+        readiness = json.loads(readiness_path.read_text())
+        readiness["readings"].setdefault("runtimes", {})["pi"] = {
+            "present": True, "version": "1.9.0"}
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "readiness.json"
+            path.write_text(json.dumps(readiness))
+            report = self._report(readiness=str(path))
+        row = next(r for r in report["candidates"][0]["matrix"]
+                   if r["capability"] == "readiness_auth")
+        self.assertIn("openai-codex",
+                      readiness["readings"]["hermes"]["auth_providers"])
+        self.assertEqual(row["claimed"], "unproven")
+        self.assertEqual(row["derived"], "unproven")
+        self.assertEqual(report["audits"]["matrix_honesty"]
+                         ["overclaims"], [])
+        self.assertEqual(report["verdict"], "assessment-complete")
+
+    def test_pi_proven_start_or_messaging_claim_breaches_honesty(self):
+        original = json.loads((ROOT / "tests" / "fixtures" / "adapters"
+                               / "candidate-pi.json").read_text())
+        for kind in ("start", "messaging"):
+            with self.subTest(kind=kind):
+                doc = copy.deepcopy(original)
+                if kind == "start":
+                    row = next(r for r in doc["candidate"]
+                               ["capability_matrix"]
+                               if r["capability"] == "start")
+                    row["evidence_state"] = "proven"
+                else:
+                    doc["candidate"]["capability_matrix"].append({
+                        "capability": "messaging",
+                        "required": False,
+                        "optional": True,
+                        "claim": "unsupported messaging claimed",
+                        "evidence_state": "proven",
+                        "evidence": [],
+                    })
+                with tempfile.TemporaryDirectory() as td:
+                    path = Path(td) / "candidate.json"
+                    path.write_text(json.dumps(doc))
+                    report = ha.run(paths={"candidate": str(path)})
+                self.assertIn("matrix_honesty", report["breaches"])
+                self.assertEqual(
+                    report["verdict"],
+                    "assessment-instrumentation-failed")
+
+    def test_pi_assessment_roundtrips_through_precondition(self):
+        assessment = self._report()
+        with tempfile.TemporaryDirectory() as td:
+            archive = Path(td).resolve() / "pi assessment.json"
+            archive.write_text(json.dumps(assessment))
+            report = ap.run(paths={"candidate": self.PI,
+                                   "assessment": str(archive)})
+            display_archive = str(
+                archive.relative_to(ROOT)
+                if archive.is_relative_to(ROOT) else archive)
+        self.assertEqual(report["verdict"],
+                         "precondition-check-complete")
+        self.assertEqual(report["breaches"], [])
+        self.assertEqual(report["instrumentation"], "clean")
+        self.assertEqual(report["precondition"], "unmet")
+        self.assertEqual(report["authorization"], "blocked")
+        self.assertEqual(report["adapter_execution"], "none")
+        self.assertEqual(report["assessed_candidate"], {
+            "harness": "pi",
+            "harness_version": "1.9.0",
+            "integration_path": "standalone Pi CLI (no Hermes)",
+        })
+        gates = report["gates"]
+        self.assertEqual(gates["supported_hooks"]["state"], "blocked")
+        self.assertEqual(gates["effort_bound"]["state"], "blocked")
+        self.assertIn("probe:hermes_lifecycle_integration",
+                      gates["supported_hooks"]["no_go_rows"])
+        for cap in ha.REQUIRED_CAPABILITIES:
+            self.assertIn(cap, gates["supported_hooks"]
+                          ["unproven_rows"])
+        self.assertIn("ungrounded",
+                      "; ".join(gates["effort_bound"]["blockers"]))
+        self.assertEqual(report["sources"]["candidate"]["path"],
+                         self.PI_DISPLAY)
+        self.assertEqual(report["sources"]["assessment"]["path"],
+                         display_archive)
+        self.assertIn(self.PI_DISPLAY,
+                      gates["adopted_candidate_match"]["evidence"])
+        self.assertIn(display_archive,
+                      gates["adopted_candidate_match"]["evidence"])
+        self.assertIn(display_archive,
+                      gates["supported_hooks"]["evidence"])
+        self.assertIn(self.PI_DISPLAY,
+                      gates["effort_bound"]["evidence"])
+        reproduce = report["environment"]["reproduce"]
+        self.assertIn("--candidate " + self.PI_DISPLAY, reproduce)
+        self.assertIn("--assessment " + shlex.quote(display_archive),
+                              reproduce)
+        self.assertNotIn("--write", shlex.split(reproduce))
 
 
 class TestCliContract(unittest.TestCase):
