@@ -225,7 +225,8 @@ def resolve(ns: argparse.Namespace, *, env: Mapping[str, str] | None = None,
         # Only state-consuming commands resolve checkout ownership.
         # guard/completion have no state store, so a broken or ambiguous
         # checkout must not block them (and --version never resolves).
-        if given.get("command") in {"status", "run", "setup", "doctor"}:
+        if given.get("command") in {"init", "status", "serve", "run",
+                                    "setup", "doctor"}:
             state_repo: Path | None = repo
             if given.get("command") == "setup" and \
                     given.get("setup_command") == "status" and \

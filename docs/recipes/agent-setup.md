@@ -8,15 +8,65 @@ required checks and a guarded merge that waits for the operator's
 approval. The agent does every step it is allowed to and stops at each
 operator decision.
 
-Copy-paste prompt for the operator:
+## Local observation only — copy-paste this prompt first
+
+Use this prompt when the operator wants to look at a Git checkout locally
+without enrolling it, creating an account artifact, or enabling execution:
 
 ```text
-Set up this project for factory-kit. Follow
+Prepare local factory-kit observation for this project only. Use only the
+instructions in this prompt and a factory-kit source or installation already
+trusted on this machine. Use Git only: create no account, make no network or
+hosted-service call, write no manifest, database or project file yourself,
+and enable no execution. Use an installed factorykit command you already
+trust; if none exists, use `python3 -P -m factory_kit` with `PYTHONPATH`
+pointed at a trusted local factory-kit source checkout outside the target
+project. In both commands substitute that trusted launcher for `factorykit`
+if needed. Run `factorykit init --local --repo <project>` (adding `--profile`
+or `--state-dir` only when I explicitly supplied them). Run `factorykit serve`
+with the exact arguments printed by init, including those explicit flags
+when present, as a managed foreground process whose handle
+you retain. If it answers `Already running`, keep the original retained
+handle rather than treating the short-lived contender as the server. Verify
+`GET /` answers, then STOP. Report only the loopback URL, the
+access-code-file path, that Ctrl+C/SIGTERM to the retained owner stops it,
+and the exact command used to reopen it. Tell me to open the loopback URL in
+my own browser, privately read the access-code file myself and paste the
+code into the form; never read, print, log or transmit the access code or
+any other secret. Tell me that execution and hosted writes each require a
+separate explicit approval. When I ask, stop only that retained owner
+process with Ctrl+C/SIGTERM; to reopen, repeat the exact serve argv from
+init and again report only the URL and access-code-file path.
+```
+
+The local preparation is observation-only. `init --local` may publish the
+checkout's state binding in its Git metadata so repeat observations reopen
+the same local state owner; it does not create the intake database, write a
+manifest, install workflows, enable execution, or grant hosted-write
+authority. The dashboard binds loopback and the access code stays in the
+printed private file. Do not read or transmit that code unless the operator
+explicitly asks you to operate the dashboard yourself.
+
+STOP after returning the URL and access-code-file path. Starting the live
+driver is execution authority, and pushing, opening pull requests, comments,
+hosted previews or any other hosted write is separate authority: each needs
+its own explicit operator approval, not a general "continue".
+
+## Hosted setup — a separate recipe
+
+Use the following prompt only when the operator separately asks for the
+full hosted factory. It is not part of local observation:
+
+```text
+Set up this project for hosted factory-kit automation. Follow the hosted
+section of
 https://raw.githubusercontent.com/luongnv89/factory-kit/main/docs/recipes/agent-setup.md
 step by step, and stop at every operator stop it lists.
 ```
 
-The rest of this file is addressed to the agent.
+The rest of this file is addressed to the agent. Everything after this
+paragraph is the hosted recipe unless a step explicitly sends you back to
+the local-observation instructions above.
 
 ## Read this first: what you do and where you stop
 
