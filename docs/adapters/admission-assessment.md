@@ -219,6 +219,29 @@ therefore ends explicitly as `assessment-complete` /
 unmet`, `authorization: blocked`, with `adapter_execution: none` and no
 support implication.
 
+### Static inspection and outstanding proof
+
+On 2026-12-18 we inspected the installed `@earendil-works/pi-coding-agent`
+package (`package.json`: `1.9.0`) and its bundled `docs/rpc.md` and
+`docs/rpc-commands.md`. This particular check was static inspection, not a session or a
+model call. Against `factory_kit/execution/harness.py`, a documented RPC
+operation does not supply a registered capability:
+
+| Contract | Protocol evidence | Missing proof |
+|---|---|---|
+| Start and heartbeat | `prompt` can be handled without starting a run; `get_state` reports session state. | Bind a running attempt to its workspace and detect a stale worker. |
+| Collect and results | `agent_end` can precede retries; `agent_settled` ends automatic continuation. | Validate a structured `WorkerResult` and retrieve it by attempt ID. Settlement alone is not success. |
+| Restart | `switch_session` selects a session. | Recover the same attempt without replay or duplicate work. |
+| Cancellation and cleanup | `abort` requests cancellation. | Confirm termination and clean up only the owned workspace. |
+| Live messaging | `steer` and `follow_up` are protocol commands. | No registered delivery to a bound handle. Live messaging is unsupported in factory-kit. |
+| Missing authentication | No real credential test was run. | Fail closed without leaking credentials or falling back to operator authority. |
+
+No Pi capabilities, including triage, are registered. After
+[admission](../decisions/f13-admission.md) and only within the approved
+scope, demonstrate a local task in an isolated worktree without Hermes,
+Telegram or publish rights. Test the lifecycle, result, restart,
+cancellation and missing-auth cases above before claiming support.
+
 ### Owner and re-entry requirements
 
 Per `docs/adapters/adapter-precondition.md`, re-opening requires every
@@ -252,26 +275,18 @@ python3 tools/probes/adapter_precondition.py \
   --write "$scratch/pi-precondition.json"
 ```
 
-## Owner exception — experimental Pi 1.9.0 only (2026-12-18)
+## Experimental offline lab (Pi 1.9.0)
 
-The owner has explicitly authorized issue #220 **experimental Pi 1.9.0
-development and isolated lifecycle tests only**. This is not F13
-production adoption, not a support commitment and not permission to use
-production credentials, charge-bearing providers, live deployment or a
-second scheduler. The production verdict above remains unchanged:
-`assessment-complete` / `admission-deferred`; the paired precondition is
-`precondition: unmet`, `authorization: blocked`, with
-`adapter_execution: none` for production.
+The [owner decision](../decisions/f13-admission.md) permits evaluation only. The unregistered lab in
+`tools/experimental/pi_worker.py` and `tools/experimental/pi_local.py`
+is not an admitted adapter. Its presence does not authorize live execution,
+production credentials, paid providers, deployment or a second scheduler.
+The production precondition remains unmet and authorization blocked.
 
-The exception covers only these intentionally unregistered experimental
-files outside `factory_kit`: `tools/experimental/pi_worker.py`,
-`tools/experimental/pi_local.py`, the unittest-only fake
-`tests/fixtures/adapters/fake_pi.py` and
-`tests/execution/test_pi_worker.py`. The synthetic protocol task is
-fixed and offline: `local:pi` / `pi-smoke`, an empty remote-free Git
-repository, and the fixed prompt `Return exactly
-{"verdict":"completed"} as JSON.` It carries no issue text or private
-content.
+`tests/execution/test_pi_worker.py` uses `tests/fixtures/adapters/fake_pi.py`
+for a fixed offline task (`local:pi` / `pi-smoke`) in an empty, remote-free
+Git repository. The prompt is `Return exactly {"verdict":"completed"} as JSON.`
+It carries no issue text or private content.
 
 The real lane is designed for an operator-provisioned sterile offline
 runtime directory — never a home, system or host-root tree — with only

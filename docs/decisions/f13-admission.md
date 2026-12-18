@@ -110,28 +110,22 @@ confirmed deferral or rejection is the owner's act._
 cross-checked; no gate waived, no demand fabricated, no adapter code
 executed.
 
-## 2026-12-18 assessment-only supplement — standalone Pi
+## 2026-12-18 — standalone Pi evaluation (#220)
 
-See [Standalone Pi 1.9.0](../adapters/admission-assessment.md#standalone-pi-190).
-Status: assessment-only input for issue #220; **no Pi version is
-supported, no production adapter exists or is registered, and this
-record still carries no owner adoption**. The October codex-cli deferral above is unchanged, and any
-Pi adoption would require a separate explicit owner decision satisfying
-all re-entry conditions.
+[Luong's
+decision](https://github.com/luongnv89/factory-kit/issues/220#issuecomment-7852379121)
+is to continue **evaluation only** of standalone Pi 1.9.0. This is neither the pilot `continue` verdict nor an
+adoption, rejection or confirmation of the earlier deferral. Admission
+remains deferred. No adapter implementation, live execution, support or
+release is authorized.
 
-## 2026-12-18 owner exception — experimental Pi scope only
+The [Pi assessment](../adapters/admission-assessment.md#standalone-pi-190)
+identifies protocol evidence, not a supported version. The pilot, repeated
+use, demand, authority and cost gates above still apply. Only a separate
+scoped owner adoption can authorize implementation and bounded testing.
 
-The owner explicitly authorized issue #220 experimental Pi 1.9.0
-development and isolated lifecycle tests. That authorization is narrow:
-it permits the unregistered offline lab under `tools/experimental/` and
-its unittest-only fake lifecycle evidence. It is **not** an F13
-production adoption. Pi is selected for evaluation only; the exception
-does not satisfy the missing model/skill/auth provenance and does not
-authorize production credentials, charge-bearing providers, deployment,
-registration or task 5.2 implementation.
-
-No real Pi smoke has run on this host because the required namespace
-isolation is unavailable; the only evidence is synthetic offline
-lifecycle testing, including fake-only missing-auth classification. The October deferral, all re-entry conditions and
-the production authorization state (`precondition: unmet`,
-`authorization: blocked`) remain unchanged.
+The unregistered lab under `tools/experimental/` is not a production
+adapter or evidence of adoption. Lifecycle and missing-auth results use
+synthetic offline tests only. No real Pi smoke test ran on this host:
+the required namespace isolation was unavailable. Task 5.2 remains
+blocked.
