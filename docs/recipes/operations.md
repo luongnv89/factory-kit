@@ -134,12 +134,17 @@ unchanged and is reported as a sanitized poll failure.
 
 Authority is fail-closed rather than cached: every authentication,
 conversation transaction guard, reply and response retry re-reads the
-registration store and live manifest. Registration
-removal/upgrade/tombstone/pending policy, a non-ready or
-dispatch-denied row, a changed authority surface, or a changed/unreadable
-manifest denies the command and pauses retries. A valid retry may advance
-the generation only while the latest generation remains bound to the
-startup policy digest.
+registration store and live manifest. The re-read refreshes only
+work-bookkeeping drift written by other handles sharing the store; any
+other divergence from the process's own registration snapshot — a
+generation advance written outside this process, registration
+removal/upgrade/tombstone/pending policy, a non-ready or dispatch-denied
+row, or a changed authority surface — along with a changed or unreadable
+manifest denies the command and pauses retries. Response retries
+re-evaluate that authority before every row, so a revocation taking effect
+mid-drain stops the remaining sends. A valid retry may advance the
+generation only while the latest generation remains bound to the startup
+policy digest.
 
 A definitive response-send failure keeps the legacy bounded retry
 behavior. Before a direct bot response send, the outbox commits a

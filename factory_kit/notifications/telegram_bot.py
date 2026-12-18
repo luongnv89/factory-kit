@@ -24,7 +24,6 @@ import time
 from pathlib import Path
 
 from factory_kit.config import schema
-from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import is_execution_authorized
 from factory_kit.control import ControlService
 from factory_kit.control.conversation import Actor, ConversationService
@@ -236,13 +235,10 @@ class TelegramBot:
 
     def _registration_authorized(self):
         try:
-            current = RegistrationStore(
-                self.control.registrations.path
-            ).get(self.repo_id)
+            current = self.control.registrations.refresh_work(self.repo_id)
         except Exception:
             return False
-        if (current is None
-                or current != self.control.registrations.get(self.repo_id)):
+        if current is None:
             return False
         readiness = current.get("readiness") or {}
         if (readiness.get("verdict") != "ready"
@@ -425,6 +421,7 @@ class TelegramBot:
                 kind="telegram-bot-response",
                 destination_ref=f"telegram:{self.destination_chat}",
                 identity_prefix=f"bot:{self._identity()}:",
+                authorize=self._operator_authorized,
             )
         return {"outcome": "polled", "processed": len(results), "updates": results}
 

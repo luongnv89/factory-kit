@@ -424,6 +424,55 @@ class TestTelegramBot(TelegramBotFixture):
         self.assertEqual(row["attempts"], 1)
         self.assertEqual(self.api.sent, [])
 
+    def test_external_work_drift_refreshes_without_denial(self):
+        self.select(1)
+        fresh = RegistrationStore(self.registrations.path)
+        fresh.record_work(self.repo_id, "ext-work")
+        status = self.poll([message_update(2, "/status")])
+        self.assertEqual(status["updates"][0]["reason"], "answered")
+        self.assertIn(
+            "ext-work", self.registrations.get(self.repo_id)["work"]
+        )
+        paused = self.poll([message_update(3, "/pause")])
+        self.assertEqual(paused["updates"][0]["reason"], "accepted")
+        self.assertIn(
+            "ext-work", self.registrations.get(self.repo_id)["work"]
+        )
+
+        bump = RegistrationStore(self.registrations.path)
+        bump.authorize_generation(
+            self.repo_id, self.eff, authorized_by="actor:external-review"
+        )
+        denied = self.poll([message_update(4, "/status")])
+        self.assertEqual(denied["updates"][0]["outcome"], "ignored")
+        self.assertEqual(denied["updates"][0]["reason"], "unauthorized-sender")
+
+    def test_retry_flush_stops_when_first_send_revokes_registration(self):
+        self.api.send_error = RuntimeError("down")
+        self.select(1)
+        self.poll([message_update(2, "first note")])
+        rows = self.store.notification_rows()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row["state"] == "pending" for row in rows))
+        self.clock[0] += 30
+        self.api.send_error = None
+        fresh = RegistrationStore(self.registrations.path)
+
+        original_send = self.api.send
+
+        def removing_send(dest, text):
+            fresh.begin_removal(self.repo_id, removed_by="luongnv89")
+            return original_send(dest, text)
+
+        self.api.send = removing_send
+        self.api.updates = []
+        self.bot.poll_once(poll_timeout_s=0)
+        rows = self.store.notification_rows()
+        self.assertEqual(
+            sorted(row["state"] for row in rows), ["delivered", "pending"]
+        )
+        self.assertEqual(len(self.api.sent), 1)
+
     def test_independent_generation_bump_blocks_stale_pause(self):
         self.select(1)
         fresh = RegistrationStore(self.registrations.path)

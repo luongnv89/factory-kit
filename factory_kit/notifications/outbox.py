@@ -186,7 +186,7 @@ class NotificationService:
                              now_epoch)
 
     def flush(self, *, now=None, kind=None, destination_ref=None,
-              identity_prefix=None):
+              identity_prefix=None, authorize=None):
         """Drive due pending notifications — the restart-safe drain.
 
         Called on a scheduler tick *and* once after process start: the
@@ -196,7 +196,10 @@ class NotificationService:
         bot responses are stricter: only the owning bot identity may drain
         them, so the default driver flush and another bot sharing a chat
         both skip them. Retries are also skipped while the destination is
-        no longer authorized. Returns the per-row outcomes."""
+        no longer authorized. ``authorize`` is re-evaluated before every
+        attempt and the drain stops at the first refusal, so a revocation
+        triggered by one send never authorizes the next. Returns the
+        per-row outcomes."""
         now_epoch = float(self._now() if now is None else now)
         out = []
         for row in self.store.due_notifications(now_epoch):
@@ -213,6 +216,8 @@ class NotificationService:
             if self._authorize_destination(
                     row["destination_ref"], row.get("work_key")) is not None:
                 continue
+            if authorize is not None and not authorize():
+                break
             out.append(self._attempt(row, now_epoch))
         return out
 
