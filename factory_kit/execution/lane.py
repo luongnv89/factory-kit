@@ -118,7 +118,7 @@ class LaneError(Exception):
 def _iso_to_epoch(ts) -> float:
     try:
         return datetime.fromisoformat(str(ts)).timestamp()
-    except (ValueError, TypeError):
+    except ValueError, TypeError:
         return 0.0
 
 
@@ -163,9 +163,20 @@ class ExecutionLane:
     #: :meth:`_dispatch_gate_stages`).
     DISPATCH_GATE_STAGES = ("triage", "plan", "implement")
 
-    def __init__(self, store, registrations, configs, *, worker,
-                 workspace_root, readings=None, lane_id="main",
-                 now=None, gates=None, remote=None):
+    def __init__(
+        self,
+        store,
+        registrations,
+        configs,
+        *,
+        worker,
+        workspace_root,
+        readings=None,
+        lane_id="main",
+        now=None,
+        gates=None,
+        remote=None,
+    ):
         self.store = store
         self.registrations = registrations
         self.configs = dict(configs)
@@ -178,8 +189,8 @@ class ExecutionLane:
             # Lane-local: approval.gates imports execution.limits, so a
             # module-level import would cycle through this package.
             from ..approval.gates import GateService
-            gates = GateService(store, registrations, self.configs,
-                                now=self._now)
+
+            gates = GateService(store, registrations, self.configs, now=self._now)
         self.gates = gates
         #: ``fn(work, stages, workspace) -> {facts, answers, head_sha,
         #: changed_files, listing_complete}``, installed by the driver.
@@ -192,8 +203,8 @@ class ExecutionLane:
         #: (``claim_check``, ``claim_dispatched``). ``None`` leaves the
         #: claim off.
         self.claims = None
-        self._handles = {}            # attempt_id -> live SessionHandle
-        self._first_dispatch = {}     # work_key -> epoch of first attempt
+        self._handles = {}  # attempt_id -> live SessionHandle
+        self._first_dispatch = {}  # work_key -> epoch of first attempt
         # Optional post-apply hook for steering's service-level
         # invalidation (F09 A3 — preview retirement). The control
         # service installs ``ControlService._steer_post_apply``;
@@ -210,14 +221,14 @@ class ExecutionLane:
     def eligible_work(self):
         """Ready work (:meth:`_ready_work`) that no triage hold keeps
         back (#104), in FIFO order."""
-        return [w for w in self._ready_work()
-                if self._triage_hold(w) is None]
+        return [w for w in self._ready_work() if self._triage_hold(w) is None]
 
     def _triage_hold(self, work):
         """The queue reason a triage ``needs-human`` verdict holds
         ``work`` with, or ``None`` (:func:`_run_flow.triage_hold`)."""
         return _run_flow.triage_hold(
-            self.store, self.configs.get(work["repo_id"]), work)
+            self.store, self.configs.get(work["repo_id"]), work
+        )
 
     def _mark_triage_holds(self, report):
         """Write the hold of every ready row a triage verdict keeps back
@@ -233,12 +244,13 @@ class ExecutionLane:
             if work["state"] == "active":
                 self.store.set_work_state(work_key, "pending")
             queued = self.store.queue_entry(work_key) or {}
-            if queued.get("state") != "queued" or \
-                    queued.get("reason") != reason or \
-                    queued.get("detail") is not None:
+            if (
+                queued.get("state") != "queued"
+                or queued.get("reason") != reason
+                or queued.get("detail") is not None
+            ):
                 self._mark_queued(work_key, "queued", reason=reason)
-            report["held"].append({"work_key": work_key,
-                                   "reason": reason})
+            report["held"].append({"work_key": work_key, "reason": reason})
 
     def _ready_work(self):
         """Ready work in FIFO order: intake-accepted, task association
@@ -261,39 +273,42 @@ class ExecutionLane:
         out = []
         for work in self.store.work_rows():
             if is_local_authority(work.get("authority_key")):
-                continue                # local rows belong to run.local alone
+                continue  # local rows belong to run.local alone
             if work["task_state"] != "bound":
                 continue
-            hold = _run_flow.gate_hold(
-                self.store.queue_entry(work["work_key"]))
+            hold = _run_flow.gate_hold(self.store.queue_entry(work["work_key"]))
             if hold is not None:
-                if hold[0] != "lane" or \
-                        work["state"] not in ("pending", "active") or \
-                        self._gate_waiting(work["work_key"]):
+                if (
+                    hold[0] != "lane"
+                    or work["state"] not in ("pending", "active")
+                    or self._gate_waiting(work["work_key"])
+                ):
                     continue
-            elif work["state"] == "active" and \
-                    self._lane_attempts(work["work_key"]) == 0:
-                pass                    # crashed pre-claim — safe to retry
-            elif work["state"] == "active" and \
-                    self.store.pending_steer(work["work_key"]) is not \
-                    None and \
-                    not self.store.has_active_attempt(
-                        work["work_key"]):
+            elif (
+                work["state"] == "active" and self._lane_attempts(work["work_key"]) == 0
+            ):
+                pass  # crashed pre-claim — safe to retry
+            elif (
+                work["state"] == "active"
+                and self.store.pending_steer(work["work_key"]) is not None
+                and not self.store.has_active_attempt(work["work_key"])
+            ):
                 # F09 crash window: the steer fence committed but the
                 # apply never did — the checkpoint apply is owed.
                 pass
             elif work["state"] != "pending":
                 continue
             reg = self._reg(work["repo_id"])
-            if reg is None or \
-                    work["generation"] != reg["active_generation"]:
+            if reg is None or work["generation"] != reg["active_generation"]:
                 continue
             fence = self.store.fence_state(work["work_key"])
             if fence and fence["fenced"]:
                 continue
-            if self.store.pause_info(work["work_key"])["pause_state"] \
-                    in ("requested", "paused"):
-                continue                # held at a stage boundary (2.7)
+            if self.store.pause_info(work["work_key"])["pause_state"] in (
+                "requested",
+                "paused",
+            ):
+                continue  # held at a stage boundary (2.7)
             out.append(work)
         return out
 
@@ -305,8 +320,9 @@ class ExecutionLane:
 
     def _gate_waiting(self, work_key):
         """Whether a gate request of ``work_key`` awaits a decision."""
-        return any(r["state"] == "awaiting"
-                   for r in self.store.live_gate_requests(work_key))
+        return any(
+            r["state"] == "awaiting" for r in self.store.live_gate_requests(work_key)
+        )
 
     def _dispatch_gate_stages(self, work, plan_skipped=None):
         """The stages whose gates hold ``work``'s dispatch: with the plan
@@ -314,8 +330,7 @@ class ExecutionLane:
         operator override skips the plan for (#92) has no plan boundary,
         so its ``implement`` gates hold the dispatch."""
         if self._work_plan_spec(work, plan_skipped) is not None:
-            return tuple(s for s in self.DISPATCH_GATE_STAGES
-                         if s != "implement")
+            return tuple(s for s in self.DISPATCH_GATE_STAGES if s != "implement")
         return self.DISPATCH_GATE_STAGES
 
     def _gate_hold(self, work, stages, workspace=None, plan=None):
@@ -331,44 +346,46 @@ class ExecutionLane:
         binds every request to that plan."""
         work_key = work["work_key"]
         effective = self.configs.get(work["repo_id"])
-        declared = _config_flow.gates_of(effective) \
-            if effective is not None else {}
+        declared = _config_flow.gates_of(effective) if effective is not None else {}
         if not any(g.get("before") in stages for g in declared.values()):
             return {"outcome": "clear", "applying": [], "waiting": []}
         inputs = {}
         if self.gate_inputs is not None:
             try:
-                inputs = self.gate_inputs(work, tuple(stages),
-                                          workspace) or {}
-            except Exception:           # unknown facts: gates apply
+                inputs = self.gate_inputs(work, tuple(stages), workspace) or {}
+            except Exception:  # unknown facts: gates apply
                 inputs = {}
         if plan is not None:
-            inputs = dict(inputs, plan=plan,
-                          facts=self._plan_facts(inputs.get("facts"),
-                                                 plan))
+            inputs = dict(
+                inputs, plan=plan, facts=self._plan_facts(inputs.get("facts"), plan)
+            )
         out = self.gates.hold(work_key, tuple(stages), **inputs)
         if out["outcome"] == "held":
             reason = _run_flow.gate_hold_reason("lane", out["stage"])
             detail = ",".join(w["request_id"] for w in out["waiting"])
             queued = self.store.queue_entry(work_key) or {}
-            if queued.get("state") != _run_flow.GATE_STATE or \
-                    queued.get("reason") != reason or \
-                    queued.get("detail") != detail:
-                self._mark_queued(work_key, _run_flow.GATE_STATE,
-                                  reason=reason, detail=detail)
+            if (
+                queued.get("state") != _run_flow.GATE_STATE
+                or queued.get("reason") != reason
+                or queued.get("detail") != detail
+            ):
+                self._mark_queued(
+                    work_key, _run_flow.GATE_STATE, reason=reason, detail=detail
+                )
         elif out["outcome"] == "parked":
             fresh = self.store.get_work(work_key)
-            if fresh is not None and \
-                    fresh["state"] in _run_flow.LIVE_STATES:
+            if fresh is not None and fresh["state"] in _run_flow.LIVE_STATES:
                 with self.store.transact() as tx:
-                    tx.set_work_state(work_key, "parked",
-                                      reason=out["reason"])
-                    tx.enqueue_work(work_key, tx.next_seq(),
-                                    state="parked", reason=out["reason"])
-                    tx.record_event("work_parked", work_key=work_key,
-                                    reason=out["reason"],
-                                    detail=f"gate before "
-                                           f"{','.join(stages)}")
+                    tx.set_work_state(work_key, "parked", reason=out["reason"])
+                    tx.enqueue_work(
+                        work_key, tx.next_seq(), state="parked", reason=out["reason"]
+                    )
+                    tx.record_event(
+                        "work_parked",
+                        work_key=work_key,
+                        reason=out["reason"],
+                        detail=f"gate before {','.join(stages)}",
+                    )
         return out
 
     @staticmethod
@@ -377,17 +394,27 @@ class ExecutionLane:
         live plan's file list as the change (#108). A file list the
         matchers cannot read leaves the files unknown, so every paths
         gate applies."""
-        facts = facts if isinstance(facts, _policy_gates.GateFacts) \
+        facts = (
+            facts
+            if isinstance(facts, _policy_gates.GateFacts)
             else _policy_gates.GateFacts()
+        )
         try:
             return dataclasses.replace(
-                facts, changed_files=tuple(plan.get("files") or ()),
-                listing_complete=True, plan_entries=True,
-                changed_file_count=None)
-        except (TypeError, ValueError):
+                facts,
+                changed_files=tuple(plan.get("files") or ()),
+                listing_complete=True,
+                plan_entries=True,
+                changed_file_count=None,
+            )
+        except TypeError, ValueError:
             return dataclasses.replace(
-                facts, changed_files=None, listing_complete=False,
-                plan_entries=True, changed_file_count=None)
+                facts,
+                changed_files=None,
+                listing_complete=False,
+                plan_entries=True,
+                changed_file_count=None,
+            )
 
     def _claim_hold(self, work):
         """Hold or park ``work`` before its first dispatch on the issue
@@ -400,17 +427,20 @@ class ExecutionLane:
         if claim == "unknown":
             return self._plan_hold(work["work_key"], "claim-unknown")
         if claim == "foreign":
-            out = self._block(work, "claimed-elsewhere",
-                              "the claim label is on the issue and the "
-                              "store holds no claim of it",
-                              state="parked")
+            out = self._block(
+                work,
+                "claimed-elsewhere",
+                "the claim label is on the issue and the store holds no claim of it",
+                state="parked",
+            )
             return dict(out, outcome="parked", final="parked")
         return None
 
     def _mark_queued(self, work_key, state, reason=None, detail=None):
         with self.store.transact() as tx:
-            tx.enqueue_work(work_key, tx.next_seq(), state=state,
-                            reason=reason, detail=detail)
+            tx.enqueue_work(
+                work_key, tx.next_seq(), state=state, reason=reason, detail=detail
+            )
 
     # ------------------------------------------------------------------
     # One scheduling pass
@@ -426,38 +456,41 @@ class ExecutionLane:
         before another implementation begins. When the cap stops the
         pass while eligible work remains the outcome is ``limited``
         (the leftover rows stay eligible, never consumed)."""
-        report = {"dispatched": [], "queued": [], "blocked": [],
-                  "completed": [], "parked": [], "paused": [],
-                  "gated": [], "held": []}
-        gated = set()       # held or parked by a gate in this pass
+        report = {
+            "dispatched": [],
+            "queued": [],
+            "blocked": [],
+            "completed": [],
+            "parked": [],
+            "paused": [],
+            "gated": [],
+            "held": [],
+        }
+        gated = set()  # held or parked by a gate in this pass
         # Triage holds first: a held row is never eligible, so it mints
         # no gate request and the occupied-lane rewrite never touches it.
         self._mark_triage_holds(report)
         while True:
-            eligible = [w for w in self.eligible_work()
-                        if w["work_key"] not in gated]
+            eligible = [w for w in self.eligible_work() if w["work_key"] not in gated]
             lane = self.store.lane(self.lane_id)
             occupied = lane["occupied_work"] if lane else None
             if occupied:
                 for work in eligible:
-                    if _run_flow.gate_hold(
-                            self.store.queue_entry(work["work_key"])):
+                    if _run_flow.gate_hold(self.store.queue_entry(work["work_key"])):
                         # A re-admitted gate hold keeps its row: the
                         # review-session hold resumes from it (#100).
                         continue
                     reason = f"lane-occupied:{occupied}"
-                    self._mark_queued(work["work_key"], "queued",
-                                      reason=reason)
+                    self._mark_queued(work["work_key"], "queued", reason=reason)
                     report["queued"].append(
-                        {"work_key": work["work_key"],
-                         "reason": reason})
+                        {"work_key": work["work_key"], "reason": reason}
+                    )
                 report["outcome"] = "occupied"
                 return report
             if not eligible:
                 report["outcome"] = "idle"
                 return report
-            if max_dispatch is not None and \
-                    len(report["dispatched"]) >= max_dispatch:
+            if max_dispatch is not None and len(report["dispatched"]) >= max_dispatch:
                 report["outcome"] = "limited"
                 return report
             work = eligible[0]
@@ -466,41 +499,48 @@ class ExecutionLane:
             # so an override recorded between them can never move the
             # implement gates off both the dispatch and the plan boundary.
             plan_skipped = self._plan_skipped(work)
-            if work["state"] == "pending" or \
-                    self._lane_attempts(work["work_key"]) == 0:
+            if work["state"] == "pending" or self._lane_attempts(work["work_key"]) == 0:
                 claim = self._claim_hold(work)
                 if claim is not None:
                     gated.add(work["work_key"])
                     report[claim["final"]].append(
-                        {"work_key": work["work_key"],
-                         "outcome": claim["outcome"],
-                         "reason": claim["reason"]})
+                        {
+                            "work_key": work["work_key"],
+                            "outcome": claim["outcome"],
+                            "reason": claim["reason"],
+                        }
+                    )
                     continue
                 # Gates before the lane's first stages hold the work
                 # before the lane is acquired: no attempt starts (#100).
                 gate = self._gate_hold(
-                    work, self._dispatch_gate_stages(work, plan_skipped))
+                    work, self._dispatch_gate_stages(work, plan_skipped)
+                )
                 if gate["outcome"] != "clear":
                     gated.add(work["work_key"])
-                    bucket = "parked" if gate["outcome"] == "parked" \
-                        else "gated"
+                    bucket = "parked" if gate["outcome"] == "parked" else "gated"
                     report[bucket].append(
-                        {"work_key": work["work_key"],
-                         "outcome": gate["outcome"],
-                         "reason": gate.get("reason") or
-                         gate.get("stage"),
-                         "waiting": gate.get("waiting") or []})
+                        {
+                            "work_key": work["work_key"],
+                            "outcome": gate["outcome"],
+                            "reason": gate.get("reason") or gate.get("stage"),
+                            "waiting": gate.get("waiting") or [],
+                        }
+                    )
                     continue
             result = self._dispatch(work, plan_skipped=plan_skipped)
             if result.get("final") == "held":
                 gated.add(work["work_key"])
-                report["held"].append({"work_key": work["work_key"],
-                                       "reason": result["reason"]})
+                report["held"].append(
+                    {"work_key": work["work_key"], "reason": result["reason"]}
+                )
                 continue
             report["dispatched"].append(work["work_key"])
-            entry = {"work_key": work["work_key"],
-                     "outcome": result["outcome"],
-                     "reason": result.get("reason")}
+            entry = {
+                "work_key": work["work_key"],
+                "outcome": result["outcome"],
+                "reason": result.get("reason"),
+            }
             if result.get("final") == "gated":
                 entry["waiting"] = result.get("waiting") or []
             report[result.get("final", "completed")].append(entry)
@@ -517,8 +557,9 @@ class ExecutionLane:
         effective = self.configs.get(repo_id)
         reg = self._reg(repo_id)
         if effective is None or reg is None:
-            return self._block(work, "config-unavailable",
-                               "no effective config/registration")
+            return self._block(
+                work, "config-unavailable", "no effective config/registration"
+            )
         # A triage hold re-read before activation (#104): a verdict
         # recorded since the eligibility read still keeps the work back.
         held = self._triage_hold(self.store.get_work(work_key) or work)
@@ -534,13 +575,16 @@ class ExecutionLane:
             if gen["generation"] == reg["active_generation"]:
                 active = gen
         if active is None or work["generation"] != reg["active_generation"]:
-            return self._block(work, "generation-superseded",
-                               "work bound to a superseded generation",
-                               state="parked")
+            return self._block(
+                work,
+                "generation-superseded",
+                "work bound to a superseded generation",
+                state="parked",
+            )
         if work["config_digest"] != active["config_digest"]:
-            return self._block(work, "config-drift",
-                               "bound config digest != active "
-                               "generation digest")
+            return self._block(
+                work, "config-drift", "bound config digest != active generation digest"
+            )
 
         # A3 — the pre-dispatch gate: missing tool, unavailable model,
         # unsupported capability or unsatisfied skill pin blocks
@@ -548,48 +592,56 @@ class ExecutionLane:
         gate = dispatch_gate(effective, readings=self.readings)
         if not gate["dispatchable"]:
             codes = ",".join(b["code"] for b in gate["blockers"])
-            self.store.emit_alert("dispatch-blocked", work_key, "high",
-                                  detail=codes)
-            return self._block(work, f"dispatch-blocked:{codes}",
-                               "pre-dispatch gate",
-                               blockers=gate["blockers"])
+            self.store.emit_alert("dispatch-blocked", work_key, "high", detail=codes)
+            return self._block(
+                work,
+                f"dispatch-blocked:{codes}",
+                "pre-dispatch gate",
+                blockers=gate["blockers"],
+            )
 
         # Registration binding (Task 2.2's record_work) + activation.
         self.registrations.record_work(repo_id, work_key)
         self.store.activate_work(work_key)
-        acq = self.store.acquire_lane(work_key, work["task_id"],
-                                      lane=self.lane_id)
+        acq = self.store.acquire_lane(work_key, work["task_id"], lane=self.lane_id)
         if acq["outcome"] != "acquired":
             # Lost the race — revert the activation so the row is
             # eligible (and visibly queued) rather than stranded
             # 'active' outside the lane.
             self.store.set_work_state(work_key, "pending")
-            self._mark_queued(work_key, "queued",
-                              reason=f"lane-occupied:{acq['occupied_by']}")
-            return {"outcome": "queued",
-                    "reason": f"lane-occupied:{acq['occupied_by']}",
-                    "final": "queued"}
+            self._mark_queued(
+                work_key, "queued", reason=f"lane-occupied:{acq['occupied_by']}"
+            )
+            return {
+                "outcome": "queued",
+                "reason": f"lane-occupied:{acq['occupied_by']}",
+                "final": "queued",
+            }
         # A review-session gate hold (#100) resumes at the review
         # session: the implementation it held after already finished.
         resume_stage = None
         held_at = _run_flow.gate_hold(self.store.queue_entry(work_key))
-        if held_at == ("lane", "review") and self.store.count_attempts(
-                work_key, role="implementation") > 0:
+        if (
+            held_at == ("lane", "review")
+            and self.store.count_attempts(work_key, role="implementation") > 0
+        ):
             resume_stage = "review"
-        elif held_at == ("lane", "implement") and \
-                self._work_plan_spec(work, plan_skipped) is not None:
+        elif (
+            held_at == ("lane", "implement")
+            and self._work_plan_spec(work, plan_skipped) is not None
+        ):
             # A plan-boundary hold (#108) resumes at the implementation
             # it held, even past a later recorded pause stage.
             resume_stage = "implementation"
         self._mark_queued(work_key, "dispatched")
 
         limits = _limits.LaneLimits.from_effective(effective)
-        workspace = os.path.join(self.workspace_root,
-                                 _workspace_name(work_key))
+        workspace = os.path.join(self.workspace_root, _workspace_name(work_key))
         os.makedirs(workspace, exist_ok=True)
         acceptance_ref = (
             f"{work['authority_key']}#{work['issue']}"
-            f"/criteria@{(work['context_fingerprint'] or '')[:12]}")
+            f"/criteria@{(work['context_fingerprint'] or '')[:12]}"
+        )
         dispatch_base = {
             "work_key": work_key,
             "task_id": work["task_id"],
@@ -609,40 +661,47 @@ class ExecutionLane:
         # the steer granted ride the attempt row, so "the replacement
         # received the revised criteria and the remaining budgets" is
         # per-attempt auditable, not an inference.
-        applied_steer = self.store.latest_steer(
-            work_key, state="applied")
-        if applied_steer is not None and \
-                applied_steer["criteria_fingerprint"] == \
-                work["context_fingerprint"]:
-            budgets = json.loads(applied_steer["budgets"]) \
-                if applied_steer["budgets"] else {}
+        applied_steer = self.store.latest_steer(work_key, state="applied")
+        if (
+            applied_steer is not None
+            and applied_steer["criteria_fingerprint"] == work["context_fingerprint"]
+        ):
+            budgets = (
+                json.loads(applied_steer["budgets"]) if applied_steer["budgets"] else {}
+            )
             dispatch_base["limits"] = {
                 **dispatch_base["limits"],
-                "steer": {"steer_id": applied_steer["steer_id"],
-                          "revision": applied_steer["revision"],
-                          "remaining": budgets.get("remaining")}}
+                "steer": {
+                    "steer_id": applied_steer["steer_id"],
+                    "revision": applied_steer["revision"],
+                    "remaining": budgets.get("remaining"),
+                },
+            }
         try:
             if self.claims is not None:
                 self.claims.claim_dispatched(work_key)
-            outcome = self._run_sessions(work, dispatch_base, limits,
-                                         start_stage=resume_stage,
-                                         plan_skipped=plan_skipped)
+            outcome = self._run_sessions(
+                work,
+                dispatch_base,
+                limits,
+                start_stage=resume_stage,
+                plan_skipped=plan_skipped,
+            )
         except Exception as exc:
             # A failed/ambiguous durable write must raise (store
             # contract) — but the work is parked and the failure is
             # visible first, so the exception never strands it inside
             # the lane.
-            self.store.emit_alert("lane-error", work_key, "high",
-                                  detail=type(exc).__name__)
-            self.store.set_work_state(work_key, "parked",
-                                      reason=f"lane-error:"
-                                             f"{type(exc).__name__}")
-            self._mark_queued(work_key, "parked",
-                              reason="lane-error")
+            self.store.emit_alert(
+                "lane-error", work_key, "high", detail=type(exc).__name__
+            )
+            self.store.set_work_state(
+                work_key, "parked", reason=f"lane-error:{type(exc).__name__}"
+            )
+            self._mark_queued(work_key, "parked", reason="lane-error")
             raise
         finally:
-            self.store.release_lane(self.lane_id,
-                                    expected_work=work_key)
+            self.store.release_lane(self.lane_id, expected_work=work_key)
         return outcome
 
     # -- the sequential session pair --------------------------------------
@@ -652,17 +711,19 @@ class ExecutionLane:
         return _limits.budget_status(
             measured_active_s=measured,
             unknown_usage=unknown,
-            attempts_used=self.store.count_attempts(
-                work_key, role="implementation"),
+            attempts_used=self.store.count_attempts(work_key, role="implementation"),
             wall_elapsed_s=self._now() - self._wall_start(work_key),
-            limits=limits)
+            limits=limits,
+        )
 
     def _wall_start(self, work_key):
         """The wall clock anchored to the *earliest durable attempt
         start* — a restart mid-run can never gift the task fresh wall
         hours (A4's 24h bound is per task, not per process)."""
-        starts = [_iso_to_epoch(r["started"]) for r in
-                  self.store.attempt_record_rows(work_key)]
+        starts = [
+            _iso_to_epoch(r["started"])
+            for r in self.store.attempt_record_rows(work_key)
+        ]
         if starts:
             return min(starts)
         return self._first_dispatch.get(work_key, self._now())
@@ -672,16 +733,20 @@ class ExecutionLane:
         # single-warning contract structural, and per-budget identity
         # keeps each crossing's detail intact.
         for name in status["warnings"]:
-            self.store.emit_alert("budget", f"{work_key}:{name}",
-                                  "medium", detail=f"{name}>=80%")
+            self.store.emit_alert(
+                "budget", f"{work_key}:{name}", "medium", detail=f"{name}>=80%"
+            )
         if status["usage_unknown"]:
-            self.store.emit_alert("budget", work_key, "low",
-                                  detail="usage unknown — measured "
-                                         "totals are a floor, not "
-                                         "the whole spend")
+            self.store.emit_alert(
+                "budget",
+                work_key,
+                "low",
+                detail="usage unknown — measured "
+                "totals are a floor, not "
+                "the whole spend",
+            )
 
-    def _run_sessions(self, work, base, limits, start_stage=None,
-                      plan_skipped=None):
+    def _run_sessions(self, work, base, limits, start_stage=None, plan_skipped=None):
         """[plan →] implementation → review, sequentially, with at most
         ``limits.implementation_attempts`` implementation attempts —
         the default 2 is *initial + one fix* (A2/A4). Every attempt is a
@@ -695,20 +760,22 @@ class ExecutionLane:
         # restart can never resume *earlier* than the stage the pause
         # committed at (Task 2.7 A2).
         pause = self.store.pause_info(work_key)
-        stage = (pause["paused_stage"] or "implementation") \
-            if pause["pause_state"] == "resumed" else "implementation"
+        stage = (
+            (pause["paused_stage"] or "implementation")
+            if pause["pause_state"] == "resumed"
+            else "implementation"
+        )
         if start_stage is not None:
             stage = start_stage
         plan_spec = self._work_plan_spec(work, plan_skipped)
         if plan_spec is None:
             if stage == _plan.PLAN_ROLE:
-                stage = "implementation"    # the stage was turned off
+                stage = "implementation"  # the stage was turned off
         else:
             if stage == "implementation":
                 stage = _plan.PLAN_ROLE
             # A dispatch resuming at review still briefs the live plan.
-            live = self.store.live_plan(work_key,
-                                        generation=work["generation"])
+            live = self.store.live_plan(work_key, generation=work["generation"])
             if live is not None and live.get("plan") is not None:
                 base = dict(base, plan=live["plan"])
         plan_binding = None
@@ -737,22 +804,33 @@ class ExecutionLane:
                     # to ``pending``.
                     fence = tx.fence_state(work_key)
                     if fence is not None and fence["fenced"]:
-                        return {"outcome": "fenced",
-                                "reason": fence["fence_reason"],
-                                "final": "parked"}
-                    tx.set_pause(work_key, "paused", stage=stage,
-                                 detail="pause took effect at stage "
-                                        "boundary")
-                    tx.set_work_state(work_key, "pending",
-                                      reason="paused")
-                    tx.enqueue_work(work_key, tx.next_seq(),
-                                    state="paused",
-                                    reason="pause-boundary")
-                    tx.record_event("work_paused", work_key=work_key,
-                                    reason="pause-boundary",
-                                    detail=f"stage={stage}")
-                return {"outcome": "paused", "reason": "pause-boundary",
-                        "final": "paused", "stage": stage}
+                        return {
+                            "outcome": "fenced",
+                            "reason": fence["fence_reason"],
+                            "final": "parked",
+                        }
+                    tx.set_pause(
+                        work_key,
+                        "paused",
+                        stage=stage,
+                        detail="pause took effect at stage boundary",
+                    )
+                    tx.set_work_state(work_key, "pending", reason="paused")
+                    tx.enqueue_work(
+                        work_key, tx.next_seq(), state="paused", reason="pause-boundary"
+                    )
+                    tx.record_event(
+                        "work_paused",
+                        work_key=work_key,
+                        reason="pause-boundary",
+                        detail=f"stage={stage}",
+                    )
+                return {
+                    "outcome": "paused",
+                    "reason": "pause-boundary",
+                    "final": "paused",
+                    "stage": stage,
+                }
             # F09 checkpoint gate (Task 4.1): a recorded-but-unapplied
             # scope change commits here — the stage boundary IS the
             # supported checkpoint. The apply fences any live attempt
@@ -766,12 +844,13 @@ class ExecutionLane:
             if steer is not None:
                 applied = self._apply_pending_steer(work, steer, stage)
                 if applied["outcome"] == "parked":
-                    return {"outcome": "parked",
-                            "reason": applied["reason"],
-                            "final": "parked"}
+                    return {
+                        "outcome": "parked",
+                        "reason": applied["reason"],
+                        "final": "parked",
+                    }
                 if applied["outcome"] == "applied":
-                    work, base = self._steered_dispatch(
-                        work_key, base, applied)
+                    work, base = self._steered_dispatch(work_key, base, applied)
                     if plan_spec is not None:
                         # The steer retired the live plan (#106): the
                         # replacement is planned again before it
@@ -786,64 +865,71 @@ class ExecutionLane:
             # single alert per budget identity).
             if status["warnings"] or status["usage_unknown"]:
                 self._warn_budget(work_key, status)
-            if stage in ("implementation", _plan.PLAN_ROLE) and \
-                    status["attempts_used"] >= \
-                    limits.implementation_attempts:
-                self.store.emit_alert("budget", work_key, "high",
-                                      detail="attempts-exhausted")
+            if (
+                stage in ("implementation", _plan.PLAN_ROLE)
+                and status["attempts_used"] >= limits.implementation_attempts
+            ):
+                self.store.emit_alert(
+                    "budget", work_key, "high", detail="attempts-exhausted"
+                )
                 return self._finish(
-                    work_key, "parked", "attempts-exhausted",
-                    final="parked", detail=self._open_detail(work))
+                    work_key,
+                    "parked",
+                    "attempts-exhausted",
+                    final="parked",
+                    detail=self._open_detail(work),
+                )
             if status["status"] == "exhausted":
-                reason = "budget-exhausted:" + ",".join(
-                    status["exceeded"])
-                self.store.emit_alert("budget", work_key, "high",
-                                      detail=reason)
-                return self._finish(work_key, "parked", reason,
-                                    final="parked")
+                reason = "budget-exhausted:" + ",".join(status["exceeded"])
+                self.store.emit_alert("budget", work_key, "high", detail=reason)
+                return self._finish(work_key, "parked", reason, final="parked")
 
             if stage == "review":
                 # The session boundary (#100): a declared gate before
                 # review holds the work before the review session starts.
                 # The work stays active and the lane is released; it is
                 # re-admitted at this stage once the gate is decided.
-                gate = self._gate_hold(work, ("review",),
-                                       workspace=base["workspace"])
+                gate = self._gate_hold(work, ("review",), workspace=base["workspace"])
                 if gate["outcome"] == "held":
-                    return {"outcome": "awaiting-gate",
-                            "reason": _run_flow.gate_hold_reason(
-                                "lane", gate["stage"]),
-                            "waiting": gate.get("waiting") or [],
-                            "final": "gated"}
+                    return {
+                        "outcome": "awaiting-gate",
+                        "reason": _run_flow.gate_hold_reason("lane", gate["stage"]),
+                        "waiting": gate.get("waiting") or [],
+                        "final": "gated",
+                    }
                 if gate["outcome"] != "clear":
-                    return {"outcome": "parked",
-                            "reason": gate.get("reason"),
-                            "final": "parked"}
+                    return {
+                        "outcome": "parked",
+                        "reason": gate.get("reason"),
+                        "final": "parked",
+                    }
             if stage == "implementation" and plan_spec is not None:
                 # The plan boundary (#108): every implementation attempt
                 # needs a live plan for this generation and the gates
                 # before implement satisfied for that plan. An edit or a
                 # steer that retired the plan sends the stage back to
                 # plan, so a grant for another plan is never spent.
-                live = self.store.live_plan(
-                    work_key, generation=work["generation"])
+                live = self.store.live_plan(work_key, generation=work["generation"])
                 if live is None or live.get("plan") is None:
                     base = {k: v for k, v in base.items() if k != "plan"}
                     stage = _plan.PLAN_ROLE
                     continue
-                gate = self._gate_hold(work, ("implement",),
-                                       workspace=base["workspace"],
-                                       plan=live)
+                gate = self._gate_hold(
+                    work, ("implement",), workspace=base["workspace"], plan=live
+                )
                 if gate["outcome"] == "held":
-                    return {"outcome": "awaiting-gate",
-                            "reason": _run_flow.gate_hold_reason(
-                                "lane", gate["stage"]),
-                            "waiting": gate.get("waiting") or [],
-                            "final": "gated"}
+                    return {
+                        "outcome": "awaiting-gate",
+                        "reason": _run_flow.gate_hold_reason("lane", gate["stage"]),
+                        "waiting": gate.get("waiting") or [],
+                        "final": "gated",
+                    }
                 if gate["outcome"] != "clear":
-                    return {"outcome": "parked",
-                            "reason": gate.get("reason"),
-                            "final": "parked"}
+                    return {
+                        "outcome": "parked",
+                        "reason": gate.get("reason"),
+                        "final": "parked",
+                    }
                 base = dict(base, plan=live["plan"])
             attempt_base, attempt_kw = base, {}
             if stage == _plan.PLAN_ROLE:
@@ -857,48 +943,59 @@ class ExecutionLane:
                     stage = "implementation"
                     continue
                 plan_binding = ready["binding"]
-                attempt_base = {k: v for k, v in base.items()
-                                if k != "plan"}
-                attempt_kw = {"runtime_role": plan_spec.get("role"),
-                              "skill": plan_spec.get("skill") or
-                              _plan.PLAN_SKILL}
+                attempt_base = {k: v for k, v in base.items() if k != "plan"}
+                attempt_kw = {
+                    "runtime_role": plan_spec.get("role"),
+                    "skill": plan_spec.get("skill") or _plan.PLAN_SKILL,
+                }
             if stage == "implementation":
                 # The skipped stages are passed: an operator override
                 # (#92) is used once implementation starts.
-                _override.consume(self.store,
-                                  self.configs.get(work["repo_id"]),
-                                  work_key)
+                _override.consume(
+                    self.store, self.configs.get(work["repo_id"]), work_key
+                )
             if stage in ("implementation", "review"):
                 brief = self._findings_brief(work)
                 if brief:
                     attempt_base = dict(attempt_base, findings=brief)
-            result = self._run_attempt(work_key, attempt_base, stage,
-                                       limits, **attempt_kw)
-            if stage == _plan.PLAN_ROLE and \
-                    result["outcome"] == "blocked" and \
-                    str(result["reason"]).startswith(
-                        ("worker-start:", "worker-collect:")):
+            result = self._run_attempt(
+                work_key, attempt_base, stage, limits, **attempt_kw
+            )
+            if (
+                stage == _plan.PLAN_ROLE
+                and result["outcome"] == "blocked"
+                and str(result["reason"]).startswith(
+                    ("worker-start:", "worker-collect:")
+                )
+            ):
                 # The planning session never ran or never reported: an
                 # enumerated park, never the transport's free text.
-                return self._finish(work_key, "parked", "plan-failed",
-                                    final="parked")
+                return self._finish(work_key, "parked", "plan-failed", final="parked")
             if result["outcome"] == "blocked":
-                if str(result["reason"]).startswith("claim-work-") \
-                        and (self.store.pending_steer(work_key) or
-                             self.store.latest_steer(work_key)) \
-                        is not None:
+                if (
+                    str(result["reason"]).startswith("claim-work-")
+                    and (
+                        self.store.pending_steer(work_key)
+                        or self.store.latest_steer(work_key)
+                    )
+                    is not None
+                ):
                     # The scope apply re-queued the work between this
                     # pass's gate read and the durable claim — the
                     # revision owns the next dispatch; a generic
                     # 'blocked' finish would strand the applied
                     # change (F09 A2/A5).
-                    steer = self.store.pending_steer(work_key) or \
-                        self.store.latest_steer(work_key)
-                    return {"outcome": "steered",
-                            "reason": f"steer:{steer['steer_id']}",
-                            "final": "queued"}
-                return self._finish(work_key, "blocked",
-                                    result["reason"], final="blocked")
+                    steer = self.store.pending_steer(
+                        work_key
+                    ) or self.store.latest_steer(work_key)
+                    return {
+                        "outcome": "steered",
+                        "reason": f"steer:{steer['steer_id']}",
+                        "final": "queued",
+                    }
+                return self._finish(
+                    work_key, "blocked", result["reason"], final="blocked"
+                )
             if result["outcome"] == "fenced":
                 fence = self.store.fence_state(work_key)
                 if fence is None or not fence["fenced"]:
@@ -909,32 +1006,37 @@ class ExecutionLane:
                     # change like a cancellation). The work re-queues
                     # under the revised criteria; the replacement
                     # re-runs the fenced stage.
-                    steer = self.store.pending_steer(work_key) or \
-                        self.store.latest_steer(work_key)
+                    steer = self.store.pending_steer(
+                        work_key
+                    ) or self.store.latest_steer(work_key)
                     if steer is not None and steer["state"] == "parked":
                         # The checkpoint parked the change (A5) — the
                         # park is already the terminal state; never
                         # overwrite it with a generic quarantine.
-                        return {"outcome": "parked",
-                                "reason": steer["reason"],
-                                "final": "parked"}
-                    if steer is not None and steer["state"] in (
-                            "pending", "applied"):
+                        return {
+                            "outcome": "parked",
+                            "reason": steer["reason"],
+                            "final": "parked",
+                        }
+                    if steer is not None and steer["state"] in ("pending", "applied"):
                         if steer["state"] == "pending":
-                            applied = self._apply_pending_steer(
-                                work, steer, stage)
+                            applied = self._apply_pending_steer(work, steer, stage)
                             if applied["outcome"] == "parked":
-                                return {"outcome": "parked",
-                                        "reason": applied["reason"],
-                                        "final": "parked"}
-                        return {"outcome": "steered",
-                                "reason": f"steer:{steer['steer_id']}",
-                                "final": "queued"}
+                                return {
+                                    "outcome": "parked",
+                                    "reason": applied["reason"],
+                                    "final": "parked",
+                                }
+                        return {
+                            "outcome": "steered",
+                            "reason": f"steer:{steer['steer_id']}",
+                            "final": "queued",
+                        }
                     # No fence, no steer, still fenced — an orphan
                     # ledger kill: quarantine honestly.
-                    return self._finish(work_key, "quarantined",
-                                        "attempt-fenced",
-                                        final="parked")
+                    return self._finish(
+                        work_key, "quarantined", "attempt-fenced", final="parked"
+                    )
                 # Heartbeat sweep or cancel fenced mid-attempt — the
                 # fence resolver already owns the terminal state. A
                 # cancel-fence with confirmed termination lands the
@@ -943,22 +1045,20 @@ class ExecutionLane:
                 term = fence.get("termination")
                 reason = fence.get("fence_reason") or "fenced"
                 if str(reason).startswith("cancel"):
-                    state = ("canceled" if term == "confirmed"
-                             else "quarantined")
+                    state = "canceled" if term == "confirmed" else "quarantined"
                 else:
-                    state = "quarantined" if term in (None, "pending",
-                                                      "quarantined") \
+                    state = (
+                        "quarantined"
+                        if term in (None, "pending", "quarantined")
                         else "parked"
-                return self._finish(work_key, state, reason,
-                                    final="parked")
+                    )
+                return self._finish(work_key, state, reason, final="parked")
             verdict = result["verdict"]
 
             if stage == _plan.PLAN_ROLE:
                 if verdict != "completed":
-                    reason = "plan-blocked" if verdict == "blocked" \
-                        else "plan-failed"
-                    return self._finish(work_key, "parked", reason,
-                                        final="parked")
+                    reason = "plan-blocked" if verdict == "blocked" else "plan-failed"
+                    return self._finish(work_key, "parked", reason, final="parked")
                 committed = self._commit_plan(work, result, plan_binding)
                 if "final" in committed:
                     return committed
@@ -967,9 +1067,9 @@ class ExecutionLane:
                 continue
             if stage == "implementation":
                 if verdict in ("failed", "blocked"):
-                    return self._finish(work_key, "parked",
-                                        f"implementation-{verdict}",
-                                        final="parked")
+                    return self._finish(
+                        work_key, "parked", f"implementation-{verdict}", final="parked"
+                    )
                 if not self._settle_fix(work, result):
                     # A rejected disposition set spends the attempt and
                     # is never reviewed: the next round (or the
@@ -982,24 +1082,28 @@ class ExecutionLane:
             settled = self._settle_review(work, result)
             if settled is not None:
                 return settled
-            if verdict == "changes-requested" and \
-                    self.store.count_attempts(
-                        work_key, role="implementation") < \
-                    limits.implementation_attempts:
+            if (
+                verdict == "changes-requested"
+                and self.store.count_attempts(work_key, role="implementation")
+                < limits.implementation_attempts
+            ):
                 stage = "implementation"
                 continue
-            if verdict in ("completed", "approved",
-                           "changes-requested"):
+            if verdict in ("completed", "approved", "changes-requested"):
                 if verdict != "changes-requested":
                     blocking = self.store.open_findings(
-                        work_key, work["generation"], blocking=True)
+                        work_key, work["generation"], blocking=True
+                    )
                     if blocking:
                         # An approving review with a critical or major
                         # finding it did not resolve never hands off.
                         return self._finish(
-                            work_key, "parked", "open-blocking-findings",
+                            work_key,
+                            "parked",
+                            "open-blocking-findings",
                             final="parked",
-                            detail=self._open_detail(work))
+                            detail=self._open_detail(work),
+                        )
                     # Review approval is a stage boundary, not a
                     # terminal state: the publication broker, preview
                     # and approval services authorize only *active*
@@ -1007,46 +1111,56 @@ class ExecutionLane:
                     # ``reviewed`` and the driver owns every stage
                     # after it. The work row stays ``active`` until
                     # the merge lands (or a later stage parks it).
-                    self.store.set_work_state(
-                        work_key, "active", reason="reviewed")
-                    self._mark_queued(work_key, "reviewed",
-                                      reason="reviewed")
+                    self.store.set_work_state(work_key, "active", reason="reviewed")
+                    self._mark_queued(work_key, "reviewed", reason="reviewed")
                     self.store.record_event(
-                        "lane_finished", work_key=work_key,
-                        reason="reviewed", detail="state=active")
-                    return {"outcome": "reviewed",
-                            "reason": "reviewed",
-                            "final": "completed"}
-                return self._finish(work_key, "parked",
-                                    "attempts-exhausted",
-                                    final="parked",
-                                    detail=self._open_detail(work))
-            return self._finish(work_key, "parked",
-                                f"review-{verdict}", final="parked")
+                        "lane_finished",
+                        work_key=work_key,
+                        reason="reviewed",
+                        detail="state=active",
+                    )
+                    return {
+                        "outcome": "reviewed",
+                        "reason": "reviewed",
+                        "final": "completed",
+                    }
+                return self._finish(
+                    work_key,
+                    "parked",
+                    "attempts-exhausted",
+                    final="parked",
+                    detail=self._open_detail(work),
+                )
+            return self._finish(work_key, "parked", f"review-{verdict}", final="parked")
 
     # -- structured review findings (#84) -------------------------------------
 
     def _findings_brief(self, work):
         """The open findings a fix or re-review brief carries, read from
         the durable store (never from a worker's memory)."""
-        rows = self.store.open_findings(work["work_key"],
-                                        work["generation"])
-        return tuple({"id": r["finding_id"], "severity": r["severity"],
-                      "category": r["category"], "path": r["path"],
-                      "line": r["line"], "evidence": r["evidence"],
-                      "status": r["status"],
-                      "disposition": r["disposition"],
-                      "commit": r["disposition_commit"],
-                      "test": r["disposition_test"],
-                      "reason": r["disposition_reason"]} for r in rows)
+        rows = self.store.open_findings(work["work_key"], work["generation"])
+        return tuple(
+            {
+                "id": r["finding_id"],
+                "severity": r["severity"],
+                "category": r["category"],
+                "path": r["path"],
+                "line": r["line"],
+                "evidence": r["evidence"],
+                "status": r["status"],
+                "disposition": r["disposition"],
+                "commit": r["disposition_commit"],
+                "test": r["disposition_test"],
+                "reason": r["disposition_reason"],
+            }
+            for r in rows
+        )
 
     def _open_detail(self, work):
         """A park's explanation: the open findings by id, severity and
         location, or ``None`` when nothing is open."""
-        rows = self.store.open_findings(work["work_key"],
-                                        work["generation"])
-        return f"open findings: {_findings.summarize(rows)}" \
-            if rows else None
+        rows = self.store.open_findings(work["work_key"], work["generation"])
+        return f"open findings: {_findings.summarize(rows)}" if rows else None
 
     def _settle_fix(self, work, result):
         """Validate a finished implementation attempt's dispositions
@@ -1059,17 +1173,23 @@ class ExecutionLane:
             return True
         try:
             fix = _findings.parse_fix(
-                result.get("metadata"),
-                {r["finding_id"] for r in open_rows})
+                result.get("metadata"), {r["finding_id"] for r in open_rows}
+            )
         except _findings.FindingsError as exc:
             self.store.reject_dispositions(
-                work_key, attempt_id=result["attempt_id"],
-                reason=exc.reason, field=exc.field)
+                work_key,
+                attempt_id=result["attempt_id"],
+                reason=exc.reason,
+                field=exc.field,
+            )
             return False
         self.store.dispose_findings(
-            work_key, generation=generation,
-            attempt_id=result["attempt_id"], head_sha=fix["head_sha"],
-            dispositions=fix["dispositions"])
+            work_key,
+            generation=generation,
+            attempt_id=result["attempt_id"],
+            head_sha=fix["head_sha"],
+            dispositions=fix["dispositions"],
+        )
         return True
 
     def _settle_review(self, work, result):
@@ -1078,8 +1198,7 @@ class ExecutionLane:
         ``None``. A re-review after a fix must have read the fix head."""
         work_key, generation = work["work_key"], work["generation"]
         verdict = result["verdict"]
-        if verdict not in ("approved", "completed", "changes-requested",
-                           "rejected"):
+        if verdict not in ("approved", "completed", "changes-requested", "rejected"):
             # A failed or blocked review reported nothing to settle: it
             # parks review-<verdict>, never a head or findings mismatch.
             return None
@@ -1088,46 +1207,65 @@ class ExecutionLane:
             report = _findings.parse_review(result.get("metadata"), verdict)
         except _findings.FindingsError as exc:
             if verdict == "rejected":
-                return None     # parks review-rejected either way
-            return self._finish(work_key, "parked",
-                                f"review-findings-invalid:{exc.reason}",
-                                final="parked")
+                return None  # parks review-rejected either way
+            return self._finish(
+                work_key,
+                "parked",
+                f"review-findings-invalid:{exc.reason}",
+                final="parked",
+            )
         if verdict == "rejected":
             if report["findings"]:
                 self.store.record_review_round(
-                    work_key, generation=generation,
+                    work_key,
+                    generation=generation,
                     attempt_id=result["attempt_id"],
                     head_sha=report["reviewed_sha"],
-                    findings=report["findings"])
+                    findings=report["findings"],
+                )
             return None
-        fix_heads = {r["fix_sha"] for r in open_rows
-                     if r["status"] == "disposed"}
+        fix_heads = {r["fix_sha"] for r in open_rows if r["status"] == "disposed"}
         if fix_heads and report["reviewed_sha"] not in fix_heads:
             return self._finish(
-                work_key, "parked", "review-head-mismatch", final="parked",
+                work_key,
+                "parked",
+                "review-head-mismatch",
+                final="parked",
                 detail=f"reviewed {report['reviewed_sha']} but the fix "
-                       f"head is {sorted(fix_heads)[0]}")
+                f"head is {sorted(fix_heads)[0]}",
+            )
         open_ids = {r["finding_id"] for r in open_rows}
         if any(fid not in open_ids for fid in report["resolved"]):
             return self._finish(
-                work_key, "parked", "review-findings-invalid:unknown-finding",
-                final="parked")
+                work_key,
+                "parked",
+                "review-findings-invalid:unknown-finding",
+                final="parked",
+            )
         if report["findings"] or report["resolved"] or fix_heads:
             self.store.record_review_round(
-                work_key, generation=generation,
+                work_key,
+                generation=generation,
                 attempt_id=result["attempt_id"],
                 head_sha=report["reviewed_sha"],
-                findings=report["findings"], resolved=report["resolved"])
-        if verdict == "changes-requested" and \
-                not self.store.open_findings(work_key, generation):
+                findings=report["findings"],
+                resolved=report["resolved"],
+            )
+        if verdict == "changes-requested" and not self.store.open_findings(
+            work_key, generation
+        ):
             # Changes requested with nothing left open is not a report.
             return self._finish(
-                work_key, "parked", "review-findings-invalid:empty-section",
-                final="parked")
+                work_key,
+                "parked",
+                "review-findings-invalid:empty-section",
+                final="parked",
+            )
         return None
 
-    def _run_attempt(self, work_key, base, role, limits, *,
-                     runtime_role=None, skill=None):
+    def _run_attempt(
+        self, work_key, base, role, limits, *, runtime_role=None, skill=None
+    ):
         """One role session: durable claim → worker start → collect →
         durable finish. The worker cannot commit — its verdict is a
         candidate recorded through ``accept_result`` before the attempt
@@ -1146,23 +1284,30 @@ class ExecutionLane:
             attempt_id = f"{base['task_id']}-a{n:02d}"
         model = self._role_model(base["work_key"], runtime_role or role)
         ctx = DispatchContext(
-            attempt_id=attempt_id, role=role,
-            session_id=new_session_id(), model=model,
-            runtime_role=runtime_role, skill=skill, **base)
+            attempt_id=attempt_id,
+            role=role,
+            session_id=new_session_id(),
+            model=model,
+            runtime_role=runtime_role,
+            skill=skill,
+            **base,
+        )
         started_epoch = self._now()
         begun = self.claim_attempt(ctx, started_epoch)
         if begun["outcome"] != "active":
-            return {"outcome": "blocked",
-                    "reason": f"claim-{begun['reason']}"}
+            return {"outcome": "blocked", "reason": f"claim-{begun['reason']}"}
         try:
             handle = self.worker.start(ctx)
         except WorkerError as exc:
             self.store.finish_execution_attempt(
-                attempt_id, verdict="failed", outcome="failed",
-                active_seconds=None, usage=None,
-                duration_s=self._now() - started_epoch)
-            return {"outcome": "blocked",
-                    "reason": f"worker-start:{exc}"}
+                attempt_id,
+                verdict="failed",
+                outcome="failed",
+                active_seconds=None,
+                usage=None,
+                duration_s=self._now() - started_epoch,
+            )
+            return {"outcome": "blocked", "reason": f"worker-start:{exc}"}
         self._handles[attempt_id] = handle
         try:
             result = self.worker.collect(handle)
@@ -1178,12 +1323,15 @@ class ExecutionLane:
         # returned normally (A6 late output).
         if result is not None:
             accepted = self.store.accept_result(
-                f"{attempt_id}-result", attempt_id,
-                detail=result.verdict)
+                f"{attempt_id}-result", attempt_id, detail=result.verdict
+            )
             if not accepted["accepted"]:
                 self.store.emit_alert(
-                    "fenced-result", work_key, "high",
-                    detail=f"{attempt_id}: {accepted['reason']}")
+                    "fenced-result",
+                    work_key,
+                    "high",
+                    detail=f"{attempt_id}: {accepted['reason']}",
+                )
                 # ``collect`` returned — the process provably exited,
                 # so the durable record closes here: without the end
                 # marker later termination scans read it as still
@@ -1192,28 +1340,44 @@ class ExecutionLane:
                 # consumption — a denied result still spent seconds
                 # the remaining budgets must retain (A2).
                 self.store.end_attempt_record(
-                    attempt_id, outcome="fenced",
+                    attempt_id,
+                    outcome="fenced",
                     verdict=result.verdict,
                     duration_s=self._now() - started_epoch,
                     active_seconds=result.active_seconds,
-                    usage=result.usage)
-                return {"outcome": "fenced",
-                        "reason": accepted["reason"],
-                        "verdict": result.verdict}
+                    usage=result.usage,
+                )
+                return {
+                    "outcome": "fenced",
+                    "reason": accepted["reason"],
+                    "verdict": result.verdict,
+                }
         duration = self._now() - started_epoch
         if result is None:
             self.store.finish_execution_attempt(
-                attempt_id, verdict="failed", outcome="failed",
-                active_seconds=None, usage=None, duration_s=duration)
-            return {"outcome": "blocked",
-                    "reason": f"worker-collect:{collect_error}"}
+                attempt_id,
+                verdict="failed",
+                outcome="failed",
+                active_seconds=None,
+                usage=None,
+                duration_s=duration,
+            )
+            return {"outcome": "blocked", "reason": f"worker-collect:{collect_error}"}
         self.store.finish_execution_attempt(
-            attempt_id, verdict=result.verdict, outcome="completed",
-            active_seconds=result.active_seconds, usage=result.usage,
-            duration_s=duration)
-        return {"outcome": "completed", "verdict": result.verdict,
-                "detail": result.detail, "attempt_id": attempt_id,
-                "metadata": result.metadata}
+            attempt_id,
+            verdict=result.verdict,
+            outcome="completed",
+            active_seconds=result.active_seconds,
+            usage=result.usage,
+            duration_s=duration,
+        )
+        return {
+            "outcome": "completed",
+            "verdict": result.verdict,
+            "detail": result.detail,
+            "attempt_id": attempt_id,
+            "metadata": result.metadata,
+        }
 
     def claim_attempt(self, ctx, started_epoch):
         """Durably claim ``ctx``'s attempt and write its §6.4 record.
@@ -1223,21 +1387,28 @@ class ExecutionLane:
         commits, and a claimed attempt is never relaunched.
         """
         return self.store.begin_execution_attempt(
-            ctx.work_key, attempt_id=ctx.attempt_id, role=ctx.role,
-            task_id=ctx.task_id, generation=ctx.generation,
-            session_id=ctx.session_id, runtime=ctx.runtime,
+            ctx.work_key,
+            attempt_id=ctx.attempt_id,
+            role=ctx.role,
+            task_id=ctx.task_id,
+            generation=ctx.generation,
+            session_id=ctx.session_id,
+            runtime=ctx.runtime,
             model=ctx.model,
             skills=json.dumps(ctx.skills, sort_keys=True),
             config_digest=ctx.config_digest,
-            policy_digest=ctx.policy_digest, workspace=ctx.workspace,
+            policy_digest=ctx.policy_digest,
+            workspace=ctx.workspace,
             limits=json.dumps(ctx.limits, sort_keys=True),
-            now_epoch=started_epoch)
+            now_epoch=started_epoch,
+        )
 
     def _role_model(self, work_key, role):
         work = self.store.get_work(work_key)
         effective = self.configs.get(work["repo_id"]) if work else None
-        return ((effective or {}).get("runtime", {})
-                .get("roles", {}).get(role, {}) or {}).get("model")
+        return (
+            (effective or {}).get("runtime", {}).get("roles", {}).get(role, {}) or {}
+        ).get("model")
 
     # -- the plan stage (#107) ------------------------------------------------
 
@@ -1246,11 +1417,11 @@ class ExecutionLane:
         """The plan stage's effective settings when ``effective``'s flow
         runs it, else ``None`` (the default: no plan attempt, no
         comment, no remote call)."""
-        if effective is None or \
-                _plan.PLAN_ROLE not in _config_flow.sequence(effective):
+        if effective is None or _plan.PLAN_ROLE not in _config_flow.sequence(effective):
             return None
-        return (_config_flow.flow_of(effective).get("stages") or {}) \
-            .get(_plan.PLAN_ROLE) or {}
+        return (_config_flow.flow_of(effective).get("stages") or {}).get(
+            _plan.PLAN_ROLE
+        ) or {}
 
     def _plan_skipped(self, work):
         """Whether an operator's flow override skips the plan stage for
@@ -1258,7 +1429,8 @@ class ExecutionLane:
         :func:`factory_kit.run.override.skips`)."""
         effective = self.configs.get(work["repo_id"])
         return self._plan_spec(effective) is not None and _override.skips(
-            self.store, effective, work["work_key"], _plan.PLAN_ROLE)
+            self.store, effective, work["work_key"], _plan.PLAN_ROLE
+        )
 
     def _work_plan_spec(self, work, plan_skipped=None):
         """:meth:`_plan_spec` for one work: ``None`` also when an
@@ -1290,21 +1462,18 @@ class ExecutionLane:
         when a planning session must run, or a terminal/held outcome
         (with ``final``)."""
         work_key = work["work_key"]
-        if self.remote is None or self.plan_binding is None or \
-                not spec.get("role"):
-            self.store.emit_alert("plan", work_key, "high",
-                                  detail="plan-unavailable")
-            return self._finish(work_key, "parked", "plan-unavailable",
-                                final="parked")
+        if self.remote is None or self.plan_binding is None or not spec.get("role"):
+            self.store.emit_alert("plan", work_key, "high", detail="plan-unavailable")
+            return self._finish(work_key, "parked", "plan-unavailable", final="parked")
         try:
             binding = self.plan_binding(work)
-        except Exception:               # unreadable issue: retry later
+        except Exception:  # unreadable issue: retry later
             binding = None
         if not isinstance(binding, str) or not binding:
             return self._plan_hold(work_key, "plan-binding-pending")
-        live = self.store.live_plan(work_key,
-                                    generation=work["generation"],
-                                    binding_fingerprint=binding)
+        live = self.store.live_plan(
+            work_key, generation=work["generation"], binding_fingerprint=binding
+        )
         if live is None or live.get("plan") is None:
             return {"binding": binding}
         if live.get("comment_id") is None:
@@ -1321,14 +1490,18 @@ class ExecutionLane:
         try:
             plan = _plan.plan_from_metadata(result.get("metadata"))
         except _plan.PlanError as exc:
-            return self._finish(work_key, "parked",
-                                f"plan-invalid:{exc.reason}",
-                                final="parked")
+            return self._finish(
+                work_key, "parked", f"plan-invalid:{exc.reason}", final="parked"
+            )
         recorded = self.store.record_plan(
-            f"plan-{result['attempt_id']}", work_key=work_key,
-            generation=work["generation"], binding_fingerprint=binding,
-            plan_digest=_plan.plan_digest(plan), files=list(plan.files),
-            plan=plan.as_dict())
+            f"plan-{result['attempt_id']}",
+            work_key=work_key,
+            generation=work["generation"],
+            binding_fingerprint=binding,
+            plan_digest=_plan.plan_digest(plan),
+            files=list(plan.files),
+            plan=plan.as_dict(),
+        )
         live = recorded["plan"]
         if live.get("comment_id") is None:
             posted = self._post_plan_comment(work, live)
@@ -1344,6 +1517,7 @@ class ExecutionLane:
         remote failure holds the work for the next pass: the plan stays
         recorded and is not made again."""
         from ..publication.remote import RemoteError  # lane-local import
+
         work_key = work["work_key"]
         body = _plan.render_plan_comment(_plan.parse_plan(live["plan"]))
         hint = None
@@ -1352,7 +1526,8 @@ class ExecutionLane:
                 hint = row["comment_id"]
         try:
             out = self.remote.upsert_issue_comment(
-                work["issue"], _plan.PLAN_MARKER, body, comment_id=hint)
+                work["issue"], _plan.PLAN_MARKER, body, comment_id=hint
+            )
         except RemoteError:
             return self._plan_hold(work_key, "plan-comment-pending")
         comment_id = (out or {}).get("id")
@@ -1360,11 +1535,15 @@ class ExecutionLane:
             return self._plan_hold(work_key, "plan-comment-pending")
         self.store.set_plan_comment(live["plan_id"], str(comment_id))
         self.store.record_typed_event(
-            "plan_comment_upserted", work_key=work_key,
-            properties={"plan_id": live["plan_id"],
-                        "plan_digest": live["plan_digest"],
-                        "comment_id": str(comment_id),
-                        "outcome": out.get("outcome")})
+            "plan_comment_upserted",
+            work_key=work_key,
+            properties={
+                "plan_id": live["plan_id"],
+                "plan_digest": live["plan_digest"],
+                "comment_id": str(comment_id),
+                "outcome": out.get("outcome"),
+            },
+        )
         return {"comment_id": str(comment_id)}
 
     def _plan_hold(self, work_key, reason):
@@ -1376,39 +1555,51 @@ class ExecutionLane:
         with self.store.transact() as tx:
             fence = tx.fence_state(work_key)
             if fence is not None and fence["fenced"]:
-                return {"outcome": "fenced",
-                        "reason": fence["fence_reason"],
-                        "final": "parked"}
+                return {
+                    "outcome": "fenced",
+                    "reason": fence["fence_reason"],
+                    "final": "parked",
+                }
             tx.set_work_state(work_key, "pending", reason=reason)
-            tx.enqueue_work(work_key, tx.next_seq(), state="queued",
-                            reason=reason)
+            tx.enqueue_work(work_key, tx.next_seq(), state="queued", reason=reason)
         return {"outcome": "held", "reason": reason, "final": "held"}
 
     # -- terminal bookkeeping -------------------------------------------------
 
     def _finish(self, work_key, state, reason, *, final, detail=None):
         self.store.set_work_state(work_key, state, reason=reason)
-        self._mark_queued(work_key,
-                          "done" if state == "completed" else "parked",
-                          reason=reason, detail=detail)
-        self.store.record_event("lane_finished", work_key=work_key,
-                                reason=reason,
-                                detail=f"state={state}" +
-                                (f"; {detail}" if detail else ""))
+        self._mark_queued(
+            work_key,
+            "done" if state == "completed" else "parked",
+            reason=reason,
+            detail=detail,
+        )
+        self.store.record_event(
+            "lane_finished",
+            work_key=work_key,
+            reason=reason,
+            detail=f"state={state}" + (f"; {detail}" if detail else ""),
+        )
         return {"outcome": state, "reason": reason, "final": final}
 
-    def _block(self, work, reason, detail, blockers=None,
-               state="blocked"):
+    def _block(self, work, reason, detail, blockers=None, state="blocked"):
         work_key = work["work_key"]
         self.store.set_work_state(work_key, state, reason=reason)
         self._mark_queued(
-            work_key, "blocked" if state == "blocked" else "parked",
-            reason=reason)
-        self.store.record_event("dispatch_blocked", work_key=work_key,
-                                reason=reason,
-                                detail=json.dumps(blockers or detail))
-        return {"outcome": "blocked", "reason": reason,
-                "final": "blocked", "blockers": blockers or []}
+            work_key, "blocked" if state == "blocked" else "parked", reason=reason
+        )
+        self.store.record_event(
+            "dispatch_blocked",
+            work_key=work_key,
+            reason=reason,
+            detail=json.dumps(blockers or detail),
+        )
+        return {
+            "outcome": "blocked",
+            "reason": reason,
+            "final": "blocked",
+            "blockers": blockers or [],
+        }
 
     # ------------------------------------------------------------------
     # Heartbeat + fencing (A6)
@@ -1436,53 +1627,53 @@ class ExecutionLane:
         (60s default — §7.3). The fence commits *before* termination is
         initiated; uncertain termination quarantines the work and keeps
         replacement ineligible (A6)."""
-        timeout_s = (self._limits_now().heartbeat_timeout_s
-                     if timeout_s is None else timeout_s)
+        timeout_s = (
+            self._limits_now().heartbeat_timeout_s if timeout_s is None else timeout_s
+        )
         fenced = []
-        for stale in self.store.stale_active_attempts(
-                timeout_s, self._now()):
+        for stale in self.store.stale_active_attempts(timeout_s, self._now()):
             work_key = stale["work_key"]
             work = self.store.get_work(work_key)
-            if work is None or is_local_authority(
-                    work.get("authority_key")):
+            if work is None or is_local_authority(work.get("authority_key")):
                 continue
-            self.store.fence_work(work_key, "heartbeat-lost",
-                                  work["generation"])
+            self.store.fence_work(work_key, "heartbeat-lost", work["generation"])
             handle = self._handles.pop(stale["attempt_id"], None)
             termination = "uncertain"
             if handle is not None:
                 termination = self.worker.terminate(handle)
             if termination == "confirmed":
-                self.store.resolve_fence(work_key, "confirmed",
-                                         "termination confirmed")
-                self.store.set_work_state(work_key, "parked",
-                                          reason="heartbeat-lost")
-                self._mark_queued(work_key, "parked",
-                                  reason="heartbeat-lost")
+                self.store.resolve_fence(work_key, "confirmed", "termination confirmed")
+                self.store.set_work_state(work_key, "parked", reason="heartbeat-lost")
+                self._mark_queued(work_key, "parked", reason="heartbeat-lost")
             else:
                 self.store.resolve_fence(
-                    work_key, "quarantined",
-                    "termination unconfirmed — process/descendant "
-                    "state uncertain")
+                    work_key,
+                    "quarantined",
+                    "termination unconfirmed — process/descendant state uncertain",
+                )
                 self.store.set_work_state(
-                    work_key, "quarantined",
-                    reason="termination-uncertain")
-                self._mark_queued(work_key, "parked",
-                                  reason="termination-uncertain")
-            self.store.release_lane(self.lane_id,
-                                    expected_work=work_key)
-            self.store.emit_alert("heartbeat", work_key, "high",
-                                  detail=f"attempt "
-                                         f"{stale['attempt_id']} missed "
-                                         f">{timeout_s:.0f}s")
-            fenced.append({"work_key": work_key,
-                           "attempt_id": stale["attempt_id"],
-                           "termination": termination})
-        return {"fenced": fenced,
-                "lane_recovered": self._recover_lane(timeout_s)}
+                    work_key, "quarantined", reason="termination-uncertain"
+                )
+                self._mark_queued(work_key, "parked", reason="termination-uncertain")
+            self.store.release_lane(self.lane_id, expected_work=work_key)
+            self.store.emit_alert(
+                "heartbeat",
+                work_key,
+                "high",
+                detail=f"attempt {stale['attempt_id']} missed >{timeout_s:.0f}s",
+            )
+            fenced.append(
+                {
+                    "work_key": work_key,
+                    "attempt_id": stale["attempt_id"],
+                    "termination": termination,
+                }
+            )
+        return {"fenced": fenced, "lane_recovered": self._recover_lane(timeout_s)}
 
-    def terminate_work(self, work_key, *, reason="cancel",
-                       deadline_s=30.0):
+    def terminate_work(
+        self, work_key, *, reason="cancel", deadline_s=30.0, expected_attempts=()
+    ):
         """Terminate every live worker/descendant of ``work_key`` —
         called *after* the generation fence already committed (the
         control service writes its command record and the fence in one
@@ -1503,8 +1694,7 @@ class ExecutionLane:
             return {"outcome": "denied", "reason": "unknown-work"}
         fence = self.store.fence_state(work_key)
         if fence is None or not fence["fenced"]:
-            self.store.fence_work(work_key, reason,
-                                  work["generation"])
+            self.store.fence_work(work_key, reason, work["generation"])
         # Terminate every live handle owned by this work's attempts —
         # the fence already ended their ledger rows ``fenced``, so
         # liveness truth comes from the handle map + the durable
@@ -1512,61 +1702,64 @@ class ExecutionLane:
         # handle AND no durable end was live when fenced (its process
         # may still run on the runtime side) — that is uncertain, never
         # silently confirmed.
-        records = {r["attempt_id"]: r for r in
-                   self.store.attempt_record_rows(work_key)}
+        records = {r["attempt_id"]: r for r in self.store.attempt_record_rows(work_key)}
         outcomes = []
-        for attempt_id in sorted(records):
+        for attempt_id in sorted(set(records).union(expected_attempts)):
             handle = self._handles.pop(attempt_id, None)
             if handle is None:
-                ended = records[attempt_id].get("ended")
-                outcomes.append({
-                    "attempt_id": attempt_id,
-                    "termination": "confirmed" if ended else
-                    "uncertain"})
+                ended = records.get(attempt_id, {}).get("ended")
+                outcomes.append(
+                    {
+                        "attempt_id": attempt_id,
+                        "termination": "confirmed" if ended else "uncertain",
+                    }
+                )
                 continue
             if self._now() > deadline:
-                outcomes.append({"attempt_id": attempt_id,
-                                 "termination": "uncertain"})
+                outcomes.append({"attempt_id": attempt_id, "termination": "uncertain"})
                 continue
             try:
                 outcome = self.worker.terminate(handle)
             except WorkerError:
                 outcome = "uncertain"
-            outcomes.append({"attempt_id": attempt_id,
-                             "termination": outcome})
-        uncertain = [o for o in outcomes
-                     if o["termination"] != "confirmed"]
+            outcomes.append({"attempt_id": attempt_id, "termination": outcome})
+        uncertain = [o for o in outcomes if o["termination"] != "confirmed"]
         if uncertain:
             self.store.resolve_fence(
-                work_key, "quarantined",
+                work_key,
+                "quarantined",
                 "termination unconfirmed inside deadline — "
-                "process/descendant state uncertain")
-            self.store.set_work_state(work_key, "quarantined",
-                                      reason="termination-uncertain")
-            self._mark_queued(work_key, "parked",
-                              reason="termination-uncertain")
+                "process/descendant state uncertain",
+            )
+            self.store.set_work_state(
+                work_key, "quarantined", reason="termination-uncertain"
+            )
+            self._mark_queued(work_key, "parked", reason="termination-uncertain")
             self.store.emit_alert(
-                "termination-uncertain", work_key, "high",
+                "termination-uncertain",
+                work_key,
+                "high",
                 detail=f"{len(uncertain)} attempt(s) did not confirm "
-                       f"exit inside {deadline_s:.0f}s")
+                f"exit inside {deadline_s:.0f}s",
+            )
         else:
-            self.store.resolve_fence(work_key, "confirmed",
-                                     "worker+descendants exited")
-            self.store.set_work_state(work_key, "canceled",
-                                      reason=reason)
-            self._mark_queued(work_key, "done",
-                              reason=reason)
+            self.store.resolve_fence(work_key, "confirmed", "worker+descendants exited")
+            self.store.set_work_state(work_key, "canceled", reason=reason)
+            self._mark_queued(work_key, "done", reason=reason)
         self.store.release_lane(self.lane_id, expected_work=work_key)
         self.store.record_event(
-            "work_terminated", work_key=work_key, reason=reason,
-            detail=json.dumps(outcomes, sort_keys=True))
-        return {"outcome": "terminated",
-                "termination": "quarantined" if uncertain
-                else "confirmed",
-                "attempts": outcomes}
+            "work_terminated",
+            work_key=work_key,
+            reason=reason,
+            detail=json.dumps(outcomes, sort_keys=True),
+        )
+        return {
+            "outcome": "terminated",
+            "termination": "quarantined" if uncertain else "confirmed",
+            "attempts": outcomes,
+        }
 
-    def steer_terminate(self, work_key, *, reason="steer",
-                        deadline_s=30.0):
+    def steer_terminate(self, work_key, *, reason="steer", deadline_s=30.0):
         """Terminate every live handle of ``work_key``'s unfinished
         attempts — called *after* the steering checkpoint fence
         committed (the pending revision row and the attempt fences
@@ -1582,20 +1775,18 @@ class ExecutionLane:
         generation survives; only the attempt's authority ends.
         """
         deadline = self._now() + float(deadline_s)
-        records = {r["attempt_id"]: r for r in
-                   self.store.attempt_record_rows(work_key)}
+        records = {r["attempt_id"]: r for r in self.store.attempt_record_rows(work_key)}
         outcomes = []
         for attempt_id in sorted(records):
             if records[attempt_id].get("ended"):
-                continue            # finished pre-fence — not live
+                continue  # finished pre-fence — not live
             handle = self._handles.pop(attempt_id, None)
             if handle is None or self._now() > deadline:
                 # Live when fenced but no handle to terminate through
                 # (crashed dispatch) or out of deadline — the
                 # runtime-side process may still run: uncertain,
                 # never silently confirmed (A5).
-                outcomes.append({"attempt_id": attempt_id,
-                                 "termination": "uncertain"})
+                outcomes.append({"attempt_id": attempt_id, "termination": "uncertain"})
                 continue
             try:
                 outcome = self.worker.terminate(handle)
@@ -1608,28 +1799,33 @@ class ExecutionLane:
                 # of a live-looking unfinished row (A5). The ledger row
                 # already ended ``fenced``, so
                 # ``finish_execution_attempt`` can never close it.
-                started = _iso_to_epoch(
-                    records[attempt_id].get("started"))
+                started = _iso_to_epoch(records[attempt_id].get("started"))
                 self.store.end_attempt_record(
-                    attempt_id, outcome="terminated",
-                    duration_s=max(0.0, self._now() - started)
-                    if started else None)
-            outcomes.append({"attempt_id": attempt_id,
-                             "termination": outcome})
-        uncertain = [o for o in outcomes
-                     if o["termination"] != "confirmed"]
+                    attempt_id,
+                    outcome="terminated",
+                    duration_s=max(0.0, self._now() - started) if started else None,
+                )
+            outcomes.append({"attempt_id": attempt_id, "termination": outcome})
+        uncertain = [o for o in outcomes if o["termination"] != "confirmed"]
         if uncertain:
             self.store.emit_alert(
-                "steer-terminate-uncertain", work_key, "high",
+                "steer-terminate-uncertain",
+                work_key,
+                "high",
                 detail=f"{len(uncertain)} attempt(s) did not confirm "
-                       f"exit inside {deadline_s:.0f}s")
+                f"exit inside {deadline_s:.0f}s",
+            )
         self.store.record_event(
-            "steer_terminated", work_key=work_key, reason=reason,
-            detail=json.dumps(outcomes, sort_keys=True))
-        return {"outcome": "terminated",
-                "termination": "quarantined" if uncertain
-                else "confirmed",
-                "attempts": outcomes}
+            "steer_terminated",
+            work_key=work_key,
+            reason=reason,
+            detail=json.dumps(outcomes, sort_keys=True),
+        )
+        return {
+            "outcome": "terminated",
+            "termination": "quarantined" if uncertain else "confirmed",
+            "attempts": outcomes,
+        }
 
     def _apply_pending_steer(self, work, steer, stage):
         """Commit a recorded-but-unapplied scope change at this stage
@@ -1642,39 +1838,50 @@ class ExecutionLane:
         Every unfinished attempt must confirm exit before the
         replacement's authority issues; uncertainty parks with the
         durable reason — authority never overlaps."""
-        from ..control import steering   # lane-local: avoids the
+        from ..control import steering  # lane-local: avoids the
+
         # control→execution import cycle (control/__init__ imports the
         # service, which imports this lane)
         work_key = work["work_key"]
-        term = self.steer_terminate(
-            work_key, reason=f"steer:{steer['steer_id']}")
+        term = self.steer_terminate(work_key, reason=f"steer:{steer['steer_id']}")
         effective = self.configs.get(work["repo_id"]) or {}
         with self.store.transact() as tx:
             fresh = tx.get_steer(steer["steer_id"])
             if fresh is None:
-                return {"outcome": "missing",
-                        "steer_id": steer["steer_id"],
-                        "revision": steer["revision"]}
+                return {
+                    "outcome": "missing",
+                    "steer_id": steer["steer_id"],
+                    "revision": steer["revision"],
+                }
             if fresh["state"] != "pending":
                 # The control path applied (or parked) it between the
                 # gate read and this commit — converge on the durable
                 # row; one accepted change total (A1).
-                budgets = json.loads(fresh["budgets"]) \
-                    if fresh["budgets"] else {}
-                return {"outcome": fresh["state"],
-                        "steer_id": fresh["steer_id"],
-                        "revision": fresh["revision"],
-                        "remaining": budgets.get("remaining")}
+                budgets = json.loads(fresh["budgets"]) if fresh["budgets"] else {}
+                return {
+                    "outcome": fresh["state"],
+                    "steer_id": fresh["steer_id"],
+                    "revision": fresh["revision"],
+                    "remaining": budgets.get("remaining"),
+                }
             if term["termination"] != "confirmed":
                 return steering.park_tx(
-                    tx, self.store, fresh, work_key,
-                    reason="steer-termination-uncertain")
+                    tx,
+                    self.store,
+                    fresh,
+                    work_key,
+                    reason="steer-termination-uncertain",
+                )
             applied = steering.apply_tx(
-                tx, self.store, fresh,
-                tx.get_work(work_key) or work, stage=stage,
-                effective=effective, now=self._now())
-        if applied["outcome"] == "applied" and \
-                self.steer_post_apply is not None:
+                tx,
+                self.store,
+                fresh,
+                tx.get_work(work_key) or work,
+                stage=stage,
+                effective=effective,
+                now=self._now(),
+            )
+        if applied["outcome"] == "applied" and self.steer_post_apply is not None:
             self.steer_post_apply(work_key)
         return applied
 
@@ -1689,12 +1896,16 @@ class ExecutionLane:
         base = dict(base)
         base["acceptance_ref"] = (
             f"{work['authority_key']}#{work['issue']}"
-            f"/criteria@{(work['context_fingerprint'] or '')[:12]}")
+            f"/criteria@{(work['context_fingerprint'] or '')[:12]}"
+        )
         base["limits"] = {
             **base["limits"],
-            "steer": {"steer_id": applied["steer_id"],
-                      "revision": applied["revision"],
-                      "remaining": applied.get("remaining")}}
+            "steer": {
+                "steer_id": applied["steer_id"],
+                "revision": applied["revision"],
+                "remaining": applied.get("remaining"),
+            },
+        }
         return work, base
 
     def _recover_lane(self, timeout_s):
@@ -1708,18 +1919,20 @@ class ExecutionLane:
         work_key = lane["occupied_work"]
         work = self.store.get_work(work_key)
         if work is None:
-            self.store.release_lane(self.lane_id,
-                                    expected_work=work_key)
+            self.store.release_lane(self.lane_id, expected_work=work_key)
             return work_key
         if is_local_authority(work.get("authority_key")):
-            return None             # run.local owns this occupant
-        active = [r for r in self.store.attempt_rows()
-                  if r["work_key"] == work_key and r["state"] == "active"]
+            return None  # run.local owns this occupant
+        active = [
+            r
+            for r in self.store.attempt_rows()
+            if r["work_key"] == work_key and r["state"] == "active"
+        ]
         if active:
-            return None                 # liveness sweep owns it
+            return None  # liveness sweep owns it
         occupied_since = _iso_to_epoch(lane["occupied_since"])
         if self._now() - occupied_since < timeout_s:
-            return None                 # inside the grace window
+            return None  # inside the grace window
         if work["state"] == "active":
             if self.store.pending_steer(work_key) is not None:
                 # F09 crash window — the steer checkpoint owns the
@@ -1728,21 +1941,21 @@ class ExecutionLane:
                 # generic lane-recovery park would strand the
                 # recorded revision ``pending`` forever.
                 self.store.set_work_state(work_key, "pending")
-                self._mark_queued(work_key, "queued",
-                                  reason="lane-recovered-steer")
+                self._mark_queued(work_key, "queued", reason="lane-recovered-steer")
             elif self._lane_attempts(work_key) == 0:
                 self.store.set_work_state(work_key, "pending")
-                self._mark_queued(work_key, "queued",
-                                  reason="lane-recovered")
+                self._mark_queued(work_key, "queued", reason="lane-recovered")
             else:
                 self.store.set_work_state(
-                    work_key, "parked",
-                    reason="lane-recovered-incomplete")
-                self._mark_queued(work_key, "parked",
-                                  reason="lane-recovered-incomplete")
+                    work_key, "parked", reason="lane-recovered-incomplete"
+                )
+                self._mark_queued(
+                    work_key, "parked", reason="lane-recovered-incomplete"
+                )
         self.store.release_lane(self.lane_id, expected_work=work_key)
-        self.store.record_event("lane_recovered", work_key=work_key,
-                                reason="occupant-stale")
+        self.store.record_event(
+            "lane_recovered", work_key=work_key, reason="occupant-stale"
+        )
         return work_key
 
     def _limits_now(self):
@@ -1761,17 +1974,16 @@ class ExecutionLane:
         """Durable candidate-result intake. Accepted only for a live
         (active, unfenced) attempt; every rejection is durable evidence
         and fires the deduplicated high-severity fenced-result alert."""
-        out = self.store.accept_result(result_id, attempt_id,
-                                       detail=detail)
+        out = self.store.accept_result(result_id, attempt_id, detail=detail)
         if not out["accepted"]:
             work_key = None
             for rec in self.store.attempt_record_rows():
                 if rec["attempt_id"] == attempt_id:
                     work_key = rec["work_key"]
                     break
-            self.store.emit_alert("fenced-result",
-                                  work_key or attempt_id, "high",
-                                  detail=out["reason"])
+            self.store.emit_alert(
+                "fenced-result", work_key or attempt_id, "high", detail=out["reason"]
+            )
         return out
 
     # ------------------------------------------------------------------
@@ -1802,36 +2014,46 @@ class ExecutionLane:
         :meth:`request_retry`, attributed to its allowlisted spelling."""
         # Lazy: approval imports execution.
         from ..approval.service import _GITHUB_LOGIN_RE, operator_permit
+
         login = str(login or "").strip()
         if not _GITHUB_LOGIN_RE.match(login):
             return self._deny_retry(repo_id, issue, "no-actor", None)
         effective = self.configs.get(repo_id)
         denied = operator_permit(effective, login, verified_login)
         if denied is not None:
-            return self._deny_retry(repo_id, issue, denied,
-                                    f"github:{login}")
+            return self._deny_retry(repo_id, issue, denied, f"github:{login}")
         allowlisted = next(
-            str(a) for a in effective["authorization"]["github_actors"]
-            if str(a).lower() == login.lower())
+            str(a)
+            for a in effective["authorization"]["github_actors"]
+            if str(a).lower() == login.lower()
+        )
         return self.request_retry(repo_id, issue, authorized_by=allowlisted)
 
     def _deny_retry(self, repo_id, issue, reason, actor_ref):
         reg = self._reg(repo_id)
-        priors = [w for w in self.store.work_rows()
-                  if reg is not None
-                  and w["authority_key"] == reg["authority_key"]
-                  and w["issue"] == int(issue)]
+        priors = [
+            w
+            for w in self.store.work_rows()
+            if reg is not None
+            and w["authority_key"] == reg["authority_key"]
+            and w["issue"] == int(issue)
+        ]
         if priors:
             latest = max(priors, key=lambda w: w["generation"])
             self.store.record_typed_event(
                 "retry_denied",
-                properties={"issue": int(issue), "reason": reason,
-                            "actor_ref": actor_ref},
-                work_key=latest["work_key"])
+                properties={
+                    "issue": int(issue),
+                    "reason": reason,
+                    "actor_ref": actor_ref,
+                },
+                work_key=latest["work_key"],
+            )
         return {"outcome": "denied", "reason": reason}
 
-    def request_retry(self, repo_id, issue, *, authorized_by,
-                      new_effective=None):
+    def request_retry(
+        self, repo_id, issue, *, authorized_by, new_effective=None, target_guard=None
+    ):
         """An explicit, attributable operator retry.
 
         Requires the prior generation fenced with termination
@@ -1850,73 +2072,99 @@ class ExecutionLane:
         # issue — any generation. No prior row means no intake-authorized
         # work exists to retry: minting one would bypass the intake
         # gates entirely, so it is denied outright.
-        priors = [w for w in self.store.work_rows()
-                  if w["authority_key"] == authority and
-                  w["issue"] == int(issue)]
+        priors = [
+            w
+            for w in self.store.work_rows()
+            if w["authority_key"] == authority and w["issue"] == int(issue)
+        ]
         priors.sort(key=lambda w: w["generation"])
         if not priors:
             return {"outcome": "denied", "reason": "unknown-work"}
         old = priors[-1]
         old_key = old["work_key"]
         fence = self.store.fence_state(old_key)
-        if old["state"] == "active" and \
-                not (fence and fence["fenced"]):
-            return {"outcome": "denied",
-                    "reason": "prior-generation-active",
-                    "work_key": old_key}
-        if fence is not None and \
-                not self.store.replacement_eligible(old_key):
-            return {"outcome": "denied",
-                    "reason": "termination-uncertain",
-                    "work_key": old_key}
-        if old["state"] == "pending" and \
-                old["generation"] == cur_gen:
+        if old["state"] == "active" and not (fence and fence["fenced"]):
+            return {
+                "outcome": "denied",
+                "reason": "prior-generation-active",
+                "work_key": old_key,
+            }
+        if fence is not None and not self.store.replacement_eligible(old_key):
+            return {
+                "outcome": "denied",
+                "reason": "termination-uncertain",
+                "work_key": old_key,
+            }
+        if old["state"] == "pending" and old["generation"] == cur_gen:
             return {"outcome": "already-queued", "work_key": old_key}
         effective = new_effective or self.configs.get(repo_id)
         if effective is None:
             raise LaneError(f"no effective config for {repo_id!r}")
-        advanced = self.registrations.authorize_generation(
-            repo_id, effective, authorized_by=authorized_by)
-        new_gen = advanced["generation"]
-        new_key = work_key_for(authority, issue, new_gen)
+
+        # Preserve the unguarded operator API's RegistrationError contract:
+        # transact wraps exceptions in IntakeStoreError. Only snapshot-bound
+        # requests need generation issuance inside the target check's lock.
+        def authorize():
+            return self.registrations.authorize_generation(
+                repo_id, effective, authorized_by=authorized_by
+            )
+
+        advanced = None if target_guard else authorize()
         with self.store.transact() as tx:
+            if target_guard:
+                if not target_guard(tx, old_key):
+                    return {"outcome": "denied", "reason": "stale-target"}
+                advanced = authorize()
+            new_gen = advanced["generation"]
+            new_key = work_key_for(authority, issue, new_gen)
             if tx.get_work(new_key) is None:
                 seq = tx.next_seq()
                 task_id = f"fk-task-{seq:06d}"
                 prior = self.store.get_work(old_key) or {}
                 tx.insert_work(
-                    new_key, authority, repo_id, issue, new_gen,
-                    task_id, "pending",
+                    new_key,
+                    authority,
+                    repo_id,
+                    issue,
+                    new_gen,
+                    task_id,
+                    "pending",
                     prior.get("context_fingerprint"),
                     prior.get("issue_revision"),
-                    json.dumps({"actor": authorized_by,
-                                "via": "operator-retry",
-                                "policy_digest":
-                                    _schema.policy_digest(effective),
-                                "supersedes": cur_gen},
-                               sort_keys=True),
+                    json.dumps(
+                        {
+                            "actor": authorized_by,
+                            "via": "operator-retry",
+                            "policy_digest": _schema.policy_digest(effective),
+                            "supersedes": cur_gen,
+                        },
+                        sort_keys=True,
+                    ),
                     _schema.effective_digest(effective),
                     _schema.policy_digest(effective),
-                    content_fingerprint=prior.get("content_fingerprint"))
+                    content_fingerprint=prior.get("content_fingerprint"),
+                )
                 tx.bind_task(new_key, task_id)
-                tx.enqueue_work(new_key, seq, state="queued",
-                                reason="retry-authorized")
+                tx.enqueue_work(new_key, seq, state="queued", reason="retry-authorized")
                 tx.record_event(
-                    "generation_retried", work_key=new_key,
+                    "generation_retried",
+                    work_key=new_key,
                     config_digest=_schema.effective_digest(effective),
-                    detail=f"authorized_by={authorized_by} "
-                           f"supersedes=g{cur_gen}")
+                    detail=f"authorized_by={authorized_by} supersedes=g{cur_gen}",
+                )
         self.registrations.record_work(repo_id, new_key)
-        return {"outcome": "retry-authorized",
-                "work_key": new_key, "generation": new_gen,
-                "authorized_by": authorized_by}
+        return {
+            "outcome": "retry-authorized",
+            "work_key": new_key,
+            "generation": new_gen,
+            "authorized_by": authorized_by,
+        }
 
     # ------------------------------------------------------------------
     # Idle audit + status (A7)
     # ------------------------------------------------------------------
 
-    def idle_audit(self, *, window_s=_limits.IDLE_AUDIT_S,
-                   now_epoch=None):
+    def idle_audit(self, *, window_s=_limits.IDLE_AUDIT_S, now_epoch=None):
         """The §5.1 idle proof: attempts started inside the window ==
         model calls issued inside the window (each session start is the
         model boundary). With no eligible work and no starts the audit
@@ -1935,9 +2183,7 @@ class ExecutionLane:
             "model_calls": calls if calls is not None else starts,
             "eligible_work": eligible,
         }
-        self.store.record_event(
-            "idle_audit",
-            detail=json.dumps(report, sort_keys=True))
+        self.store.record_event("idle_audit", detail=json.dumps(report, sort_keys=True))
         return report
 
     def status(self):
@@ -1946,10 +2192,10 @@ class ExecutionLane:
         deduplicated alert trail (A1/A7)."""
         work = {}
         for row in self.store.work_rows():
-            measured, unknown = self.store.work_active_seconds(
-                row["work_key"])
+            measured, unknown = self.store.work_active_seconds(row["work_key"])
             work[row["work_key"]] = {
-                "state": row["state"], "task_id": row["task_id"],
+                "state": row["state"],
+                "task_id": row["task_id"],
                 "generation": row["generation"],
                 "issue": row["issue"],
                 "repo_id": row["repo_id"],
@@ -1960,11 +2206,12 @@ class ExecutionLane:
                 "unknown_usage": unknown,
                 "fence": self.store.fence_state(row["work_key"]),
                 "pause": self.store.pause_info(row["work_key"]),
-                "last_heartbeat_epoch":
-                    self.store.last_heartbeat(row["work_key"]),
+                "last_heartbeat_epoch": self.store.last_heartbeat(row["work_key"]),
                 "queue": self.store.queue_entry(row["work_key"]),
             }
-        return {"lane": self.store.lane(self.lane_id),
-                "queue": self.store.queue_rows(),
-                "work": work,
-                "alerts": self.store.alert_rows()}
+        return {
+            "lane": self.store.lane(self.lane_id),
+            "queue": self.store.queue_rows(),
+            "work": work,
+            "alerts": self.store.alert_rows(),
+        }
