@@ -35,12 +35,12 @@ REAL_FIXTURE = localmod.fixture.__file__
 
 
 def _git(repo, *args):
-    return subprocess.run(["git", "-C", str(repo), *args],
-                          capture_output=True, text=True, check=True)
+    return subprocess.run(
+        ["git", "-C", str(repo), *args], capture_output=True, text=True, check=True
+    )
 
 
 class LocalFixture(unittest.TestCase):
-
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -62,20 +62,33 @@ class LocalFixture(unittest.TestCase):
             store.close()
 
     def run_local(self, command, *args, timeout=10):
-        state_args = [] if self.state is None else \
-            ["--state-dir", str(self.state)]
-        env = dict(os.environ, HOME=self.tmp.name,
-                   XDG_STATE_HOME=str(Path(self.tmp.name) / "xdg"))
+        state_args = [] if self.state is None else ["--state-dir", str(self.state)]
+        env = dict(
+            os.environ,
+            HOME=self.tmp.name,
+            XDG_STATE_HOME=str(Path(self.tmp.name) / "xdg"),
+        )
         proc = subprocess.run(
-            [sys.executable, "-m", "factory_kit.run.local", command,
-             "--repo", str(self.repo), *args, *state_args],
-            cwd=ROOT, capture_output=True, text=True, timeout=timeout,
-            env=env)
+            [
+                sys.executable,
+                "-m",
+                "factory_kit.run.local",
+                command,
+                "--repo",
+                str(self.repo),
+                *args,
+                *state_args,
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
         return proc
 
     def submit(self, task_id="task", description="plain local work"):
-        return self.run_local("submit", "--id", task_id,
-                              "--description", description)
+        return self.run_local("submit", "--id", task_id, "--description", description)
 
     def tick(self, execute=False):
         args = ["--execute"] if execute else []
@@ -94,18 +107,17 @@ class LocalFixture(unittest.TestCase):
         repo_id = localmod.fixture.local_repository_id(common)
         effective = localmod._plain_effective(repo_id)
         return localmod.LocalScheduler(
-            str(self.repo), str(self.state), store, effective)
+            str(self.repo), str(self.state), store, effective
+        )
 
-    def controlled_fixture(self, *, duration=0.1, fail=False,
-                           ignore_cancel=False):
+    def controlled_fixture(self, *, duration=0.1, fail=False, ignore_cancel=False):
         """A disposable wrapper with test-only keyword controls.
 
         The production fixture has no input-, environment- or argv-controlled
         behavior; this wrapper imports it by absolute path and passes keyword
         arguments directly, so descriptions remain inert in every mode.
         """
-        path = Path(self.tmp.name) / (
-            f"fixture-{duration}-{fail}-{ignore_cancel}.py")
+        path = Path(self.tmp.name) / (f"fixture-{duration}-{fail}-{ignore_cancel}.py")
         path.write_text(
             "import importlib.util\n"
             f"spec = importlib.util.spec_from_file_location('real', {REAL_FIXTURE!r})\n"
@@ -114,7 +126,8 @@ class LocalFixture(unittest.TestCase):
             "raise SystemExit(module.fixture_main("
             f"duration={duration!r}, fail={fail!r}, "
             f"ignore_cancel={ignore_cancel!r}))\n",
-            encoding="utf-8")
+            encoding="utf-8",
+        )
         return str(path)
 
     def use_fixture(self, path):
@@ -125,13 +138,11 @@ class LocalFixture(unittest.TestCase):
 
     def write_manifest(self, extra="", *, opt_in=True, version=1):
         text = fx.manifest_text().replace(
-            "execution_opt_in: true",
-            f"execution_opt_in: {str(opt_in).lower()}")
+            "execution_opt_in: true", f"execution_opt_in: {str(opt_in).lower()}"
+        )
         if version != 1:
-            text = text.replace("factory_kit: 1",
-                                f"factory_kit: {version}", 1)
-        (self.repo / ".factory-kit.yml").write_text(
-            text + extra, encoding="utf-8")
+            text = text.replace("factory_kit: 1", f"factory_kit: {version}", 1)
+        (self.repo / ".factory-kit.yml").write_text(text + extra, encoding="utf-8")
 
     def wait_child_exit(self, scheduler, timeout=3.0):
         self.assertTrue(scheduler._processes, "fixture was not launched")
@@ -160,7 +171,6 @@ class LocalFixture(unittest.TestCase):
 
 
 class TestLocalAdmission(LocalFixture):
-
     def test_manifest_without_execution_opt_in_refuses_before_rows(self):
         self.write_manifest(opt_in=False)
         proc = self.submit("denied", "must not run")
@@ -169,10 +179,11 @@ class TestLocalAdmission(LocalFixture):
         db = sqlite3.connect(self.state / "intake.db")
         try:
             exists = db.execute(
-                "SELECT COUNT(*) FROM sqlite_master"
-                " WHERE type='table' AND name='work'").fetchone()[0]
-            count = db.execute("SELECT COUNT(*) FROM work").fetchone()[0] \
-                if exists else 0
+                "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='work'"
+            ).fetchone()[0]
+            count = (
+                db.execute("SELECT COUNT(*) FROM work").fetchone()[0] if exists else 0
+            )
         finally:
             db.close()
         self.assertEqual(count, 0)
@@ -229,15 +240,15 @@ class TestLocalAdmission(LocalFixture):
         self.assertIn("unrecognized arguments", denied.stderr)
         reconciled = self.tick()
         self.assertEqual(reconciled["outcome"], "ready")
-        self.assertEqual(reconciled["queued"][0]["reason"],
-                         "execute-not-requested")
+        self.assertEqual(reconciled["queued"][0]["reason"], "execute-not-requested")
 
     def test_invalid_manifest_still_allows_reconcile_and_cancel_not_launch(self):
         self.write_manifest()
         proc = self.submit("disabled", "ordinary input")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         (self.repo / ".factory-kit.yml").write_text(
-            "factory-kit: [not valid", encoding="utf-8")
+            "factory-kit: [not valid", encoding="utf-8"
+        )
         reconciled = self.tick()
         self.assertEqual(reconciled["outcome"], "ready")
         launch = self.run_local("tick", "--execute")
@@ -254,7 +265,8 @@ class TestLocalAdmission(LocalFixture):
         text = (self.repo / ".factory-kit.yml").read_text(encoding="utf-8")
         (self.repo / ".factory-kit.yml").write_text(
             text.replace('    - "make test"', '    - "make test-more"'),
-            encoding="utf-8")
+            encoding="utf-8",
+        )
         report = self.tick(execute=True)
         self.assertEqual(report["outcome"], "parked")
         self.assertEqual(report["parked"][0]["reason"], "config-drift")
@@ -265,7 +277,6 @@ class TestLocalAdmission(LocalFixture):
 
 
 class TestLocalExecution(LocalFixture):
-
     def _assert_worktree_and_clone_identity(self):
         first_proc = self.submit()
         self.assertEqual(first_proc.returncode, 0, first_proc.stderr)
@@ -284,8 +295,12 @@ class TestLocalExecution(LocalFixture):
         self.assertEqual(linked_out["work_key"], first["work_key"])
 
         clone = Path(self.tmp.name) / "clone"
-        subprocess.run(["git", "clone", "-q", str(original), str(clone)],
-                       capture_output=True, text=True, check=True)
+        subprocess.run(
+            ["git", "clone", "-q", str(original), str(clone)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
         self.repo = clone
         clone_proc = self.submit()
         self.assertEqual(clone_proc.returncode, 0, clone_proc.stderr)
@@ -323,26 +338,28 @@ class TestLocalExecution(LocalFixture):
         self.repo = self.repo.rename(self.repo.with_name("moved-again"))
         settled = self.wait_settled()
         self.assertEqual(len(settled["settled"]), 1)
-        self.assertEqual(settled["settled"][0]["work_key"],
-                         first["work_key"])
+        self.assertEqual(settled["settled"][0]["work_key"], first["work_key"])
         self.assertEqual(settled["settled"][0]["outcome"], "completed")
         idle = self.tick(execute=True)
         self.assertEqual(idle["outcome"], "idle")
         self.assertEqual(idle["launched"], [])
         self.assertEqual(idle["settled"], [])
 
-        env = {"HOME": self.tmp.name,
-               "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg")}
-        with mock.patch.object(localmod.state_paths, "HERMES_HOME",
-                               Path(self.tmp.name) / ".hermes"):
+        env = {
+            "HOME": self.tmp.name,
+            "XDG_STATE_HOME": str(Path(self.tmp.name) / "xdg"),
+        }
+        with mock.patch.object(
+            localmod.state_paths, "HERMES_HOME", Path(self.tmp.name) / ".hermes"
+        ):
             self.state = localmod.state_paths.checkout_state(
-                self.repo, "default", env=env).path
+                self.repo, "default", env=env
+            ).path
         rows = self.rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["work_key"], first["work_key"])
         self.assertEqual(rows[0]["state"], "completed")
-        self.assertEqual(len(self.store().attempt_record_rows(
-            first["work_key"])), 1)
+        self.assertEqual(len(self.store().attempt_record_rows(first["work_key"])), 1)
 
     def test_tick_requires_execute_and_duplicate_tick_never_relaunches(self):
         self.assertEqual(self.submit("one", "ordinary input").returncode, 0)
@@ -358,13 +375,11 @@ class TestLocalExecution(LocalFixture):
         self.assertEqual(attempts[0]["runtime"], "local-fixture")
         self.assertEqual(attempts[0]["role"], "implementation")
         self.wait_settled()
-        self.assertEqual(len(self.store().attempt_record_rows(
-            work["work_key"])), 1)
+        self.assertEqual(len(self.store().attempt_record_rows(work["work_key"])), 1)
 
     def test_detached_workspace_inert_input_and_no_remote_dependency(self):
         marker = "LOCAL_TASK_WOULD_HAVE_RUN"
-        _git(self.repo, "remote", "add", "origin",
-             str(self.repo / "missing-remote"))
+        _git(self.repo, "remote", "add", "origin", str(self.repo / "missing-remote"))
         description = f"touch {marker}\necho sibling-shell-text\n"
         self.assertEqual(self.submit("inert", description).returncode, 0)
         self.tick(execute=True)
@@ -375,27 +390,30 @@ class TestLocalExecution(LocalFixture):
         workspace = Path(rec["workspace"])
         self.assertTrue(workspace.is_dir())
         self.assertNotEqual(workspace.resolve(), self.repo.resolve())
-        self.assertIn(str(self.state / "local" / "workspaces"),
-                      str(workspace))
+        self.assertIn(str(self.state / "local" / "workspaces"), str(workspace))
         branch = subprocess.run(
             ["git", "-C", str(workspace), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True, text=True, check=True).stdout.strip()
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
         self.assertEqual(branch, "HEAD")
         self.assertFalse((self.repo / marker).exists())
         self.assertFalse((workspace / marker).exists())
-        session = Path(self.state) / "local" / "sessions" / \
-            localmod.fixture.safe_name(rec["attempt_id"])
+        session = (
+            Path(self.state)
+            / "local"
+            / "sessions"
+            / localmod.fixture.safe_name(rec["attempt_id"])
+        )
         receipt = json.loads((session / "receipt.json").read_text())
         expected = hashlib.sha256(description.encode()).hexdigest()
         self.assertEqual(receipt["input_sha256"], expected)
         self.assertEqual(receipt["cwd"], str(workspace))
-        self.assertNotIn(description, json.dumps(
-            store.event_rows(), default=str))
+        self.assertNotIn(description, json.dumps(store.event_rows(), default=str))
 
     def test_restart_process_observes_live_heartbeat_then_success(self):
-        self.assertEqual(
-            self.submit("heartbeat", "ordinary input").returncode,
-            0)
+        self.assertEqual(self.submit("heartbeat", "ordinary input").returncode, 0)
         launched = self.tick(execute=True)
         self.assertEqual(launched["outcome"], "launched")
         beating = self.wait_heartbeat()
@@ -418,8 +436,7 @@ class TestLocalExecution(LocalFixture):
         submitted = scheduler.submit("failure", "ordinary input")
         wrapper = self.controlled_fixture(duration=0.05, fail=True)
         with self.use_fixture(wrapper):
-            self.assertEqual(scheduler.tick(execute=True)["outcome"],
-                             "launched")
+            self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         deadline = time.time() + 3
         report = None
         while time.time() < deadline:
@@ -437,8 +454,7 @@ class TestLocalExecution(LocalFixture):
         self.assertEqual(rec["outcome"], "failed")
         self.assertIsNone(work["linked_pr"])
         self.assertEqual(store._rows("publication_intents"), [])
-        self.assertNotEqual(store.queue_entry(work["work_key"])["state"],
-                            "reviewed")
+        self.assertNotEqual(store.queue_entry(work["work_key"])["state"], "reviewed")
 
     def test_nonlocal_lane_occupant_blocks_local_fifo_visibly(self):
         self.assertEqual(self.submit("waiting", "queued input").returncode, 0)
@@ -447,23 +463,26 @@ class TestLocalExecution(LocalFixture):
         report = self.tick(execute=True)
         self.assertEqual(report["outcome"], "occupied")
         work = store.work_rows()[0]
-        self.assertEqual(store.queue_entry(work["work_key"])["reason"],
-                         "lane-occupied:gh:R_other#7:g1")
+        self.assertEqual(
+            store.queue_entry(work["work_key"])["reason"],
+            "lane-occupied:gh:R_other#7:g1",
+        )
         self.assertEqual(store.attempt_record_rows(work["work_key"]), [])
 
 
 class TestLocalCrashWindows(LocalFixture):
-
     def test_changed_detached_head_quarantines_receipt_on_restart(self):
         scheduler = self.scheduler()
         work = scheduler.submit("moved", "ordinary input")
         self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         self.wait_child_exit(scheduler)
-        rec, = self.store().attempt_record_rows(work["work_key"])
+        (rec,) = self.store().attempt_record_rows(work["work_key"])
         _git(rec["workspace"], "commit", "--allow-empty", "-qm", "foreign")
         report = self.scheduler().tick()
-        self.assertIn({"work_key": work["work_key"],
-                       "reason": "workspace-invalid"}, report["quarantined"])
+        self.assertIn(
+            {"work_key": work["work_key"], "reason": "workspace-invalid"},
+            report["quarantined"],
+        )
         self.assertFalse(report["settled"])
 
     def test_preclaim_interrupt_is_the_only_safe_resume(self):
@@ -476,28 +495,32 @@ class TestLocalCrashWindows(LocalFixture):
             real_workspace(work)
             raise RuntimeError("injected controller crash")
 
-        with mock.patch.object(scheduler, "_workspace",
-                               side_effect=crash_after_workspace):
+        with mock.patch.object(
+            scheduler, "_workspace", side_effect=crash_after_workspace
+        ):
             with self.assertRaisesRegex(RuntimeError, "injected"):
                 scheduler.tick(execute=True)
         store = self.store()
         self.assertEqual(store.attempt_record_rows(submitted["work_key"]), [])
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         submitted["work_key"])
+        self.assertEqual(
+            (store.lane("main") or {})["occupied_work"], submitted["work_key"]
+        )
 
         restarted = self.scheduler()
         wrapper = self.controlled_fixture(duration=0.1)
         with self.use_fixture(wrapper):
             second = restarted.tick(execute=True)
         self.assertEqual(second["outcome"], "launched")
-        self.assertEqual(len(store.attempt_record_rows(
-            submitted["work_key"])), 1)
+        self.assertEqual(len(store.attempt_record_rows(submitted["work_key"])), 1)
         self.wait_settled()
         restarted._reap_processes()
-        self.assertEqual(len(store.attempt_record_rows(
-            submitted["work_key"])), 1)
-        parent = Path(self.state) / "local" / "workspaces" / \
-            localmod.fixture.safe_name(submitted["work_key"])
+        self.assertEqual(len(store.attempt_record_rows(submitted["work_key"])), 1)
+        parent = (
+            Path(self.state)
+            / "local"
+            / "workspaces"
+            / localmod.fixture.safe_name(submitted["work_key"])
+        )
         self.assertEqual(len([p for p in parent.iterdir() if p.is_dir()]), 1)
         self.assertEqual(len(list(parent.glob(".*.factory-kit.json"))), 1)
 
@@ -516,9 +539,12 @@ class TestLocalCrashWindows(LocalFixture):
             return proc
 
         wrapper = self.controlled_fixture(duration=0.2)
-        with self.use_fixture(wrapper), \
-                mock.patch("factory_kit.run.local.subprocess.Popen",
-                           side_effect=spawn_then_crash):
+        with (
+            self.use_fixture(wrapper),
+            mock.patch(
+                "factory_kit.run.local.subprocess.Popen", side_effect=spawn_then_crash
+            ),
+        ):
             report = scheduler.tick(execute=True)
         self.assertEqual(report["outcome"], "quarantined")
         store = self.store()
@@ -540,10 +566,8 @@ class TestLocalCrashWindows(LocalFixture):
         session = scheduler._session_dir(rec["attempt_id"])
         deadline = time.time() + 3
         while time.time() < deadline:
-            locked = localmod._lock_held(os.path.join(session,
-                                                    "worker.lock"))
-            receipt = localmod._json_file(os.path.join(session,
-                                                       "receipt.json"))
+            locked = localmod._lock_held(os.path.join(session, "worker.lock"))
+            receipt = localmod._json_file(os.path.join(session, "receipt.json"))
             if not locked and receipt is not None:
                 break
             time.sleep(0.05)
@@ -553,32 +577,29 @@ class TestLocalCrashWindows(LocalFixture):
         def crash_before_state(*args, **kwargs):
             raise RuntimeError("injected settle crash")
 
-        with mock.patch.object(store, "set_work_state",
-                               side_effect=crash_before_state):
+        with mock.patch.object(store, "set_work_state", side_effect=crash_before_state):
             with self.assertRaisesRegex(IntakeStoreError, "settle crash"):
                 scheduler.tick()
-        self.assertIsNotNone(store.attempt_record_rows(
-            submitted["work_key"])[0]["ended"])
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         submitted["work_key"])
+        self.assertIsNotNone(
+            store.attempt_record_rows(submitted["work_key"])[0]["ended"]
+        )
+        self.assertEqual(
+            (store.lane("main") or {})["occupied_work"], submitted["work_key"]
+        )
 
         restarted = self.scheduler()
         recovered = restarted.tick()
-        self.assertEqual(recovered["settled"][0]["finish"],
-                         "already-closed")
-        self.assertEqual(store.get_work(submitted["work_key"])["state"],
-                         "completed")
+        self.assertEqual(recovered["settled"][0]["finish"], "already-closed")
+        self.assertEqual(store.get_work(submitted["work_key"])["state"], "completed")
         self.assertIsNone((store.lane("main") or {}).get("occupied_work"))
-        self.assertEqual(len(store.attempt_record_rows(
-            submitted["work_key"])), 1)
+        self.assertEqual(len(store.attempt_record_rows(submitted["work_key"])), 1)
 
     def test_missing_lock_fail_closed_even_with_valid_receipt(self):
         scheduler = self.scheduler()
         submitted = scheduler.submit("missing-lock", "input")
         wrapper = self.controlled_fixture(duration=0.05)
         with self.use_fixture(wrapper):
-            self.assertEqual(scheduler.tick(execute=True)["outcome"],
-                             "launched")
+            self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         self.wait_child_exit(scheduler)
         store = scheduler.store
         rec = store.attempt_record_rows(submitted["work_key"])[0]
@@ -586,34 +607,29 @@ class TestLocalCrashWindows(LocalFixture):
         os.unlink(os.path.join(session, "worker.lock"))
         report = scheduler.tick()
         self.assertEqual(report["outcome"], "quarantined")
-        self.assertEqual(report["quarantined"][0]["reason"],
-                         "worker-lock-unreadable")
-        self.assertEqual(store.get_work(submitted["work_key"])["state"],
-                         "quarantined")
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         submitted["work_key"])
+        self.assertEqual(report["quarantined"][0]["reason"], "worker-lock-unreadable")
+        self.assertEqual(store.get_work(submitted["work_key"])["state"], "quarantined")
+        self.assertEqual(
+            (store.lane("main") or {})["occupied_work"], submitted["work_key"]
+        )
 
     def test_rejected_result_quarantines_without_finish_or_release(self):
         scheduler = self.scheduler()
         submitted = scheduler.submit("rejected", "input")
         wrapper = self.controlled_fixture(duration=0.05)
         with self.use_fixture(wrapper):
-            self.assertEqual(scheduler.tick(execute=True)["outcome"],
-                             "launched")
+            self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         self.wait_child_exit(scheduler)
         store = scheduler.store
-        denied = {"accepted": False, "outcome": "denied",
-                  "reason": "injected-denial"}
-        with mock.patch.object(scheduler.lane, "accept_result",
-                               return_value=denied):
+        denied = {"accepted": False, "outcome": "denied", "reason": "injected-denial"}
+        with mock.patch.object(scheduler.lane, "accept_result", return_value=denied):
             report = scheduler.tick()
         self.assertEqual(report["outcome"], "quarantined")
         work_key = submitted["work_key"]
         rec = store.attempt_record_rows(work_key)[0]
         self.assertIsNone(rec["ended"])
         self.assertEqual(store.get_work(work_key)["state"], "quarantined")
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         work_key)
+        self.assertEqual((store.lane("main") or {})["occupied_work"], work_key)
 
     def test_missing_handle_after_claim_quarantines_retaining_lane(self):
         scheduler = self.scheduler()
@@ -624,20 +640,20 @@ class TestLocalCrashWindows(LocalFixture):
         def claim_then_skip_handle(self, ctx, description):
             raise OSError("injected before handle")
 
-        with mock.patch.object(localmod.LocalScheduler, "_write_session",
-                               claim_then_skip_handle):
+        with mock.patch.object(
+            localmod.LocalScheduler, "_write_session", claim_then_skip_handle
+        ):
             report = scheduler.tick(execute=True)
         self.assertEqual(report["outcome"], "quarantined")
         store = self.store()
-        self.assertEqual(len(store.attempt_record_rows(
-            submitted["work_key"])), 1)
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         submitted["work_key"])
+        self.assertEqual(len(store.attempt_record_rows(submitted["work_key"])), 1)
+        self.assertEqual(
+            (store.lane("main") or {})["occupied_work"], submitted["work_key"]
+        )
         self.assertIs(original, localmod.LocalScheduler._write_session)
 
 
 class TestLocalCancellation(LocalFixture):
-
     def test_queued_cancel_is_confirmed_and_never_launches(self):
         scheduler = self.scheduler()
         submitted = scheduler.submit("queued", "never starts")
@@ -646,8 +662,9 @@ class TestLocalCancellation(LocalFixture):
         store = self.store()
         work = store.get_work(submitted["work_key"])
         self.assertEqual(work["state"], "canceled")
-        self.assertEqual(store.fence_state(work["work_key"])["termination"],
-                         "confirmed")
+        self.assertEqual(
+            store.fence_state(work["work_key"])["termination"], "confirmed"
+        )
         report = scheduler.tick(execute=True)
         self.assertEqual(report["outcome"], "idle")
         self.assertEqual(store.attempt_record_rows(work["work_key"]), [])
@@ -665,14 +682,14 @@ class TestLocalCancellation(LocalFixture):
         work_key = submitted["work_key"]
         work = store.get_work(work_key)
         self.assertEqual(work["state"], "canceled")
-        self.assertEqual(store.fence_state(work_key)["termination"],
-                         "confirmed")
+        self.assertEqual(store.fence_state(work_key)["termination"], "confirmed")
         self.assertIsNone((store.lane("main") or {}).get("occupied_work"))
         rec = store.attempt_record_rows(work_key)[0]
         self.assertIsNotNone(rec["ended"])
         self.assertEqual(rec["verdict"], "canceled")
-        ledger = [r for r in store.attempt_rows()
-                  if r["attempt_id"] == rec["attempt_id"]][0]
+        ledger = [
+            r for r in store.attempt_rows() if r["attempt_id"] == rec["attempt_id"]
+        ][0]
         self.assertEqual(ledger["state"], "fenced")
 
     def test_cancel_after_normal_exit_accepts_valid_exit_proof(self):
@@ -680,16 +697,14 @@ class TestLocalCancellation(LocalFixture):
         submitted = scheduler.submit("natural-exit", "ordinary input")
         wrapper = self.controlled_fixture(duration=0.05)
         with self.use_fixture(wrapper):
-            self.assertEqual(scheduler.tick(execute=True)["outcome"],
-                             "launched")
+            self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         self.wait_child_exit(scheduler)
         out = scheduler.cancel("natural-exit", wait_s=0.5)
         self.assertEqual(out["outcome"], "canceled")
         store = scheduler.store
         work_key = submitted["work_key"]
         self.assertEqual(store.get_work(work_key)["state"], "canceled")
-        self.assertEqual(store.fence_state(work_key)["termination"],
-                         "confirmed")
+        self.assertEqual(store.fence_state(work_key)["termination"], "confirmed")
         self.assertIsNone((store.lane("main") or {}).get("occupied_work"))
 
     def test_uncertain_cancel_quarantines_blocks_next_and_rejects_late_output(self):
@@ -705,10 +720,8 @@ class TestLocalCancellation(LocalFixture):
         store = self.store()
         first_key = first["work_key"]
         self.assertEqual(store.get_work(first_key)["state"], "quarantined")
-        self.assertEqual(store.fence_state(first_key)["termination"],
-                         "quarantined")
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         first_key)
+        self.assertEqual(store.fence_state(first_key)["termination"], "quarantined")
+        self.assertEqual((store.lane("main") or {})["occupied_work"], first_key)
         blocked = scheduler.tick(execute=True)
         self.assertEqual(blocked["outcome"], "quarantined")
         self.assertEqual(store.attempt_record_rows(second["work_key"]), [])
@@ -716,32 +729,30 @@ class TestLocalCancellation(LocalFixture):
         beat = scheduler.lane.record_heartbeat(rec["attempt_id"])
         self.assertNotEqual(beat["outcome"], "beat")
         result = scheduler.lane.accept_result(
-            "late-result", rec["attempt_id"], detail="completed")
+            "late-result", rec["attempt_id"], detail="completed"
+        )
         self.assertFalse(result["accepted"])
         scheduler._processes[0].wait(timeout=2)
         late = scheduler.tick(execute=True)
         self.assertEqual(late["outcome"], "quarantined")
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         first_key)
+        self.assertEqual((store.lane("main") or {})["occupied_work"], first_key)
         self.assertEqual(store.attempt_record_rows(second["work_key"]), [])
 
 
 class TestLiveBoundary(LocalFixture):
-
     def test_live_lane_and_driver_do_not_dispatch_or_drive_local_rows(self):
         scheduler = self.scheduler()
         submitted = scheduler.submit("boundary", "local only")
         store = self.store()
-        lane = ExecutionLane(store, {}, {}, worker=None,
-                             workspace_root=self.state / "unused")
-        lane._reg = lambda repo_id: {"active_generation": 1,
-                                     "generations": []}
+        lane = ExecutionLane(
+            store, {}, {}, worker=None, workspace_root=self.state / "unused"
+        )
+        lane._reg = lambda repo_id: {"active_generation": 1, "generations": []}
         self.assertEqual(lane._ready_work(), [])
         work_key = submitted["work_key"]
         store.acquire_lane(work_key, "local-task")
         self.assertIsNone(lane._recover_lane(0))
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         work_key)
+        self.assertEqual((store.lane("main") or {})["occupied_work"], work_key)
         store.release_lane("main", expected_work=work_key)
         store.set_work_state(work_key, "active")
         store.enqueue_work(work_key, 99, state="reviewed")
@@ -757,14 +768,14 @@ class TestLiveBoundary(LocalFixture):
         submitted = scheduler.submit("sweep", "ordinary input")
         self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
         store = self.store()
-        lane = ExecutionLane(store, {}, {}, worker=None,
-                             workspace_root=self.state / "unused")
+        lane = ExecutionLane(
+            store, {}, {}, worker=None, workspace_root=self.state / "unused"
+        )
         swept = lane.sweep(timeout_s=0)
         self.assertEqual(swept["fenced"], [])
         work_key = submitted["work_key"]
         self.assertEqual(store.get_work(work_key)["state"], "active")
-        self.assertEqual((store.lane("main") or {})["occupied_work"],
-                         work_key)
+        self.assertEqual((store.lane("main") or {})["occupied_work"], work_key)
         self.assertEqual(scheduler.cancel("sweep")["outcome"], "canceled")
 
     def test_restart_recovery_leaves_pending_local_rows_to_run_local(self):
@@ -776,8 +787,9 @@ class TestLiveBoundary(LocalFixture):
         self.assertEqual(report["errors"], [])
         work = store.get_work(submitted["work_key"])
         self.assertEqual(work["state"], "pending")
-        self.assertEqual(store.queue_entry(submitted["work_key"])["reason"],
-                         "local-pending")
+        self.assertEqual(
+            store.queue_entry(submitted["work_key"])["reason"], "local-pending"
+        )
         self.assertEqual(store.fence_state(submitted["work_key"]), None)
 
     def test_live_build_refusal_is_triggered_by_local_lane_occupant(self):

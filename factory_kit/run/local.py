@@ -28,44 +28,50 @@ from factory_kit.execution import local as fixture
 from factory_kit.execution.lane import ExecutionLane
 from factory_kit.execution import limits as limitmod
 from factory_kit.execution.limits import LaneLimits
-from factory_kit.execution.worker import (DispatchContext, WorkerError,
-                                          candidate_result, new_session_id,
-                                          task_identity)
+from factory_kit.execution.worker import (
+    DispatchContext,
+    WorkerError,
+    candidate_result,
+    new_session_id,
+    task_identity,
+)
 from factory_kit.execution.workspace import Workspace, workspace_path
 
 from .cli import Refusal, _locked, _manifest, _open_store, _state_info
 
 CANCEL_WAIT_S = 2.0
-TERMINAL_STATES = ("completed", "parked", "quarantined", "blocked",
-                   "canceled")
+TERMINAL_STATES = ("completed", "parked", "quarantined", "blocked", "canceled")
 
 
 def _git_common(repo):
-    env = {k: v for k, v in os.environ.items()
-           if not k.startswith("GIT_")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     try:
         common = state_paths._git_common_dir(repo, env)
     except state_paths.StateError as exc:
         raise Refusal("git-metadata-unreadable", str(exc)) from exc
     if common is None:
-        raise Refusal("not-git-checkout",
-                      f"{repo} is not the root of a git checkout")
+        raise Refusal("not-git-checkout", f"{repo} is not the root of a git checkout")
     return str(Path(common).resolve())
 
 
 def _plain_effective(repo_id):
     return {
         "factory_kit": 1,
-        "identity": {"repo_id": repo_id, "owner": "local",
-                     "name": "local"},
+        "identity": {"repo_id": repo_id, "owner": "local", "name": "local"},
         "registration": {"owner": "local"},
-        "authorization": {"execution_opt_in": True,
-                          "github_actors": [], "github_roles": [],
-                          "telegram_users": [], "telegram_chats": []},
-        "runtime": {"name": "local-fixture",
-                    "roles": {"implementation": {"model": "local-fixture"}},
-                    "tools": {"allow": [], "deny": []},
-                    "capabilities": {"allow": [], "deny": []}},
+        "authorization": {
+            "execution_opt_in": True,
+            "github_actors": [],
+            "github_roles": [],
+            "telegram_users": [],
+            "telegram_chats": [],
+        },
+        "runtime": {
+            "name": "local-fixture",
+            "roles": {"implementation": {"model": "local-fixture"}},
+            "tools": {"allow": [], "deny": []},
+            "capabilities": {"allow": [], "deny": []},
+        },
         "skills": {"approved": {}, "auto_discover": False},
         "limits": dict(schema.DEFAULT_LIMITS),
     }
@@ -78,17 +84,20 @@ def _effective_for(repo, state_dir, repo_id):
     effective = _manifest(repo, state_dir)
     authz = effective.get("authorization") or {}
     if authz.get("execution_opt_in") is not True:
-        raise Refusal("execution-not-opted-in",
-                      "authorization.execution_opt_in is not true")
+        raise Refusal(
+            "execution-not-opted-in", "authorization.execution_opt_in is not true"
+        )
     if "plan" in _config_flow.sequence(effective):
-        raise Refusal("local-plan-unsupported",
-                      "local tasks do not bypass an enabled plan stage")
+        raise Refusal(
+            "local-plan-unsupported", "local tasks do not bypass an enabled plan stage"
+        )
     for gate_id, gate in _config_flow.gates_of(effective).items():
         if (gate or {}).get("before") in ("triage", "plan", "implement"):
             raise Refusal(
                 "local-gate-unsupported",
                 f"declared pre-implementation gate {gate_id!r} cannot "
-                "be bypassed by local execution")
+                "be bypassed by local execution",
+            )
     return effective, True
 
 
@@ -112,8 +121,17 @@ def _json_file(path):
 class LocalScheduler:
     """Submit, supervise and cancel this checkout's local fixture tasks."""
 
-    def __init__(self, repo, state_dir, store, effective, *,
-                 manifest_present=False, now=None, identity=None):
+    def __init__(
+        self,
+        repo,
+        state_dir,
+        store,
+        effective,
+        *,
+        manifest_present=False,
+        now=None,
+        identity=None,
+    ):
         self.repo = os.path.abspath(repo)
         self.state_dir = os.path.abspath(state_dir)
         self.store = store
@@ -133,9 +151,13 @@ class LocalScheduler:
         self.input_root = os.path.join(self.root, "inputs")
         self._processes = []
         self.lane = ExecutionLane(
-            store, {}, {self.repo_id: effective}, worker=None,
-            workspace_root=self.workspace_root, now=self._now)
-
+            store,
+            {},
+            {self.repo_id: effective},
+            worker=None,
+            workspace_root=self.workspace_root,
+            now=self._now,
+        )
 
     # ------------------------------------------------------------------
     # identity and durable rows
@@ -148,7 +170,9 @@ class LocalScheduler:
         task_id = self.task_key(public_id)
         row = self.store._q(
             "SELECT work_key FROM work WHERE authority_key=? AND task_id=?"
-            " ORDER BY rowid LIMIT 1", (self.authority, task_id)).fetchone()
+            " ORDER BY rowid LIMIT 1",
+            (self.authority, task_id),
+        ).fetchone()
         return self.store.get_work(row[0]) if row else None
 
     def _input_path(self, task_id):
@@ -164,8 +188,7 @@ class LocalScheduler:
                     existing = handle.read()
             except OSError:
                 return False
-            return hashlib.sha256(existing).hexdigest() == digest and \
-                existing == data
+            return hashlib.sha256(existing).hexdigest() == digest and existing == data
         fixture.atomic_write(path, data)
         return True
 
@@ -179,17 +202,24 @@ class LocalScheduler:
         digest = hashlib.sha256(data).hexdigest()
         if digest != work.get("content_fingerprint"):
             return None
-        return {"description": data, "description_digest": digest,
-                "input_path": path}
+        return {"description": data, "description_digest": digest, "input_path": path}
 
     def _local_rows(self):
-        rows = [w for w in self.store.work_rows()
-                if w.get("repo_id") == self.repo_id and
-                fixture.is_local_authority(w.get("authority_key"))]
+        rows = [
+            w
+            for w in self.store.work_rows()
+            if w.get("repo_id") == self.repo_id
+            and fixture.is_local_authority(w.get("authority_key"))
+        ]
+
         def order(work):
             queued = self.store.queue_entry(work["work_key"]) or {}
-            return (int(queued.get("enqueued_seq") or 2**62),
-                    work.get("created_at") or "", work["work_key"])
+            return (
+                int(queued.get("enqueued_seq") or 2**62),
+                work.get("created_at") or "",
+                work["work_key"],
+            )
+
         return sorted(rows, key=order)
 
     def submit(self, public_id, description):
@@ -197,8 +227,7 @@ class LocalScheduler:
         if not str(public_id):
             raise Refusal("local-id-empty", "--id must not be empty")
         if not isinstance(description, str) or not description:
-            raise Refusal("local-description-empty",
-                          "--description must not be empty")
+            raise Refusal("local-description-empty", "--description must not be empty")
         task_id = self.task_key(public_id)
         digest = hashlib.sha256(description.encode("utf-8")).hexdigest()
         data = description.encode("utf-8")
@@ -206,43 +235,72 @@ class LocalScheduler:
             row = tx._q(
                 "SELECT work_key,content_fingerprint FROM work"
                 " WHERE authority_key=? AND task_id=? ORDER BY rowid LIMIT 1",
-                (self.authority, task_id)).fetchone()
+                (self.authority, task_id),
+            ).fetchone()
             if row is not None:
                 if row[1] == digest:
                     work = tx.get_work(row[0])
                     if work is not None:
-                        return {"outcome": "existing", "task_id": task_id,
-                                "work_key": work["work_key"],
-                                "state": work["state"]}
-                return {"outcome": "conflict", "reason": "content-changed",
-                        "task_id": task_id, "work_key": row[0]}
+                        return {
+                            "outcome": "existing",
+                            "task_id": task_id,
+                            "work_key": work["work_key"],
+                            "state": work["state"],
+                        }
+                return {
+                    "outcome": "conflict",
+                    "reason": "content-changed",
+                    "task_id": task_id,
+                    "work_key": row[0],
+                }
             issue = -tx.next_seq()
             generation = 1
             work_key = work_key_for(self.authority, issue, generation)
             evidence = {
-                "via": "local-cli", "actor": "local-operator",
+                "via": "local-cli",
+                "actor": "local-operator",
                 "opt_in": "tick --execute required",
                 "description_digest": digest,
                 "policy_digest": self.policy_digest,
             }
             if not self._write_input_once(task_id, data, digest):
-                return {"outcome": "conflict", "reason": "input-store-conflict",
-                        "task_id": task_id}
+                return {
+                    "outcome": "conflict",
+                    "reason": "input-store-conflict",
+                    "task_id": task_id,
+                }
             tx.insert_work(
-                work_key, self.authority, self.repo_id, issue, generation,
-                task_id, "pending", digest, "local",
+                work_key,
+                self.authority,
+                self.repo_id,
+                issue,
+                generation,
+                task_id,
+                "pending",
+                digest,
+                "local",
                 json.dumps(evidence, sort_keys=True),
-                self.config_digest, self.policy_digest,
-                content_fingerprint=digest)
+                self.config_digest,
+                self.policy_digest,
+                content_fingerprint=digest,
+            )
             tx.bind_task(work_key, task_id)
-            tx.enqueue_work(work_key, tx.next_seq(), state="queued",
-                            reason="local-pending")
-            tx.record_event("work_accepted", work_key=work_key,
-                            config_digest=self.config_digest,
-                            detail=f"channel=local task={task_id}")
-        return {"outcome": "accepted", "task_id": task_id,
-                "work_key": work_key, "issue": issue,
-                "generation": generation}
+            tx.enqueue_work(
+                work_key, tx.next_seq(), state="queued", reason="local-pending"
+            )
+            tx.record_event(
+                "work_accepted",
+                work_key=work_key,
+                config_digest=self.config_digest,
+                detail=f"channel=local task={task_id}",
+            )
+        return {
+            "outcome": "accepted",
+            "task_id": task_id,
+            "work_key": work_key,
+            "issue": issue,
+            "generation": generation,
+        }
 
     # ------------------------------------------------------------------
     # queue and dispatch guards
@@ -250,35 +308,37 @@ class LocalScheduler:
 
     def _queue(self, work_key, state, reason=None, detail=None):
         with self.store.transact() as tx:
-            tx.enqueue_work(work_key, tx.next_seq(), state=state,
-                            reason=reason, detail=detail)
+            tx.enqueue_work(
+                work_key, tx.next_seq(), state=state, reason=reason, detail=detail
+            )
 
     def _park(self, work, reason):
         work_key = work["work_key"]
         with self.store.transact() as tx:
             tx.set_work_state(work_key, "parked", reason=reason)
-            tx.enqueue_work(work_key, tx.next_seq(), state="parked",
-                            reason=reason)
-            tx.record_event("work_parked", work_key=work_key,
-                            reason=reason)
-        return {"outcome": "parked", "reason": reason,
-                "work_key": work_key}
+            tx.enqueue_work(work_key, tx.next_seq(), state="parked", reason=reason)
+            tx.record_event("work_parked", work_key=work_key, reason=reason)
+        return {"outcome": "parked", "reason": reason, "work_key": work_key}
 
     def _eligible(self, work):
         if work["task_state"] != "bound":
             return "task-unbound"
         if work["state"] in TERMINAL_STATES:
             return "terminal"
-        if work["state"] == "active" and \
-                self.store.count_attempts(work["work_key"]) != 0:
+        if (
+            work["state"] == "active"
+            and self.store.count_attempts(work["work_key"]) != 0
+        ):
             return "attempt-claimed"
         if work["state"] not in ("pending", "active"):
             return "state-" + str(work["state"])
         fence = self.store.fence_state(work["work_key"])
         if fence and fence["fenced"]:
             return "fenced"
-        if self.store.pause_info(work["work_key"])["pause_state"] in \
-                ("requested", "paused"):
+        if self.store.pause_info(work["work_key"])["pause_state"] in (
+            "requested",
+            "paused",
+        ):
             return "paused"
         return None
 
@@ -295,14 +355,18 @@ class LocalScheduler:
         if attempts >= self.limits.implementation_attempts:
             return "attempts-exhausted"
         measured, unknown = self.store.work_active_seconds(work_key)
-        starts = [_iso_to_epoch(r["started"])
-                  for r in self.store.attempt_record_rows(work_key)]
+        starts = [
+            _iso_to_epoch(r["started"])
+            for r in self.store.attempt_record_rows(work_key)
+        ]
         wall_start = min(starts) if starts else self._now()
         status = limitmod.budget_status(
-            measured_active_s=measured, unknown_usage=unknown,
+            measured_active_s=measured,
+            unknown_usage=unknown,
             attempts_used=attempts,
             wall_elapsed_s=self._now() - wall_start,
-            limits=self.limits)
+            limits=self.limits,
+        )
         if status["status"] == "exhausted":
             return "budget-exhausted:" + ",".join(status["exceeded"])
         return None
@@ -313,10 +377,10 @@ class LocalScheduler:
 
     def _workspace(self, work, *, create=True):
         try:
-            path = workspace_path(self.workspace_root, work["work_key"],
-                                  work["task_id"])
-            checkout = Workspace(self.repo, path, work["work_key"],
-                                 work["task_id"])
+            path = workspace_path(
+                self.workspace_root, work["work_key"], work["task_id"]
+            )
+            checkout = Workspace(self.repo, path, work["work_key"], work["task_id"])
             checkout.prepare(create=create, receipt=not create)
             return path
         except WorkerError as exc:
@@ -329,7 +393,8 @@ class LocalScheduler:
         session = self._session_dir(ctx.attempt_id)
         os.makedirs(session, exist_ok=True)
         handle = {
-            "version": 1, **task_identity(ctx),
+            "version": 1,
+            **task_identity(ctx),
             "input_sha256": hashlib.sha256(description).hexdigest(),
             "created_epoch": self._now(),
         }
@@ -346,9 +411,14 @@ class LocalScheduler:
             script = os.path.abspath(fixture.__file__)
             proc = subprocess.Popen(
                 [sys.executable, "-I", "-S", script, session],
-                cwd=workspace, env={}, stdin=input_handle,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                pass_fds=(lock_fd,), start_new_session=True)
+                cwd=workspace,
+                env={},
+                stdin=input_handle,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                pass_fds=(lock_fd,),
+                start_new_session=True,
+            )
             self._processes.append(proc)
             os.close(lock_fd)
         except BaseException:
@@ -369,18 +439,26 @@ class LocalScheduler:
         task_id = work["task_id"]
         attempt_id = f"{task_id}-a01"
         return DispatchContext(
-            work_key=work["work_key"], task_id=task_id,
-            issue=work["issue"], generation=work["generation"],
-            attempt_id=attempt_id, role="implementation",
-            session_id=new_session_id(), runtime="local-fixture",
-            model="local-fixture", skills={},
+            work_key=work["work_key"],
+            task_id=task_id,
+            issue=work["issue"],
+            generation=work["generation"],
+            attempt_id=attempt_id,
+            role="implementation",
+            session_id=new_session_id(),
+            runtime="local-fixture",
+            model="local-fixture",
+            skills={},
             config_digest=work["config_digest"],
-            policy_digest=work["policy_digest"], workspace=workspace,
+            policy_digest=work["policy_digest"],
+            workspace=workspace,
             limits=self.limits.as_dict(),
             acceptance_ref=(
                 f"{work['authority_key']}#{work['issue']}"
-                f"/criteria@{(work['context_fingerprint'] or '')[:12]}"),
-            tools_allow=())
+                f"/criteria@{(work['context_fingerprint'] or '')[:12]}"
+            ),
+            tools_allow=(),
+        )
 
     def _dispatch(self, work, report):
         work_key = work["work_key"]
@@ -405,37 +483,45 @@ class LocalScheduler:
             self.store.set_work_state(work_key, "pending", reason=exc.reason)
             self._queue(work_key, "queued", reason=exc.reason)
             self.store.release_lane("main", expected_work=work_key)
-            report["queued"].append({"work_key": work_key,
-                                     "reason": exc.reason})
+            report["queued"].append({"work_key": work_key, "reason": exc.reason})
             return False
         ctx = self._claim_context(work, workspace)
         started = self._now()
         begun = self.lane.claim_attempt(ctx, started)
         if begun["outcome"] != "active":
-            self.store.set_work_state(work_key, "pending",
-                                      reason=f"claim-{begun['reason']}")
-            self._queue(work_key, "queued",
-                        reason=f"claim-{begun['reason']}")
+            self.store.set_work_state(
+                work_key, "pending", reason=f"claim-{begun['reason']}"
+            )
+            self._queue(work_key, "queued", reason=f"claim-{begun['reason']}")
             self.store.release_lane("main", expected_work=work_key)
             report["queued"].append(
-                {"work_key": work_key,
-                 "reason": f"claim-{begun['reason']}"})
+                {"work_key": work_key, "reason": f"claim-{begun['reason']}"}
+            )
             return False
         try:
             session, input_path, _handle = self._write_session(
-                ctx, payload["description"], payload["input_path"])
+                ctx, payload["description"], payload["input_path"]
+            )
             self._spawn(session, input_path, workspace)
         except BaseException as exc:
             # The attempt is durable, so nothing may be relaunched. A
             # spawn/write failure cannot prove whether a child exists.
             self._quarantine(work, "launch-uncertain")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "launch-uncertain",
-                 "error": type(exc).__name__})
+                {
+                    "work_key": work_key,
+                    "reason": "launch-uncertain",
+                    "error": type(exc).__name__,
+                }
+            )
             return False
-        report["launched"].append({"work_key": work_key,
-                                   "attempt_id": ctx.attempt_id,
-                                   "session_id": ctx.session_id})
+        report["launched"].append(
+            {
+                "work_key": work_key,
+                "attempt_id": ctx.attempt_id,
+                "session_id": ctx.session_id,
+            }
+        )
         return True
 
     # ------------------------------------------------------------------
@@ -446,10 +532,12 @@ class LocalScheduler:
         beat = _json_file(os.path.join(session, "heartbeat.json"))
         if not isinstance(beat, dict):
             return None
-        if beat.get("attempt_id") != rec["attempt_id"] or \
-                beat.get("session_id") != rec["session_id"] or \
-                not isinstance(beat.get("epoch"), (int, float)) or \
-                not isinstance(beat.get("pid"), int):
+        if (
+            beat.get("attempt_id") != rec["attempt_id"]
+            or beat.get("session_id") != rec["session_id"]
+            or not isinstance(beat.get("epoch"), (int, float))
+            or not isinstance(beat.get("pid"), int)
+        ):
             return None
         return beat
 
@@ -492,14 +580,15 @@ class LocalScheduler:
                 fence = tx.fence_state(work_key)
             if fence and fence.get("termination") != "quarantined":
                 tx.resolve_fence_tx(
-                    work_key, "quarantined",
-                    "termination unconfirmed — fixture process state uncertain")
-            tx.set_work_state(work_key, "quarantined",
-                              reason="termination-uncertain")
-            tx.enqueue_work(work_key, tx.next_seq(), state="parked",
-                            reason="termination-uncertain")
-        self.store.emit_alert("local-supervision", work_key, "high",
-                              detail=reason)
+                    work_key,
+                    "quarantined",
+                    "termination unconfirmed — fixture process state uncertain",
+                )
+            tx.set_work_state(work_key, "quarantined", reason="termination-uncertain")
+            tx.enqueue_work(
+                work_key, tx.next_seq(), state="parked", reason="termination-uncertain"
+            )
+        self.store.emit_alert("local-supervision", work_key, "high", detail=reason)
         # The lane is deliberately retained: freeing it could authorize
         # overlapping work while process termination is uncertain.
 
@@ -507,19 +596,32 @@ class LocalScheduler:
         """Persist terminal work state and its visible queue row atomically."""
         with self.store.transact() as tx:
             tx.set_work_state(work_key, state, reason=reason)
-            tx.enqueue_work(work_key, tx.next_seq(), state=queue_state,
-                            reason=reason)
-            tx.record_event("lane_finished", work_key=work_key,
-                            reason=reason, detail=f"state={state}")
+            tx.enqueue_work(work_key, tx.next_seq(), state=queue_state, reason=reason)
+            tx.record_event(
+                "lane_finished",
+                work_key=work_key,
+                reason=reason,
+                detail=f"state={state}",
+            )
 
     def _finish_record(self, rec, verdict, outcome, duration, active):
         if outcome == "fenced":
             return self.store.end_attempt_record(
-                rec["attempt_id"], outcome="fenced", verdict=verdict,
-                duration_s=duration, active_seconds=active, usage={})
+                rec["attempt_id"],
+                outcome="fenced",
+                verdict=verdict,
+                duration_s=duration,
+                active_seconds=active,
+                usage={},
+            )
         return self.store.finish_execution_attempt(
-            rec["attempt_id"], verdict=verdict, outcome=outcome,
-            active_seconds=active, usage={}, duration_s=duration)
+            rec["attempt_id"],
+            verdict=verdict,
+            outcome=outcome,
+            active_seconds=active,
+            usage={},
+            duration_s=duration,
+        )
 
     def _settle(self, work, rec, receipt, report, *, canceled=False):
         work_key = work["work_key"]
@@ -531,13 +633,16 @@ class LocalScheduler:
             duration = float(active)
         else:
             duration = max(
-                0.0, float(receipt.get("completed_epoch") or 0.0) -
-                float(rec.get("heartbeat_epoch") or 0.0))
+                0.0,
+                float(receipt.get("completed_epoch") or 0.0)
+                - float(rec.get("heartbeat_epoch") or 0.0),
+            )
         fence = self.store.fence_state(work_key)
         if not canceled and fence and fence["fenced"]:
             self._quarantine(work, "noncancel-fence-pending")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "noncancel-fence-pending"})
+                {"work_key": work_key, "reason": "noncancel-fence-pending"}
+            )
             return "quarantined"
         try:
             if self._workspace(work, create=False) != rec.get("workspace"):
@@ -545,32 +650,41 @@ class LocalScheduler:
         except Refusal:
             self._quarantine(work, "workspace-invalid")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "workspace-invalid"})
+                {"work_key": work_key, "reason": "workspace-invalid"}
+            )
             return "quarantined"
         result = candidate_result(
-            "implementation", "canceled" if canceled else
-            "completed" if receipt.get("exit_code") == 0 else "failed",
-            active_seconds=active)
+            "implementation",
+            "canceled"
+            if canceled
+            else "completed"
+            if receipt.get("exit_code") == 0
+            else "failed",
+            active_seconds=active,
+        )
         verdict = result.verdict
         outcome = "fenced" if canceled else verdict
         if not canceled:
             accepted = self.lane.accept_result(
-                f"{attempt_id}-result", attempt_id, detail=verdict)
+                f"{attempt_id}-result", attempt_id, detail=verdict
+            )
             if not accepted["accepted"]:
                 self._quarantine(work, "result-rejected")
                 report["quarantined"].append(
-                    {"work_key": work_key, "reason": "result-rejected"})
+                    {"work_key": work_key, "reason": "result-rejected"}
+                )
                 return "quarantined"
-        finished = self._finish_record(rec, verdict, outcome, duration,
-                                       active)
+        finished = self._finish_record(rec, verdict, outcome, duration, active)
         if finished.get("outcome") == "denied":
             self._quarantine(work, "finish-denied")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "finish-denied"})
+                {"work_key": work_key, "reason": "finish-denied"}
+            )
             return "quarantined"
         if canceled:
-            self.store.resolve_fence(work_key, "confirmed",
-                                     "fixture lock released and receipt valid")
+            self.store.resolve_fence(
+                work_key, "confirmed", "fixture lock released and receipt valid"
+            )
             state, queue_state, reason = "canceled", "parked", "cancel"
         elif outcome == "completed":
             state, queue_state, reason = "completed", "done", "local-completed"
@@ -579,44 +693,49 @@ class LocalScheduler:
         self._terminal_state(work_key, state, queue_state, reason)
         self.store.release_lane("main", expected_work=work_key)
         self._reap_processes()
-        report["settled"].append({"work_key": work_key,
-                                  "attempt_id": attempt_id,
-                                  "outcome": outcome,
-                                  "finish": finished.get("outcome")})
+        report["settled"].append(
+            {
+                "work_key": work_key,
+                "attempt_id": attempt_id,
+                "outcome": outcome,
+                "finish": finished.get("outcome"),
+            }
+        )
         return "settled"
 
     def _settle_finished_record(self, work, rec, report):
         """Close the crash window after a durable finish but before settle."""
         work_key = work["work_key"]
-        if rec.get("outcome") == "completed" and \
-                rec.get("verdict") == "completed":
+        if rec.get("outcome") == "completed" and rec.get("verdict") == "completed":
             state, queue_state, reason = "completed", "done", "local-completed"
-        elif rec.get("outcome") == "fenced" and \
-                rec.get("verdict") == "canceled":
+        elif rec.get("outcome") == "fenced" and rec.get("verdict") == "canceled":
             fence = self.store.fence_state(work_key)
-            if fence and fence["fenced"] and \
-                    fence.get("termination") == "pending":
+            if fence and fence["fenced"] and fence.get("termination") == "pending":
                 self.store.resolve_fence(
-                    work_key, "confirmed",
-                    "durable canceled attempt end recovered")
+                    work_key, "confirmed", "durable canceled attempt end recovered"
+                )
             state, queue_state, reason = "canceled", "parked", "cancel"
         else:
             state, queue_state, reason = "parked", "parked", "local-failed"
         self._terminal_state(work_key, state, queue_state, reason)
         self.store.release_lane("main", expected_work=work_key)
-        report["settled"].append({"work_key": work_key,
-                                  "attempt_id": rec["attempt_id"],
-                                  "outcome": rec.get("outcome"),
-                                  "finish": "already-closed"})
+        report["settled"].append(
+            {
+                "work_key": work_key,
+                "attempt_id": rec["attempt_id"],
+                "outcome": rec.get("outcome"),
+                "finish": "already-closed",
+            }
+        )
         return "settled"
 
     def _reconcile_attempt(self, work, rec, report):
         work_key = work["work_key"]
         fence = self.store.fence_state(work_key)
-        if fence and fence["fenced"] and \
-                fence.get("termination") == "quarantined":
-            report["quarantined"].append({"work_key": work_key,
-                                           "reason": "termination-uncertain"})
+        if fence and fence["fenced"] and fence.get("termination") == "quarantined":
+            report["quarantined"].append(
+                {"work_key": work_key, "reason": "termination-uncertain"}
+            )
             return "quarantined"
         if rec.get("ended") and work["state"] in TERMINAL_STATES:
             self.store.release_lane("main", expected_work=work_key)
@@ -628,47 +747,58 @@ class LocalScheduler:
         if not self._valid_handle(handle, work, rec):
             self._quarantine(work, "missing-session-handle")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "missing-session-handle"})
+                {"work_key": work_key, "reason": "missing-session-handle"}
+            )
             return "quarantined"
         try:
             locked = _lock_held(os.path.join(session, "worker.lock"))
         except OSError:
             self._quarantine(work, "worker-lock-unreadable")
             report["quarantined"].append(
-                {"work_key": work_key, "reason": "worker-lock-unreadable"})
+                {"work_key": work_key, "reason": "worker-lock-unreadable"}
+            )
             return "quarantined"
         if locked:
             beat = self._valid_beat(session, rec)
             now = self._now()
-            if beat is not None and now - float(beat["epoch"]) <= \
-                    self.limits.heartbeat_timeout_s:
+            if (
+                beat is not None
+                and now - float(beat["epoch"]) <= self.limits.heartbeat_timeout_s
+            ):
                 recorded = float(rec.get("heartbeat_epoch") or 0.0)
                 if float(beat["epoch"]) > recorded:
                     out = self.lane.record_heartbeat(rec["attempt_id"])
                     if out["outcome"] == "beat":
                         report["heartbeats"].append(
-                            {"work_key": work_key,
-                             "attempt_id": rec["attempt_id"],
-                             "epoch": beat["epoch"]})
+                            {
+                                "work_key": work_key,
+                                "attempt_id": rec["attempt_id"],
+                                "epoch": beat["epoch"],
+                            }
+                        )
                 return "running"
             created = handle.get("created_epoch")
-            if beat is None and isinstance(created, (int, float)) and \
-                    now - float(created) <= self.limits.heartbeat_timeout_s:
+            if (
+                beat is None
+                and isinstance(created, (int, float))
+                and now - float(created) <= self.limits.heartbeat_timeout_s
+            ):
                 return "running"
             self._quarantine(work, "heartbeat-stale")
-            report["quarantined"].append({"work_key": work_key,
-                                           "reason": "heartbeat-stale"})
+            report["quarantined"].append(
+                {"work_key": work_key, "reason": "heartbeat-stale"}
+            )
             return "quarantined"
         receipt = self._valid_receipt(session, rec, handle)
         if receipt is not None:
             canceled = bool(receipt.get("canceled")) or bool(
-                fence and fence["fenced"] and
-                fence.get("fence_reason") == "cancel")
-            return self._settle(work, rec, receipt, report,
-                                canceled=canceled)
+                fence and fence["fenced"] and fence.get("fence_reason") == "cancel"
+            )
+            return self._settle(work, rec, receipt, report, canceled=canceled)
         self._quarantine(work, "missing-exit-receipt")
         report["quarantined"].append(
-            {"work_key": work_key, "reason": "missing-exit-receipt"})
+            {"work_key": work_key, "reason": "missing-exit-receipt"}
+        )
         return "quarantined"
 
     def _reconcile_occupant(self, work_key, report):
@@ -676,27 +806,33 @@ class LocalScheduler:
         if work is None or work.get("repo_id") != self.repo_id:
             return "foreign"
         fence = self.store.fence_state(work_key)
-        if fence and fence["fenced"] and \
-                fence.get("termination") == "quarantined":
-            report["quarantined"].append({"work_key": work_key,
-                                           "reason": "termination-uncertain"})
+        if fence and fence["fenced"] and fence.get("termination") == "quarantined":
+            report["quarantined"].append(
+                {"work_key": work_key, "reason": "termination-uncertain"}
+            )
             return "quarantined"
         records = self.store.attempt_record_rows(work_key)
         if not records:
             # No durable claim means no fixture ever received authority:
             # the acquire/activate crash window is the one safe resume.
             self.store.release_lane("main", expected_work=work_key)
-            report["recovered"] = {"work_key": work_key,
-                                   "reason": "preclaim"}
+            report["recovered"] = {"work_key": work_key, "reason": "preclaim"}
             return "released"
         return self._reconcile_attempt(work, records[-1], report)
 
     def tick(self, *, execute=False):
         """One explicit supervision pass; only ``--execute`` may launch."""
         self._reap_processes()
-        report = {"outcome": "idle", "execute": bool(execute),
-                  "launched": [], "settled": [], "heartbeats": [],
-                  "queued": [], "parked": [], "quarantined": []}
+        report = {
+            "outcome": "idle",
+            "execute": bool(execute),
+            "launched": [],
+            "settled": [],
+            "heartbeats": [],
+            "queued": [],
+            "parked": [],
+            "quarantined": [],
+        }
         while True:
             lane = self.store.lane("main")
             occupied = lane["occupied_work"] if lane else None
@@ -705,11 +841,10 @@ class LocalScheduler:
                     for work in self._local_rows():
                         if self._eligible(work) is None:
                             reason = f"lane-occupied:{occupied}"
-                            self._queue(work["work_key"], "queued",
-                                        reason=reason)
+                            self._queue(work["work_key"], "queued", reason=reason)
                             report["queued"].append(
-                                {"work_key": work["work_key"],
-                                 "reason": reason})
+                                {"work_key": work["work_key"], "reason": reason}
+                            )
                     report["outcome"] = "occupied"
                     report["occupied"] = occupied
                     return report
@@ -733,12 +868,13 @@ class LocalScheduler:
                     # of its process state it is quarantined and the lane is
                     # retained rather than overlapping replacement authority.
                     acq = self.store.acquire_lane(
-                        work["work_key"], work["task_id"], lane="main")
+                        work["work_key"], work["task_id"], lane="main"
+                    )
                     if acq["outcome"] in ("acquired",):
                         self._quarantine(work, "attempt-orphaned")
                         report["quarantined"].append(
-                            {"work_key": work["work_key"],
-                             "reason": "attempt-orphaned"})
+                            {"work_key": work["work_key"], "reason": "attempt-orphaned"}
+                        )
                         report["outcome"] = "quarantined"
                         return report
             if not candidates:
@@ -748,8 +884,9 @@ class LocalScheduler:
                 work = candidates[0]
                 reason = "execute-not-requested"
                 self._queue(work["work_key"], "queued", reason=reason)
-                report["queued"].append({"work_key": work["work_key"],
-                                         "reason": reason})
+                report["queued"].append(
+                    {"work_key": work["work_key"], "reason": reason}
+                )
                 report["outcome"] = "ready"
                 return report
             launched = self._dispatch(candidates[0], report)
@@ -777,44 +914,59 @@ class LocalScheduler:
         if work["state"] == "canceled":
             return {"outcome": "already-canceled", "work_key": work_key}
         if work["state"] in TERMINAL_STATES:
-            return {"outcome": "already-terminal", "work_key": work_key,
-                    "state": work["state"]}
+            return {
+                "outcome": "already-terminal",
+                "work_key": work_key,
+                "state": work["state"],
+            }
         fence = self.store.fence_state(work_key)
         if fence is None or not fence["fenced"]:
             self.store.fence_work(work_key, "cancel", work["generation"])
         records = self.store.attempt_record_rows(work_key)
         if not records:
             # No durable claim is positive proof no fixture process exists.
-            self.store.resolve_fence(work_key, "confirmed",
-                                     "cancellation reached preclaim work")
+            self.store.resolve_fence(
+                work_key, "confirmed", "cancellation reached preclaim work"
+            )
             self._terminal_state(work_key, "canceled", "parked", "cancel")
             lane = self.store.lane("main")
             if lane and lane.get("occupied_work") == work_key:
                 self.store.release_lane("main", expected_work=work_key)
-            return {"outcome": "canceled", "work_key": work_key,
-                    "termination": "confirmed"}
+            return {
+                "outcome": "canceled",
+                "work_key": work_key,
+                "termination": "confirmed",
+            }
         rec = records[-1]
         if rec.get("ended"):
             # A durable end is positive proof the process exited; the
             # cancel fence already won ordering, so confirmation cannot
             # resurrect or overlap the finished attempt.
-            self.store.resolve_fence(work_key, "confirmed",
-                                     "attempt record ended before cancel")
+            self.store.resolve_fence(
+                work_key, "confirmed", "attempt record ended before cancel"
+            )
             self._terminal_state(work_key, "canceled", "parked", "cancel")
             lane = self.store.lane("main")
             if lane and lane.get("occupied_work") == work_key:
                 self.store.release_lane("main", expected_work=work_key)
-            return {"outcome": "canceled", "work_key": work_key,
-                    "termination": "confirmed"}
+            return {
+                "outcome": "canceled",
+                "work_key": work_key,
+                "termination": "confirmed",
+            }
         session = self._session_dir(rec["attempt_id"])
         handle = _json_file(os.path.join(session, "handle.json"))
         if not self._valid_handle(handle, work, rec):
             self._quarantine(work, "cancel-handle-missing")
-            return {"outcome": "quarantined", "work_key": work_key,
-                    "termination": "quarantined"}
-        fixture.atomic_json(os.path.join(session, "cancel.requested"),
-                            {"requested_epoch": self._now(),
-                             "attempt_id": rec["attempt_id"]})
+            return {
+                "outcome": "quarantined",
+                "work_key": work_key,
+                "termination": "quarantined",
+            }
+        fixture.atomic_json(
+            os.path.join(session, "cancel.requested"),
+            {"requested_epoch": self._now(), "attempt_id": rec["attempt_id"]},
+        )
         deadline = time.monotonic() + float(wait_s)
         while True:
             receipt = self._valid_receipt(session, rec, handle)
@@ -822,23 +974,32 @@ class LocalScheduler:
                 locked = _lock_held(os.path.join(session, "worker.lock"))
             except OSError:
                 self._quarantine(work, "worker-lock-unreadable")
-                return {"outcome": "quarantined", "work_key": work_key,
-                        "termination": "quarantined"}
+                return {
+                    "outcome": "quarantined",
+                    "work_key": work_key,
+                    "termination": "quarantined",
+                }
             # The fence already won ordering. Once the lock is free any
             # valid receipt — cooperative or natural — is positive proof
             # the process exited and cannot overlap replacement authority.
             if receipt is not None and not locked:
                 report = {"settled": []}
                 self._settle(work, rec, receipt, report, canceled=True)
-                return {"outcome": "canceled", "work_key": work_key,
-                        "termination": "confirmed"}
+                return {
+                    "outcome": "canceled",
+                    "work_key": work_key,
+                    "termination": "confirmed",
+                }
             if time.monotonic() >= deadline:
                 break
             time.sleep(0.05)
         self._reap_processes()
         self._quarantine(work, "cancel-unconfirmed")
-        return {"outcome": "quarantined", "work_key": work_key,
-                "termination": "quarantined"}
+        return {
+            "outcome": "quarantined",
+            "work_key": work_key,
+            "termination": "quarantined",
+        }
 
 
 # ----------------------------------------------------------------------
@@ -849,7 +1010,8 @@ class LocalScheduler:
 def _parser():
     parser = argparse.ArgumentParser(
         prog="python3 -m factory_kit.run.local",
-        description="submit, supervise and cancel local fixture tasks")
+        description="submit, supervise and cancel local fixture tasks",
+    )
     parser.add_argument("--profile", default="default")
     parser.add_argument("--state-dir")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -874,12 +1036,13 @@ def _build_scheduler(args):
     # Validate repository identity first; it keys every local row.
     common = _git_common(repo)
     # _locked pins the validated binding path as an explicit argument.
-    bound = state.kind == "checkout" or \
-        getattr(args, "state_dir_source", None) == "checkout-claimed"
+    bound = (
+        state.kind == "checkout"
+        or getattr(args, "state_dir_source", None) == "checkout-claimed"
+    )
     identity = f"checkout:{state.path.name}" if bound else common
     repo_id = fixture.local_repository_id(identity)
-    admission = args.command == "submit" or \
-        (args.command == "tick" and args.execute)
+    admission = args.command == "submit" or (args.command == "tick" and args.execute)
     try:
         effective, present = _effective_for(repo, state_dir, repo_id)
     except Refusal:
@@ -891,8 +1054,8 @@ def _build_scheduler(args):
         effective, present = _plain_effective(repo_id), False
     store = _open_store(state_dir)
     return store, LocalScheduler(
-        repo, state_dir, store, effective, manifest_present=present,
-        identity=identity)
+        repo, state_dir, store, effective, manifest_present=present, identity=identity
+    )
 
 
 def _print(payload):

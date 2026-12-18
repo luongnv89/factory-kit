@@ -66,20 +66,25 @@ from factory_kit.config import flow_extends
 from factory_kit.config import paths as state_paths
 from factory_kit.config.flow import flow_of
 from factory_kit.config.registration import RegistrationStore
-from factory_kit.config.schema import (PREVIEW_PROVIDER_NONE, ConfigError,
-                                       FlowBaseError, load_manifest_file,
-                                       publication_identity)
+from factory_kit.config.schema import (
+    PREVIEW_PROVIDER_NONE,
+    ConfigError,
+    FlowBaseError,
+    load_manifest_file,
+    publication_identity,
+)
 from factory_kit.diagnostics import views
 from factory_kit.durable.store import IntakeStore, IntakeStoreError
-from factory_kit.execution.harness import (Capability,
-                                           HarnessRegistration,
-                                           HarnessRegistry)
+from factory_kit.execution.harness import (
+    Capability,
+    HarnessRegistration,
+    HarnessRegistry,
+)
 from factory_kit.execution.local import is_local_work_key
 from factory_kit.execution.worker import WorkerError
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
-from factory_kit.preview.port import (NullPreview, PreviewError,
-                                     VercelCliPreview)
+from factory_kit.preview.port import NullPreview, PreviewError, VercelCliPreview
 from factory_kit.publication.credentials import env_ref_name
 from factory_kit.publication.remote import GhCliRemote, RemoteError
 from factory_kit.recovery.poller import GhIssuePoller
@@ -111,8 +116,10 @@ def _state_info(args, *, initialize=False):
     if explicit and getattr(args, "state_dir_source", None) != "checkout":
         return state_paths.CheckoutState(Path(explicit), "explicit")
     return state_paths.checkout_state(
-        getattr(args, "repo", None), getattr(args, "profile", "default"),
-        initialize=initialize)
+        getattr(args, "repo", None),
+        getattr(args, "profile", "default"),
+        initialize=initialize,
+    )
 
 
 def _state_dir(args, *, initialize=False):
@@ -123,10 +130,10 @@ def _manifest(repo, state_dir):
     try:
         return load_manifest_file(
             os.path.join(repo, ".factory-kit.yml"),
-            flow_base=flow_extends.cache_reader(state_dir))
+            flow_base=flow_extends.cache_reader(state_dir),
+        )
     except FileNotFoundError:
-        raise Refusal("manifest-missing",
-                      f"{repo}/.factory-kit.yml does not exist")
+        raise Refusal("manifest-missing", f"{repo}/.factory-kit.yml does not exist")
     except FlowBaseError as exc:
         # The driver never fetches a flow.extends base (#91): setup
         # caches it, and a missing or changed entry refuses here,
@@ -173,23 +180,26 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
     ``shutil.which``, models keyed by the providers the configured
     role pins name (``available=None`` — the gate only requires an
     authenticated provider), skills via the readiness collector."""
-    tools = {"git": shutil.which("git"), "gh": shutil.which("gh"),
-             "hermes": shutil.which(hermes_bin),
-             "vercel": shutil.which("vercel"),
-             "curl": shutil.which("curl")}
-    for tool in ((effective.get("runtime") or {}).get("tools") or {}) \
-            .get("allow") or []:
+    tools = {
+        "git": shutil.which("git"),
+        "gh": shutil.which("gh"),
+        "hermes": shutil.which(hermes_bin),
+        "vercel": shutil.which("vercel"),
+        "curl": shutil.which("curl"),
+    }
+    for tool in ((effective.get("runtime") or {}).get("tools") or {}).get(
+        "allow"
+    ) or []:
         tools.setdefault(tool, shutil.which(tool))
     providers = set()
-    for spec in ((effective.get("runtime") or {}).get("roles") or {}) \
-            .values():
+    for spec in ((effective.get("runtime") or {}).get("roles") or {}).values():
         model = str((spec or {}).get("model") or "")
         if "/" in model:
             providers.add(model.split("/", 1)[0])
     from factory_kit.execution.hermes import _auth_providers
+
     authed = _auth_providers(hermes_bin)
-    models = {p: {"authenticated": p in authed, "available": None}
-              for p in providers}
+    models = {p: {"authenticated": p in authed, "available": None} for p in providers}
     skills = readiness_mod._collect_idd(None).get("skills", {})
     return {"tools": tools, "models": models, "skills": skills}
 
@@ -202,37 +212,38 @@ def _validate_harness_contract(effective, registry):
     result, cleanup and triage providers may be distinct registrations'
     explicitly declared seams. Capability resolution never falls back
     to a capable default for a selected role."""
-    roles = ((effective.get("runtime") or {}).get("roles") or {})
+    roles = (effective.get("runtime") or {}).get("roles") or {}
     try:
         default = registry.default()
         stage = (flow_of(effective).get("stages") or {}).get("triage") or {}
         triage_role = stage.get("role") or "triage"
-        required = {"implementation": [Capability.CLEANUP],
-                    "review": [Capability.RESULTS]}
+        required = {
+            "implementation": [Capability.CLEANUP],
+            "review": [Capability.RESULTS],
+        }
         if triage_role in roles or stage.get("enabled"):
             required.setdefault(triage_role, []).append(Capability.TRIAGE)
         resolved = {}
         for role in dict.fromkeys((*roles, *required)):
-            resolved[role] = registry.resolve(
-                role, required=required.get(role, ()))
+            resolved[role] = registry.resolve(role, required=required.get(role, ()))
             if resolved[role].adapter is not default.adapter:
                 raise WorkerError(
-                    f"role {role}: shared driver cannot dispatch a "
-                    "different harness")
+                    f"role {role}: shared driver cannot dispatch a different harness"
+                )
     except WorkerError as exc:
         raise Refusal("unsupported-harness", str(exc)) from exc
     return HarnessRegistration(
         default.adapter,
         results=resolved["review"].results,
         cleanup=resolved["implementation"].cleanup,
-        triage=resolved.get(triage_role, default).triage)
+        triage=resolved.get(triage_role, default).triage,
+    )
 
 
 def _open_store(state_dir, *, readonly=False):
     if not readonly:
         os.makedirs(state_dir, exist_ok=True)
-    return IntakeStore(os.path.join(state_dir, "intake.db"),
-                       readonly=readonly)
+    return IntakeStore(os.path.join(state_dir, "intake.db"), readonly=readonly)
 
 
 def refuse_local_lane_occupant(store):
@@ -247,7 +258,8 @@ def refuse_local_lane_occupant(store):
         raise Refusal(
             "local-lane-occupied",
             "the main lane is occupied by a supervised local task; "
-            "run factory_kit.run.local tick to reconcile it")
+            "run factory_kit.run.local tick to reconcile it",
+        )
 
 
 def build(args, *, log=None, recover=True, readonly=False):
@@ -259,20 +271,22 @@ def build(args, *, log=None, recover=True, readonly=False):
     publication = publication_identity(effective)
     publication_env = _capture_publication_env(publication)
     repo_id = effective["identity"]["repo_id"]
-    full_name = (f"{effective['identity']['owner']}/"
-                 f"{effective['identity']['name']}")
+    full_name = f"{effective['identity']['owner']}/{effective['identity']['name']}"
 
-    registrations = RegistrationStore(
-        os.path.join(state_dir, "registrations.json"))
+    registrations = RegistrationStore(os.path.join(state_dir, "registrations.json"))
     record = registrations.get(repo_id)
     readiness = (record or {}).get("readiness") or {}
-    if record is None or record.get("tombstone") or \
-            readiness.get("verdict") != "ready" or \
-            readiness.get("dispatch") != "allowed":
+    if (
+        record is None
+        or record.get("tombstone")
+        or readiness.get("verdict") != "ready"
+        or readiness.get("dispatch") != "allowed"
+    ):
         raise Refusal(
             "registration-not-enabled",
             f"repo {repo_id} is not registered+ready "
-            f"(readiness={readiness.get('verdict')!r})")
+            f"(readiness={readiness.get('verdict')!r})",
+        )
 
     # The operator's remote stays on the operator's own gh login: it
     # checks the repository identity and verifies who runs an operator
@@ -284,9 +298,13 @@ def build(args, *, log=None, recover=True, readonly=False):
         remote = operator_remote
     else:
         remote = GhCliRemote(
-            repo_id, full_name, cwd=repo,
+            repo_id,
+            full_name,
+            cwd=repo,
             publication_login=publication["github_login"],
-            token_ref=publication["token"], environ=publication_env)
+            token_ref=publication["token"],
+            environ=publication_env,
+        )
     try:
         identity = operator_remote.repository_identity()
     except RemoteError as exc:
@@ -294,17 +312,17 @@ def build(args, *, log=None, recover=True, readonly=False):
     if str(identity.get("repo_id")) != str(repo_id):
         raise Refusal(
             "identity-mismatch",
-            f"remote serves {identity.get('repo_id')!r}, manifest "
-            f"binds {repo_id!r}")
+            f"remote serves {identity.get('repo_id')!r}, manifest binds {repo_id!r}",
+        )
 
     from factory_kit.execution import hermes
+
     try:
         profiles = hermes.worker_profiles(effective)
     except hermes.MissingProfile as exc:
         raise Refusal("missing-worker-profile", str(exc)) from exc
 
-    preview_cfg = ((effective.get("endpoint") or {})
-                   .get("preview") or {})
+    preview_cfg = (effective.get("endpoint") or {}).get("preview") or {}
     provider = preview_cfg.get("provider")
     if provider == PREVIEW_PROVIDER_NONE:
         # Declared no-preview contract: nothing to deploy; approval and
@@ -313,15 +331,18 @@ def build(args, *, log=None, recover=True, readonly=False):
     elif provider == "github-pages":
         build_cfg = preview_cfg.get("build") or {}
         preview_port = GitHubPagesPreview(
-            repo_root=repo, full_name=full_name,
+            repo_root=repo,
+            full_name=full_name,
             worktree_dir=os.path.join(
-                state_dir, "pages", effective["identity"]["name"]),
+                state_dir, "pages", effective["identity"]["name"]
+            ),
             build_commands=build_cfg.get("commands") or (),
             output_dir=build_cfg.get("output_dir"),
             base_env=build_cfg.get("base_env"),
             # #156: a declared publication identity pushes gh-pages under
             # its own token; reads, ``_site`` included, stay operator's.
-            publisher=None if publication is None else remote)
+            publisher=None if publication is None else remote,
+        )
         try:
             preview_port._site()
         except PreviewError as exc:
@@ -331,8 +352,7 @@ def build(args, *, log=None, recover=True, readonly=False):
         project_id = org_id = None
         if link.is_file():
             try:
-                link_json = json.loads(
-                    link.read_text(encoding="utf-8"))
+                link_json = json.loads(link.read_text(encoding="utf-8"))
                 project_id = link_json.get("projectId")
                 org_id = link_json.get("orgId")
             except (OSError, json.JSONDecodeError):
@@ -340,40 +360,59 @@ def build(args, *, log=None, recover=True, readonly=False):
         if not project_id or not org_id:
             raise Refusal(
                 "vercel-project-unlinked",
-                f"{link} lacks projectId/orgId — run `vercel link`")
-        preview_port = VercelCliPreview(repo, project_id=project_id,
-                                        org_id=org_id)
+                f"{link} lacks projectId/orgId — run `vercel link`",
+            )
+        preview_port = VercelCliPreview(repo, project_id=project_id, org_id=org_id)
 
     store = _open_store(state_dir, readonly=readonly)
     refuse_local_lane_occupant(store)
-    workspace_root = os.path.join(state_dir, "workspaces",
-                                  effective["identity"]["name"])
+    workspace_root = os.path.join(
+        state_dir, "workspaces", effective["identity"]["name"]
+    )
     readings = _preflight_readings(effective)
 
     registration = hermes.registration(
-        repo, full_name, profiles, args.board, effective,
-        on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id))
+        repo,
+        full_name,
+        profiles,
+        args.board,
+        effective,
+        on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id),
+    )
     harnesses = HarnessRegistry(
-        effective.get("runtime") or {}, {"hermes-kanban": registration})
+        effective.get("runtime") or {}, {"hermes-kanban": registration}
+    )
     ports = _validate_harness_contract(effective, harnesses)
-    issue_source = GhIssuePoller(repo_id, full_name,
-                                 opt_in_label=OPT_IN_LABEL)
+    issue_source = GhIssuePoller(repo_id, full_name, opt_in_label=OPT_IN_LABEL)
     services = compose(
         opt_in_label=OPT_IN_LABEL,
-        store=store, registrations=registrations, effective=effective,
-        worker=ports.adapter, remote=remote, preview_port=preview_port,
-        issue_source=issue_source, workspace_root=workspace_root,
-        readings=readings, now=time.time,
-        triage_engine=engine_for(effective, worker=ports.triage,
-                                 clock=time.time),
+        store=store,
+        registrations=registrations,
+        effective=effective,
+        worker=ports.adapter,
+        remote=remote,
+        preview_port=preview_port,
+        issue_source=issue_source,
+        workspace_root=workspace_root,
+        readings=readings,
+        now=time.time,
+        triage_engine=engine_for(effective, worker=ports.triage, clock=time.time),
         # The live Telegram leg (#86) when the manifest allowlists a
         # chat; otherwise compose keeps its no-op transport.
-        transport=telegram_transport_for(effective))
-    driver = Driver(repo, store=store, registrations=registrations,
-                    effective=effective, services=services,
-                    worker=ports.adapter, results=ports.results,
-                    cleanup=ports.cleanup, remote=remote,
-                    log=log or _log)
+        transport=telegram_transport_for(effective),
+    )
+    driver = Driver(
+        repo,
+        store=store,
+        registrations=registrations,
+        effective=effective,
+        services=services,
+        worker=ports.adapter,
+        results=ports.results,
+        cleanup=ports.cleanup,
+        remote=remote,
+        log=log or _log,
+    )
     driver.operator_remote = operator_remote
     if recover:
         driver.services.recovery.recover()
@@ -400,9 +439,8 @@ def _locked(args, log):
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         os.close(fd)
-        raise Refusal("driver-already-running",
-                      f"another driver holds {lock_path}")
-    return fd            # held until process exit
+        raise Refusal("driver-already-running", f"another driver holds {lock_path}")
+    return fd  # held until process exit
 
 
 def cmd_tick(args):
@@ -410,16 +448,14 @@ def cmd_tick(args):
     driver = build(args, log=_log)
     report = driver.tick()
     if args.json:
-        print(json.dumps(report, indent=2, sort_keys=True,
-                         default=str))
+        print(json.dumps(report, indent=2, sort_keys=True, default=str))
     return 0
 
 
 def is_idle(report):
     """Whether a tick report ends ``watch --until-idle``: the lane found
     nothing to dispatch and no work was driven."""
-    return (report.get("lane") or {}).get("outcome") == "idle" \
-        and not report["stages"]
+    return (report.get("lane") or {}).get("outcome") == "idle" and not report["stages"]
 
 
 def cmd_watch(args):
@@ -430,8 +466,11 @@ def cmd_watch(args):
         report = driver.tick()
         passes += 1
         if args.json:
-            print(json.dumps({"pass": passes, **report}, indent=2,
-                             sort_keys=True, default=str))
+            print(
+                json.dumps(
+                    {"pass": passes, **report}, indent=2, sort_keys=True, default=str
+                )
+            )
         if args.max_passes and passes >= args.max_passes:
             return 0
         if args.until_idle and is_idle(report):
@@ -451,10 +490,12 @@ def _redacted_work(blocks):
             if isinstance(block.get(key), str):
                 block[key] = views.redact(block[key])
         verification = block.get("verification")
-        if isinstance(verification, dict) and \
-                isinstance(verification.get("reason"), str):
+        if isinstance(verification, dict) and isinstance(
+            verification.get("reason"), str
+        ):
             block["verification"] = dict(
-                verification, reason=views.redact(verification["reason"]))
+                verification, reason=views.redact(verification["reason"])
+            )
         out.append(block)
     return out
 
@@ -466,7 +507,7 @@ def status_payload(driver):
     :func:`_redacted_work`). ``factorykit status`` renders the same
     dict, so both commands keep one shape."""
     out = dict(driver.stage_view())
-    status = driver.status()             # "repo" and "work" blocks
+    status = driver.status()  # "repo" and "work" blocks
     out.update(status, work=_redacted_work(status["work"]))
     return out
 
@@ -488,15 +529,13 @@ def observe_status(args, *, projection=None):
         elif state_paths.is_git_checkout(repo):
             effective = {}
         else:
-            raise Refusal("manifest-missing",
-                          f"{repo}/.factory-kit.yml does not exist")
+            raise Refusal("manifest-missing", f"{repo}/.factory-kit.yml does not exist")
         with closing(_open_store(state_dir, readonly=True)) as store:
             now = time.time()
             if projection is not None:
                 return projection(store, effective, state_dir, now=now)
             out = views.stage_view(store, effective, now=now)
-            status = work_status(repo, store, effective,
-                                 git=git_read, now=now)
+            status = work_status(repo, store, effective, git=git_read, now=now)
             out.update(status, work=_redacted_work(status["work"]))
             return out
     except state_paths.StateError as exc:
@@ -515,8 +554,7 @@ def cmd_status(args):
     no store row."""
     payload = observe_status(args)
     if getattr(args, "json", False):
-        print(json.dumps(payload, indent=2, sort_keys=True,
-                         default=str))
+        print(json.dumps(payload, indent=2, sort_keys=True, default=str))
     else:
         print(views.render_stage_text(payload))
     return 0
@@ -537,9 +575,12 @@ def _decide(args, verdict):
     else:
         service = driver.services.approval
     out = service.decide_operator(
-        request_id=args.request, github_login=actor,
-        verified_login=verified, verdict=verdict,
-        detail=getattr(args, "reason", None))
+        request_id=args.request,
+        github_login=actor,
+        verified_login=verified,
+        verdict=verdict,
+        detail=getattr(args, "reason", None),
+    )
     print(json.dumps(out, indent=2, sort_keys=True, default=str))
     return 0 if out.get("outcome") in ("approved", "rejected") else 1
 
@@ -564,17 +605,23 @@ def cmd_retry(args):
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     try:
         out = driver.services.lane.operator_retry(
-            repo_id, args.issue, login=args.actor or verified,
-            verified_login=verified)
+            repo_id, args.issue, login=args.actor or verified, verified_login=verified
+        )
     except Exception as exc:
-        print(json.dumps({"outcome": "denied",
-                          "reason": type(exc).__name__,
-                          "detail": str(exc)[:200]},
-                         indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "outcome": "denied",
+                    "reason": type(exc).__name__,
+                    "detail": str(exc)[:200],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
         return 1
     print(json.dumps(out, indent=2, sort_keys=True, default=str))
-    return 0 if out.get("outcome") in ("retry-authorized",
-                                      "already-queued") else 1
+    return 0 if out.get("outcome") in ("retry-authorized", "already-queued") else 1
 
 
 def cmd_triage_confirm(args):
@@ -587,11 +634,10 @@ def cmd_triage_confirm(args):
     verified = _verified_login(driver)
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     out = driver.services.triage.reconfirm(
-        repo_id, args.issue, login=args.actor or verified,
-        verified_login=verified)
+        repo_id, args.issue, login=args.actor or verified, verified_login=verified
+    )
     print(json.dumps(out, indent=2, sort_keys=True, default=str))
-    return 0 if out.get("outcome") in ("reconfirmed",
-                                      "already-reconfirmed") else 1
+    return 0 if out.get("outcome") in ("reconfirmed", "already-reconfirmed") else 1
 
 
 def cmd_override(args):
@@ -607,19 +653,34 @@ def cmd_override(args):
     flag, an empty ``--skip``, a ``--reason`` outside the enumerated
     set), 4 unable (the store refused the write)."""
     from . import override as _override
+
     driver = build(args, recover=False)
     verified = _verified_login(driver)
     repo_id = (driver.effective.get("identity") or {}).get("repo_id")
     try:
         out = _override.request_override(
-            driver.store, driver.registrations, driver.effective, repo_id,
-            args.issue, skip=args.skip, reason=args.reason,
-            login=args.actor or verified, verified_login=verified)
+            driver.store,
+            driver.registrations,
+            driver.effective,
+            repo_id,
+            args.issue,
+            skip=args.skip,
+            reason=args.reason,
+            login=args.actor or verified,
+            verified_login=verified,
+        )
     except IntakeStoreError as exc:
-        print(json.dumps({"outcome": "unable",
-                          "reason": type(exc).__name__,
-                          "detail": str(exc)[:200]},
-                         indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                {
+                    "outcome": "unable",
+                    "reason": type(exc).__name__,
+                    "detail": str(exc)[:200],
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
         return 4
     print(json.dumps(out, indent=2, sort_keys=True, default=str))
     return 0 if out.get("outcome") == "recorded" else 1
@@ -629,19 +690,26 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         prog="factory-run",
         description="The live factory-kit driver — one bounded pass "
-                    "over intake→lane→publish→verify→preview→approval→"
-                    "merge→recovery")
-    parser.add_argument("--profile", default="default",
-                        help="operator profile for state paths")
-    parser.add_argument("--state-dir",
-                        help="state directory override (wins over "
-                             "--profile)")
+        "over intake→lane→publish→verify→preview→approval→"
+        "merge→recovery",
+    )
+    parser.add_argument(
+        "--profile", default="default", help="operator profile for state paths"
+    )
+    parser.add_argument(
+        "--state-dir", help="state directory override (wins over --profile)"
+    )
     sub = parser.add_subparsers(dest="command", required=True)
-    handlers = {"tick": cmd_tick, "watch": cmd_watch,
-                "status": cmd_status, "approve": cmd_approve,
-                "reject": cmd_reject, "retry": cmd_retry,
-                "triage-confirm": cmd_triage_confirm,
-                "override": cmd_override}
+    handlers = {
+        "tick": cmd_tick,
+        "watch": cmd_watch,
+        "status": cmd_status,
+        "approve": cmd_approve,
+        "reject": cmd_reject,
+        "retry": cmd_retry,
+        "triage-confirm": cmd_triage_confirm,
+        "override": cmd_override,
+    }
     for name, help_text, add_arguments in SUBCOMMANDS:
         p = sub.add_parser(name, help=help_text)
         add_arguments(p)
@@ -654,8 +722,7 @@ def main(argv=None):
         print(f"✗ checkout-state-error: {exc}", file=sys.stderr)
         return 3
     except Refusal as exc:
-        print(f"✗ {exc.reason}: {exc.detail or ''}",
-              file=sys.stderr)
+        print(f"✗ {exc.reason}: {exc.detail or ''}", file=sys.stderr)
         return 1
 
 

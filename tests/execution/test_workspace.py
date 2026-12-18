@@ -13,9 +13,20 @@ from factory_kit.execution.workspace import Workspace
 
 def git(repo, *args):
     return subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.name=Test",
-         "-c", "user.email=test@example.test", *args],
-        text=True, capture_output=True, check=True).stdout.strip()
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            *args,
+        ],
+        text=True,
+        capture_output=True,
+        check=True,
+    ).stdout.strip()
 
 
 class WorkspaceParity(unittest.TestCase):
@@ -27,8 +38,7 @@ class WorkspaceParity(unittest.TestCase):
                 git(repo, "init", "-b", "main")
                 git(repo, "commit", "--allow-empty", "-m", "initial")
                 git(repo, "remote", "add", "origin", str(repo))
-                yield Workspace(str(repo), str(Path(d) / "ws"),
-                                "owner", "task", branch)
+                yield Workspace(str(repo), str(Path(d) / "ws"), "owner", "task", branch)
 
     def denied(self, ws, head):
         with self.assertRaises(WorkerError):
@@ -51,8 +61,12 @@ class WorkspaceParity(unittest.TestCase):
             head = ws.prepare().head
             other = Path(ws.repo).parent / "other"
             git(ws.repo, "clone", ws.repo, str(other))
-            for change in (dict(work_key="other"), dict(task_id="other"),
-                           dict(repo=str(other)), dict(base_ref="main")):
+            for change in (
+                dict(work_key="other"),
+                dict(task_id="other"),
+                dict(repo=str(other)),
+                dict(base_ref="main"),
+            ):
                 self.denied(replace(ws, **change), head)
 
     def test_wrong_branch_and_wrong_base(self):
@@ -73,8 +87,7 @@ class WorkspaceParity(unittest.TestCase):
         for ws in self.policies():
             head = ws.prepare().head
             git(ws.repo, "worktree", "remove", ws.path)
-            args = ([ws.path, ws.branch] if ws.branch
-                    else ["--detach", ws.path, head])
+            args = [ws.path, ws.branch] if ws.branch else ["--detach", ws.path, head]
             git(ws.repo, "worktree", "add", *args)
             self.denied(ws, head)
             self.assertEqual(git(ws.path, "rev-parse", "HEAD"), head)
@@ -102,7 +115,12 @@ class WorkspaceParity(unittest.TestCase):
             self.denied(ws, head)
 
     def test_fixture_import_does_not_load_adapter(self):
-        subprocess.run([sys.executable, "-c",
-                        "import sys, factory_kit.run.local; "
-                        "assert 'factory_kit.execution.hermes' not in sys.modules"],
-                       check=True)
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sys, factory_kit.run.local; "
+                "assert 'factory_kit.execution.hermes' not in sys.modules",
+            ],
+            check=True,
+        )

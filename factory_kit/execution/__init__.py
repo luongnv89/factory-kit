@@ -22,13 +22,19 @@ Cooperating pieces over the durable intake tables:
   idle audit (A7).
 """
 
-from .harness import (Capability, HarnessRegistration, HarnessRegistry)
+from .harness import Capability, HarnessRegistration, HarnessRegistry
 from .lane import ExecutionLane, LaneError
 from .limits import LaneLimits, budget_status
 from .preflight import dispatch_gate
-from .worker import (DispatchContext,
-                     ScriptedWorker, SessionHandle, WorkerError,
-                     WorkerPort, WorkerResult, new_session_id)
+from .worker import (
+    DispatchContext,
+    ScriptedWorker,
+    SessionHandle,
+    WorkerError,
+    WorkerPort,
+    WorkerResult,
+    new_session_id,
+)
 
 __all__ = [
     "Capability",
@@ -53,5 +59,6 @@ __all__ = [
 def __getattr__(name):
     if name == "HermesKanbanWorker":
         from .hermes import HermesKanbanWorker
+
         return HermesKanbanWorker
     raise AttributeError(name)

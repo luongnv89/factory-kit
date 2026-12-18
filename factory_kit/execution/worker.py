@@ -57,7 +57,7 @@ class DispatchContext:
     policy_digest: str
     workspace: str
     limits: dict
-    acceptance_ref: str          # repository/issue criteria reference
+    acceptance_ref: str  # repository/issue criteria reference
     tools_allow: tuple = ()
     #: The ``runtime.roles`` entry whose worker profile the session
     #: runs under; ``None`` is ``role`` itself. A plan session (#107)
@@ -118,14 +118,14 @@ class WorkerResult:
     transition. ``active_seconds=None`` / ``usage=None`` report unknown;
     the lane records them honestly rather than zero-filling."""
 
-    verdict: str                     # completed | changes-requested |
-                                     # failed | blocked
+    verdict: str  # completed | changes-requested |
+    # failed | blocked
     detail: str = ""
     active_seconds: float | None = None
     # Aggregate counters only — this map is persisted verbatim into the
     # durable usage row + attempt_finished event, which never carries
     # bodies, transcripts or credentials (§7.1 evidence rules).
-    usage: dict | None = None        # {"tokens": …, "provider": …} etc.
+    usage: dict | None = None  # {"tokens": …, "provider": …} etc.
     #: A plan session's reported metadata (#107) — the lane parses its
     #: ``plan`` key with :func:`factory_kit.execution.plan.parse_plan`
     #: and records only the typed result. Review and implementation
@@ -170,8 +170,7 @@ class WorkerError(Exception):
 #: ``result_for`` re-read.
 _LANE_METADATA_KEYS = {
     "implementation": ("head_sha", "dispositions"),
-    "review": ("verdict", "reviewed_sha", "structured_findings",
-               "resolved_findings"),
+    "review": ("verdict", "reviewed_sha", "structured_findings", "resolved_findings"),
 }
 
 
@@ -194,20 +193,35 @@ def _result_metadata(role, metadata, observed_head=None):
     return out or None
 
 
-
 def task_identity(ctx: DispatchContext) -> dict:
     """Stable input envelope; adapters supply the untrusted payload separately."""
-    return {"attempt_id": ctx.attempt_id, "work_key": ctx.work_key,
-            "session_id": ctx.session_id, "task_id": ctx.task_id,
-            "workspace": ctx.workspace}
+    return {
+        "attempt_id": ctx.attempt_id,
+        "work_key": ctx.work_key,
+        "session_id": ctx.session_id,
+        "task_id": ctx.task_id,
+        "workspace": ctx.workspace,
+    }
 
 
-def candidate_result(role, verdict, *, detail="", active_seconds=None,
-                     usage=None, metadata=None, observed_head=None):
+def candidate_result(
+    role,
+    verdict,
+    *,
+    detail="",
+    active_seconds=None,
+    usage=None,
+    metadata=None,
+    observed_head=None,
+):
     """Normalize a runtime report without committing any lane transition."""
-    return WorkerResult(verdict=verdict, detail=str(detail or "")[:400],
-                        active_seconds=active_seconds, usage=usage,
-                        metadata=_result_metadata(role, metadata, observed_head))
+    return WorkerResult(
+        verdict=verdict,
+        detail=str(detail or "")[:400],
+        active_seconds=active_seconds,
+        usage=usage,
+        metadata=_result_metadata(role, metadata, observed_head),
+    )
 
 
 class ScriptedWorker(WorkerPort):
@@ -223,18 +237,20 @@ class ScriptedWorker(WorkerPort):
     def __init__(self, script=None, *, terminations=None):
         self.script = dict(script or {})
         self.terminations = dict(terminations or {})
-        self.started = []          # DispatchContext per session, in order
-        self.handles = {}          # attempt_id -> SessionHandle
+        self.started = []  # DispatchContext per session, in order
+        self.handles = {}  # attempt_id -> SessionHandle
         self.beats = []
         self._model_calls = 0
 
     def start(self, ctx: DispatchContext) -> SessionHandle:
         if ctx.role not in SUPPORTED_ROLES:
             raise WorkerError(f"unsupported role {ctx.role!r}")
-        handle = SessionHandle(session_id=ctx.session_id,
-                               attempt_id=ctx.attempt_id,
-                               role=ctx.role,
-                               started_epoch=0.0)
+        handle = SessionHandle(
+            session_id=ctx.session_id,
+            attempt_id=ctx.attempt_id,
+            role=ctx.role,
+            started_epoch=0.0,
+        )
         self.started.append(ctx)
         self.handles[ctx.attempt_id] = handle
         self._model_calls += 1
@@ -248,13 +264,18 @@ class ScriptedWorker(WorkerPort):
         if callable(spec):
             out = spec(self.started[-1])
         elif isinstance(spec, (list, tuple)):
-            idx = sum(1 for c in self.started
-                      if c.role == handle.role) - 1
-            out = spec[min(max(idx, 0), len(spec) - 1)] if spec else \
-                WorkerResult(verdict="completed")
+            idx = sum(1 for c in self.started if c.role == handle.role) - 1
+            out = (
+                spec[min(max(idx, 0), len(spec) - 1)]
+                if spec
+                else WorkerResult(verdict="completed")
+            )
         else:
-            out = spec if isinstance(spec, WorkerResult) else \
-                WorkerResult(verdict="completed")
+            out = (
+                spec
+                if isinstance(spec, WorkerResult)
+                else WorkerResult(verdict="completed")
+            )
         if isinstance(out, WorkerResult):
             return out
         return WorkerResult(verdict=str(out))
@@ -277,5 +298,6 @@ def __getattr__(name):
     # Historical imports stay valid without loading an adapter for fixtures.
     if name in {"HermesKanbanWorker", "ROLE_SKILL", "TRIAGE_SKILL"}:
         from . import hermes
+
         return getattr(hermes, name)
     raise AttributeError(name)
