@@ -1875,11 +1875,19 @@ class ExecutionLane:
         effective = new_effective or self.configs.get(repo_id)
         if effective is None:
             raise LaneError(f"no effective config for {repo_id!r}")
-        with self.store.transact() as tx:
-            if target_guard and not target_guard(tx, old_key):
-                return {"outcome": "denied", "reason": "stale-target"}
-            advanced = self.registrations.authorize_generation(
+        # Preserve the unguarded operator API's RegistrationError contract:
+        # transact wraps exceptions in IntakeStoreError. Only snapshot-bound
+        # requests need generation issuance inside the target check's lock.
+        def authorize():
+            return self.registrations.authorize_generation(
                 repo_id, effective, authorized_by=authorized_by)
+
+        advanced = None if target_guard else authorize()
+        with self.store.transact() as tx:
+            if target_guard:
+                if not target_guard(tx, old_key):
+                    return {"outcome": "denied", "reason": "stale-target"}
+                advanced = authorize()
             new_gen = advanced["generation"]
             new_key = work_key_for(authority, issue, new_gen)
             if tx.get_work(new_key) is None:
