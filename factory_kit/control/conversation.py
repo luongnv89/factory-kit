@@ -3,8 +3,8 @@
 Construct one service per source namespace (include the tenant/channel if
 message IDs are only unique there). The adapter verifies transport context
 and maps the sender to a manifest principal, never from the message body.
-The worker pulls notes for its exact attempt; ingestion never promises a
-runtime received anything, and does not invoke a worker inside a DB lock.
+Workers without a registered live port pull notes for their exact attempt.
+No worker call runs inside a DB lock.
 """
 
 from dataclasses import dataclass
@@ -14,6 +14,8 @@ import json
 from factory_kit.config import schema
 from factory_kit.control import commands, steering
 from factory_kit.durable.store import _utcnow
+from factory_kit.execution.harness import Capability, HarnessRegistry
+from factory_kit.execution.worker import WorkerError
 
 
 @dataclass(frozen=True)
@@ -38,12 +40,13 @@ class ConversationService:
     control handlers; decisions remain exclusive to approval adapters.
     """
 
-    def __init__(self, control, *, source: str, authenticate):
+    def __init__(self, control, *, source: str, authenticate, harnesses=None):
         if not isinstance(source, str) or not source.strip():
             raise ValueError("source required")
         self.control = control
         self.source = source
         self.authenticate = authenticate
+        self.harnesses = dict(harnesses or {})
 
     def _project(self, repo_id):
         if not isinstance(repo_id, str):
@@ -79,7 +82,8 @@ class ConversationService:
         actor, effective, generation = auth
         if not isinstance(work_key, str):
             return _reject("invalid-target")
-        if not isinstance(message_id, str) or not message_id.strip():
+        if not isinstance(message_id, str) or not message_id.strip() or \
+                len(message_id) > 512:
             return _reject("no-message-id")
         note = action in ("message", "follow-up")
         if not note and action not in ("status", "pause", "resume",
@@ -109,7 +113,8 @@ class ConversationService:
                 if prior[:4] != (work_key, attempt_id, actor_ref, action):
                     return _reject("message-conflict")
                 state = prior[4]
-                return {"ok": state not in ("dispatching", "rejected"),
+                return {"ok": state not in ("dispatching", "rejected",
+                                           "sending", "uncertain"),
                         "outcome": "duplicate", "recorded_outcome": state}
 
             if attempt_id and not self._target(
@@ -120,6 +125,9 @@ class ConversationService:
             # not repeat that effect. An unresolved dispatch is uncertain.
             state = ("follow-up" if action == "follow-up" else
                      "queued" if note else "dispatching")
+            live = self._live_port(effective, attempt_id) if action == "message" else None
+            if live:
+                state = "sending"
             tx._q(
                 "INSERT INTO conversation_receipts "
                 "(receipt,work_key,attempt_id,actor_ref,action,state,received,seq)"
@@ -129,7 +137,24 @@ class ConversationService:
             if note:
                 tx._q("INSERT INTO conversation_private VALUES (?,?)",
                       (receipt, text))
-                return {"ok": True, "outcome": state, "receipt": receipt}
+                if not live:
+                    return {"ok": True, "outcome": state, "receipt": receipt}
+
+        if live:
+            # The durable send claim is the delivery boundary. An ambiguous
+            # failure (including a crash) must never fall back to a second
+            # delivery on the next turn.
+            port, handle = live
+            try:
+                port.send_message(handle, text)
+            except Exception:
+                state = "uncertain"
+            else:
+                state = "live"
+            with self.control.store.transact() as tx:
+                tx._q("UPDATE conversation_receipts SET state=? "
+                      "WHERE receipt=? AND state='sending'", (state, receipt))
+            return {"ok": state == "live", "outcome": state, "receipt": receipt}
 
         check = commands._typed(
             {"action": action, "repo_id": repo_id, "issue": work["issue"],
@@ -142,6 +167,22 @@ class ConversationService:
         if attempt_id:
             cmd["attempt_id"] = attempt_id
         return self.control._dispatch(cmd, effective, _utcnow())
+
+    def _live_port(self, effective, attempt_id):
+        lane = self.control.lane
+        if not lane or not self.harnesses or not steering.live_supported(effective):
+            return None
+        handle = lane._handles.get(attempt_id)
+        if not handle or handle.attempt_id != attempt_id:
+            return None
+        registry = HarnessRegistry(effective["runtime"], self.harnesses)
+        try:
+            ports = registry.resolve(handle.role, required=[Capability.MESSAGING])
+        except WorkerError:
+            return None
+        if ports.adapter is not lane.worker or ports.messaging is None:
+            return None
+        return ports.messaging, handle
 
     @staticmethod
     def _target(tx, work, attempt_id, *, follow_up=False):
@@ -157,18 +198,12 @@ class ConversationService:
                 attempt_id, "completed")
         return work["state"] == "active" and attempt_id in tx.active_attempt_ids(key)
 
-    def take(self, *, repo_id, work_key, attempt_id, live=False):
-        """Trusted runtime port: atomically take queued notes once.
-
-        Only live-capable runtimes may pull mid-turn. Otherwise the same
-        notes stay queued for the next turn of this attempt, never a retry.
-        """
+    def take(self, *, repo_id, work_key, attempt_id):
+        """Trusted runtime port: take notes once at this attempt's next turn."""
         project = self._project(repo_id)
-        if not project:
+        if not project or not isinstance(work_key, str):
             return []
-        effective, generation = project
-        if live and not steering.live_supported(effective):
-            return []
+        _, generation = project
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)
             if not work or work["repo_id"] != repo_id or \
@@ -180,15 +215,15 @@ class ConversationService:
                 "conversation_private USING(receipt) WHERE work_key=? "
                 "AND attempt_id=? AND state='queued' ORDER BY seq",
                 (work_key, attempt_id)).fetchall()
-            tx._q("UPDATE conversation_receipts SET state=? WHERE "
+            tx._q("UPDATE conversation_receipts SET state='next-turn' WHERE "
                   "work_key=? AND attempt_id=? AND state='queued'",
-                  ("live" if live else "next-turn", work_key, attempt_id))
+                  (work_key, attempt_id))
             return [{"receipt": key, "text": text} for key, text in rows]
 
     def thread(self, context, *, repo_id, work_key):
         """Read retained conversation in commit order, never across repos."""
         auth = self._authorize(context, repo_id)
-        if not auth:
+        if not auth or not isinstance(work_key, str):
             return []
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)

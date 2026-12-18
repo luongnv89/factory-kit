@@ -3,11 +3,14 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Barrier
+from unittest.mock import Mock
 
 from control.test_actions import ControlFixture
 from factory_kit.control import ControlService
 from factory_kit.control.conversation import Actor, ConversationService
 from factory_kit.durable.store import IntakeStore
+from factory_kit.execution.harness import HarnessRegistration, LiveMessaging
+from factory_kit.execution.worker import SessionHandle
 from factory_kit.privacy.retention import cleanup
 
 
@@ -21,14 +24,14 @@ class TestConversation(ControlFixture):
         self.context = object()
         self.channel = self.adapter("first")
 
-    def adapter(self, source, control=None):
+    def adapter(self, source, control=None, harnesses=None):
         def authenticate(context):
             if context is self.context:
                 return Actor(self.repo_id, "luongnv89")
             return None
 
         return ConversationService(control or self.control, source=source,
-                                   authenticate=authenticate)
+                                   authenticate=authenticate, harnesses=harnesses)
 
     def note(self, channel=None, mid="1", **kwargs):
         fields = {**self.target, "attempt_id": "one",
@@ -82,15 +85,36 @@ class TestConversation(ControlFixture):
         self.assertEqual(self.channel.take(**self.target, attempt_id="one"), [])
 
     def test_live_capability_and_next_turn(self):
-        self.assertEqual(self.note()["outcome"], "queued")
+        handle = SessionHandle("session", "one", "implementation", self._now())
+        self.lane._handles["one"] = handle
+        live = Mock(spec=LiveMessaging)
+        runtime = self.eff["runtime"]
+        channel = self.adapter("first", harnesses={
+            runtime["name"]: HarnessRegistration(self.worker, messaging=live)})
+        self.assertEqual(self.note(channel)["outcome"], "queued")
+        live.send_message.assert_not_called()
         target = dict(**self.target, attempt_id="one")
-        self.assertEqual(self.channel.take(**target, live=True), [])
         self.assertEqual(self.channel.take(**target)[0]["text"], "private note")
         self.assertEqual(self.note()["recorded_outcome"], "next-turn")
-        self.eff["runtime"]["capabilities"] = {"allow": ["steering.live"]}
-        self.note(mid="2")
-        self.assertEqual(len(self.channel.take(**target, live=True)), 1)
+        runtime["capabilities"] = {"allow": ["steering.live"]}
+        self.assertEqual(self.note(channel, "2")["outcome"], "live")
         self.assertEqual(self.note(mid="2")["recorded_outcome"], "live")
+        live.send_message.assert_called_once_with(handle, "private note")
+        live.send_message.side_effect = TimeoutError()
+        self.assertFalse(self.note(channel, "3")["ok"])
+        self.assertEqual(self.note(channel, "3")["recorded_outcome"], "uncertain")
+        self.assertEqual(live.send_message.call_count, 2)
+        self.assertEqual(self.channel.take(**target), [])
+        self.assertEqual(self.note(mid="4")["outcome"], "queued")
+
+    def test_invalid_input_and_exact_private_text(self):
+        self.assertEqual(self.note(mid="x" * 513)["reason"], "no-message-id")
+        self.assertEqual(self.note(text=" ")["reason"], "invalid-text")
+        self.assertEqual(self.note(work_key=[])["reason"], "invalid-target")
+        message = "日本語: <b>don't change 'this'</b>"
+        self.assertTrue(self.note(text=message)["ok"])
+        self.assertEqual(self.channel.thread(self.context, **self.target)[0]["text"],
+                         message)
 
     def test_cancel_fences_queue_and_duplicate_command(self):
         self.note()
