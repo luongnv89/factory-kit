@@ -390,7 +390,7 @@ def _activities(events) -> list[dict]:
     return chosen
 
 
-def task_view(store, effective, state_dir, *, now) -> dict:
+def task_view(store, effective, state_dir, *, now, reference=None) -> dict:
     """The safe task-board rows for the dashboard.
 
     This is a pure read projection over an already open read-only store:
@@ -447,6 +447,8 @@ def task_view(store, effective, state_dir, *, now) -> dict:
             },
             "activity": _activities(events_by_work.get(key, [])),
         })
+        if reference and work.get("repo_id") == effective.get("identity", {}).get("repo_id"):
+            rows[-1]["target"] = reference(key)
 
     hosted = "unknown"
     if hosted_present:

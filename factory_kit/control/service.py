@@ -293,6 +293,13 @@ class ControlService:
                 "work_key": work["work_key"],
                 "text": self._status_text(work)}
 
+    def _stale_target(self, tx, cmd, received_at):
+        guard = cmd.get("target_guard")
+        if not guard or guard(tx, cmd["work_key"]):
+            return None
+        self._record(tx, cmd, received_at, "rejected", reason="stale-target")
+        return {"ok": False, "outcome": "rejected", "reason": "stale-target"}
+
     def _do_pause(self, cmd, work, effective, received_at):
         work_key = work["work_key"]
         pause = self.store.pause_info(work_key)
@@ -304,6 +311,8 @@ class ControlService:
         active = [r for r in self.store.attempt_rows()
                   if r["work_key"] == work_key and r["state"] == "active"]
         with self.store.transact() as tx:
+            if stale := self._stale_target(tx, cmd, received_at):
+                return stale
             if active:
                 # A stage is in flight: the boundary is requested; the
                 # lane commits ``paused`` when that stage completes and
@@ -353,6 +362,8 @@ class ControlService:
                              "blocked", "canceled"):
             return self._reject_cmd(cmd, "work-terminal", received_at)
         with self.store.transact() as tx:
+            if stale := self._stale_target(tx, cmd, received_at):
+                return stale
             # ``resumed`` keeps ``paused_stage`` (the upsert preserves
             # it) — the lane restarts exactly at the held boundary.
             tx.set_pause(work_key, "resumed",
@@ -384,6 +395,14 @@ class ControlService:
         # fence — the fence is durable before termination starts and
         # inside the authenticated handler's receipt window (A3).
         with self.store.transact() as tx:
+            if stale := self._stale_target(tx, cmd, received_at):
+                return stale
+            # A detached dashboard has no in-process handle. Even if a
+            # runtime record is missing, an active ledger row needs proof
+            # of exit before a replacement may run.
+            termination_args = {}
+            if cmd.get("target_guard"):
+                termination_args["expected_attempts"] = tx.active_attempt_ids(work_key)
             tx.fence_work_tx(work_key, "cancel", work["generation"])
             # F12 A5 — cancellation voids standing approvals inside
             # the same commit as the fence: the generation can never
@@ -394,7 +413,7 @@ class ControlService:
         # Termination is a separate persisted outcome (A4): the fence
         # ack above vs resolve_fence's confirmed/quarantined below.
         term = self.lane.terminate_work(
-            work_key, reason="cancel", deadline_s=30.0)
+            work_key, reason="cancel", deadline_s=30.0, **termination_args)
         # Confirmed task termination starts the preview cleanup window
         # (F11 A5): owned deployments are removed under the configured
         # deadline; a provider outage leaves a visible backlog entry —
@@ -433,7 +452,8 @@ class ControlService:
         # Retry = fresh authorized generation (authorize_generation);
         # the control actor is the attributable principal (A4).
         result = self.lane.request_retry(
-            cmd["repo_id"], cmd["issue"], authorized_by=cmd["actor_ref"])
+            cmd["repo_id"], cmd["issue"], authorized_by=cmd["actor_ref"],
+            target_guard=cmd.get("target_guard"))
         accepted = result["outcome"] == "retry-authorized"
         with self.store.transact() as tx:
             self._record(

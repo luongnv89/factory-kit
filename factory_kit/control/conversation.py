@@ -73,8 +73,48 @@ class ConversationService:
             return None
         return actor, effective, generation
 
+    def _selection(self, tx, work):
+        """Snapshot the control boundary, including gaps between attempts."""
+        key = work["work_key"]
+        active = sorted(tx.active_attempt_ids(key))
+        last = tx._q("SELECT attempt_id,state FROM attempt_ledger WHERE "
+                     "work_key=? ORDER BY rowid DESC LIMIT 1", (key,)).fetchone()
+        pause = tx.pause_info(key)
+        fence = tx.fence_state(key)
+        pending = tx.pending_steer(key)
+        state = work["state"]
+        revision = _ref(key, work["generation"], state, active, last,
+                        pause, fence, pending, work.get("context_fingerprint"))
+        actions = []
+        attempt = active[0] if len(active) == 1 else None
+        if not pending and len(active) <= 1:
+            if not active and state in ("completed", "canceled", "parked", "blocked"):
+                if not fence or tx.replacement_eligible(key):
+                    actions.append("retry")
+            if not (fence or {}).get("fenced"):
+                if state in ("pending", "active"):
+                    paused = pause["pause_state"] in ("requested", "paused")
+                    actions.extend(["resume" if paused else "pause", "cancel"])
+                    if attempt and state == "active":
+                        actions.append("message")
+                elif state == "completed" and last and last[1] == "completed":
+                    attempt = last[0]
+                    actions.append("follow-up")
+        return {"revision": revision, "state": state, "attempt": attempt,
+                "actions": actions, "pause": pause["pause_state"]}
+
+    def selection(self, context, *, repo_id, work_key):
+        auth = self._authorize(context, repo_id)
+        if auth:
+            with self.control.store.transact() as tx:
+                work = tx.get_work(work_key)
+                if work and work["repo_id"] == repo_id and work["generation"] == auth[2]:
+                    return self._selection(tx, work)
+        return None
+
     def handle(self, context, message_id: str, *, repo_id: str,
-               work_key: str, action="message", attempt_id=None, text=None):
+               work_key: str, action="message", attempt_id=None, text=None,
+               expected_revision=None):
         """Submit a note, explicit follow-up, or structured control action."""
         auth = self._authorize(context, repo_id)
         if not auth:
@@ -100,6 +140,16 @@ class ConversationService:
 
         receipt = "thread:" + _ref(self.source, message_id)
         actor_ref = "actor:" + _ref(actor.github_actor)
+
+        def current(tx, key):
+            row = tx.get_work(key)
+            if key != work_key or not row or not self._authorize(context, repo_id):
+                return False
+            target = self._selection(tx, row)
+            return (target["revision"] == expected_revision and
+                    action in target["actions"] and
+                    self._project(repo_id)[1] == generation)
+
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)
             if not work or work["repo_id"] != repo_id:
@@ -118,6 +168,8 @@ class ConversationService:
 
             if work["generation"] != generation:
                 return _reject("invalid-target")
+            if expected_revision is not None and not current(tx, work_key):
+                return _reject("stale-target")
             if attempt_id and not self._target(
                     tx, work, attempt_id, follow_up=action == "follow-up"):
                 return _reject("stale-attempt")
@@ -165,6 +217,8 @@ class ConversationService:
             return _reject(check["reason"])
         cmd = check["value"]
         cmd["conversation"] = True
+        if expected_revision is not None:
+            cmd["target_guard"] = current
         if attempt_id:
             cmd["attempt_id"] = attempt_id
         return self.control._dispatch(cmd, effective, _utcnow())

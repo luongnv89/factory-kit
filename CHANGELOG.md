@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `factorykit serve --interactive` adds authenticated per-task threads,
+  delivery state and confirmed execution controls to the loopback dashboard.
+  The default remains read-only (#223).
 - Shared conversation service for trusted adapters (#222). Private messages
   target a single project, task and attempt. A registered live messaging
   port can deliver them immediately; otherwise the worker can take them

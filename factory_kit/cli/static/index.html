@@ -11,7 +11,7 @@
 <body>
 <main>
   <h1>factorykit</h1>
-  <p class="sub">read-only flow dashboard · loopback only</p>
+  <p class="sub">flow dashboard · loopback only</p>
 
   <form id="gate" method="post" autocomplete="off">
     <label for="code">Access code</label>
@@ -46,6 +46,18 @@
         <span id="tasks-hosted">hosted data: unknown</span>
       </div>
       <p id="tasks-note" hidden></p>
+      <section id="thread" hidden aria-labelledby="thread-title">
+        <div class="row spread">
+          <h3 id="thread-title"></h3>
+          <button type="button" id="thread-close">Close</button>
+        </div>
+        <p id="thread-state"></p>
+        <ol id="thread-history"></ol>
+        <label for="thread-text">Private note · cannot grant approval</label>
+        <textarea id="thread-text" rows="3" autocomplete="off" disabled></textarea>
+        <div class="row" id="thread-actions"></div>
+        <p role="status" id="thread-result"></p>
+      </section>
       <p id="tasks-empty" class="hint" hidden>no tasks in the flow</p>
       <ol id="task-list"></ol>
     </section>

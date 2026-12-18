@@ -1,9 +1,10 @@
 """``factorykit serve`` (issues #214, #215 and #216).
 
-A loopback-only read-only dashboard over the same local observation as
+A loopback-only dashboard, read-only unless explicitly interactive, over
+the same local observation as
 :mod:`factory_kit.cli.commands.status`, its safe task-board projection
 and a shallow redacted snapshot of the selected repository's local git
-state — never a remote call, never a driver. The server of
+state. Only interactive thread requests use the operator driver. The server of
 :mod:`factory_kit.cli.dashboard` binds ``127.0.0.1`` only; ``--port``
 picks the port (0, the default, a free one). There is no host option.
 
@@ -21,6 +22,7 @@ import argparse
 import signal
 import tempfile
 from contextlib import nullcontext
+from functools import partial
 
 from ..exitcodes import ExitCode, UnableError
 from ..options import Options
@@ -53,6 +55,8 @@ def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
                     "with a per-server access code. Ctrl+C stops it.")
     parser.add_argument("--port", type=_port, default=0,
                         help="port to listen on (0: a free one; default)")
+    parser.add_argument("--interactive", action="store_true",
+                        help="enable private chat and controls as the verified GitHub operator")
     parser.set_defaults(func=cmd_serve)
 
 
@@ -63,11 +67,12 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
     from .. import dashboard, dashboard_session
     from ..tasks import task_view
 
+    ns = argparse.Namespace(
+        repo=opts.repo, state_dir=opts.state_dir,
+        state_dir_source=opts.sources.get("state_dir"),
+        profile=opts.profile, board=None)
+
     def observe(*, projection=None) -> dict:
-        ns = argparse.Namespace(
-            repo=opts.repo, state_dir=opts.state_dir,
-            state_dir_source=opts.sources.get("state_dir"),
-            profile=opts.profile, board=None)
         return run_cli.observe_status(ns, projection=projection)
 
     try:
@@ -75,8 +80,12 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
     except run_cli.Refusal as exc:
         return refused(exc, opts)
 
+    chat = None
+    if getattr(args, "interactive", False):
+        from ..dashboard_chat import DashboardChat
+        chat = DashboardChat(ns)
     singleton = dashboard_session.session(opts.repo, opts.state_dir) \
-        if args.port == 0 else nullcontext(None)
+        if args.port == 0 and not chat else nullcontext(None)
     with singleton as lease:
         if lease is not None and not lease.owner:
             print(f'http://127.0.0.1:{lease.port}/', flush=True)
@@ -91,7 +100,9 @@ def cmd_serve(args: argparse.Namespace, opts: Options) -> int:
         try:
             server = dashboard.make_server(
                 args.port, code, observe, repo=opts.repo,
-                tasks=lambda: observe(projection=task_view))
+                tasks=lambda: observe(projection=partial(
+                    task_view, reference=chat.reference) if chat else task_view),
+                chat=chat)
         except OSError as exc:
             raise UnableError(
                 f"cannot bind 127.0.0.1:{args.port}: {exc.strerror or exc}",

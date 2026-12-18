@@ -1482,7 +1482,7 @@ class ExecutionLane:
                 "lane_recovered": self._recover_lane(timeout_s)}
 
     def terminate_work(self, work_key, *, reason="cancel",
-                       deadline_s=30.0):
+                       deadline_s=30.0, expected_attempts=()):
         """Terminate every live worker/descendant of ``work_key`` —
         called *after* the generation fence already committed (the
         control service writes its command record and the fence in one
@@ -1515,10 +1515,10 @@ class ExecutionLane:
         records = {r["attempt_id"]: r for r in
                    self.store.attempt_record_rows(work_key)}
         outcomes = []
-        for attempt_id in sorted(records):
+        for attempt_id in sorted(set(records).union(expected_attempts)):
             handle = self._handles.pop(attempt_id, None)
             if handle is None:
-                ended = records[attempt_id].get("ended")
+                ended = records.get(attempt_id, {}).get("ended")
                 outcomes.append({
                     "attempt_id": attempt_id,
                     "termination": "confirmed" if ended else
@@ -1831,7 +1831,7 @@ class ExecutionLane:
         return {"outcome": "denied", "reason": reason}
 
     def request_retry(self, repo_id, issue, *, authorized_by,
-                      new_effective=None):
+                      new_effective=None, target_guard=None):
         """An explicit, attributable operator retry.
 
         Requires the prior generation fenced with termination
@@ -1875,11 +1875,13 @@ class ExecutionLane:
         effective = new_effective or self.configs.get(repo_id)
         if effective is None:
             raise LaneError(f"no effective config for {repo_id!r}")
-        advanced = self.registrations.authorize_generation(
-            repo_id, effective, authorized_by=authorized_by)
-        new_gen = advanced["generation"]
-        new_key = work_key_for(authority, issue, new_gen)
         with self.store.transact() as tx:
+            if target_guard and not target_guard(tx, old_key):
+                return {"outcome": "denied", "reason": "stale-target"}
+            advanced = self.registrations.authorize_generation(
+                repo_id, effective, authorized_by=authorized_by)
+            new_gen = advanced["generation"]
+            new_key = work_key_for(authority, issue, new_gen)
             if tx.get_work(new_key) is None:
                 seq = tx.next_seq()
                 task_id = f"fk-task-{seq:06d}"

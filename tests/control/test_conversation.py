@@ -60,6 +60,22 @@ class TestConversation(ControlFixture):
         for attempt in ("one", "two"):
             self.assertEqual(self.channel.take(**self.target, attempt_id=attempt), [])
 
+    def test_attempt_changes_between_reservation_and_control_transaction(self):
+        view = self.channel.selection(self.context, **self.target)
+        dispatch = self.control._dispatch
+
+        def replace_attempt(*args):
+            self.store.end_attempt("one")
+            self.store.begin_attempt(self.work, "implementation", "replacement")
+            return dispatch(*args)
+
+        self.control._dispatch = replace_attempt
+        result = self.channel.handle(self.context, "stop", **self.target,
+                                     action="cancel", expected_revision=view["revision"])
+        self.assertEqual(result["reason"], "stale-target")
+        self.assertIsNone(self.store.fence_state(self.work))
+        self.assertEqual(self.store.active_attempt_ids(self.work), ["replacement"])
+
     def test_concurrent_channels_and_restart(self):
         db = IntakeStore(Path(self.tmp.name) / "in.db")
         self.addCleanup(db.db.close)
