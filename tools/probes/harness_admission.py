@@ -76,6 +76,7 @@ import argparse
 import json
 import platform
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -269,12 +270,14 @@ def _derive_capabilities(src, cand):
                ).lower()
     rt = runtimes.get(harness) or {}
     binary = bool(rt.get("present")) and bool(rt.get("version"))
-    pooled = "openai-codex" in auth_providers
+    pooled = (cand.get("harness") == "codex-cli"
+              and harness == "codex"
+              and "openai-codex" in auth_providers)
 
     derived = {}
-    # Presence + a pooled provider is *host* readiness, not lane
-    # readiness: substantive readiness/auth on the candidate lane was
-    # never probed, so the honest state caps at conditional.
+    # Presence + the codex lane's pooled provider is *host* readiness,
+    # not lane readiness: substantive readiness/auth on the candidate
+    # lane was never probed, so the honest state caps at conditional.
     derived["readiness_auth"] = ("conditional" if binary and pooled
                                  else "unproven")
     for cap, op in (("start", "start"), ("liveness", "liveness"),
@@ -574,7 +577,7 @@ def _gate_single_candidate(src, candidates):
     host/model/skill provenance. Zero or multiple candidates both fail
     the 'exactly one' contract."""
     names = ["candidate", "readiness", "recipe", "boundary_map"]
-    ev = ["tests/fixtures/adapters/candidate-codex-cli.json",
+    ev = [src["candidate"]["path"],
           "docs/spike/hermes-boundary-map.md",
           "docs/decisions/tested-recipe-selection.md"]
     blockers = []
@@ -659,7 +662,7 @@ def _gate_maintenance_cost(src, candidates):
     context cited. Documentation is the gate — the justification fails
     on demand, not here."""
     names = ["candidate", "evaluation"]
-    ev = ["tests/fixtures/adapters/candidate-codex-cli.json",
+    ev = [src["candidate"]["path"],
           "docs/measurements/pilot-evaluation-2026-10-05.json#burden"]
     if not candidates:
         return {"state": "unknown",
@@ -695,7 +698,7 @@ def _gate_capability_matrix(src, candidates):
     state derived from committed evidence, and resume/live steering are
     marked optional instead of presumed."""
     names = ["candidate", "readiness", "boundary_map"]
-    ev = ["tests/fixtures/adapters/candidate-codex-cli.json",
+    ev = [src["candidate"]["path"],
           "docs/spike/hermes-boundary-map.md",
           "docs/spike/evidence/readiness-2026-10-05.json"]
     if not candidates:
@@ -1218,6 +1221,19 @@ def run(*, paths=None, repro_root=ROOT):
             .get("requests_for_alternate_runtime"),
         }
 
+    overrides = []
+    for name in ("candidate",):
+        if Path(src[name]["path"]) != \
+                SOURCES[name]["path"].relative_to(ROOT):
+            overrides.extend([f"--{name}", src[name]["path"]])
+    reproduce = shlex.join([
+        "python3", "tools/probes/harness_admission.py",
+        *overrides])
+    if not overrides:
+        reproduce += (
+            " --write docs/adapters/"
+            "admission-assessment-$(date +%F).json")
+
     report = {
         "run_id": f"harness-admission-{int(time.time())}",
         "version": VERSION,
@@ -1231,8 +1247,7 @@ def run(*, paths=None, repro_root=ROOT):
             "manifest": str(ROOT / "docs" / "examples" / "reference.factory-kit.yml"),
             "manifest_effective_digest": schema.effective_digest(
                 schema.load_manifest_file(ROOT / "docs" / "examples" / "reference.factory-kit.yml")),
-            "reproduce": "python3 tools/probes/harness_admission.py "
-            "--write docs/adapters/admission-assessment-$(date +%F).json",
+            "reproduce": reproduce,
         },
         "sources": {n: {k: v for k, v in s.items()
                         if k not in ("text", "json")}

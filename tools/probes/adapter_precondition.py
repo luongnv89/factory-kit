@@ -79,6 +79,7 @@ import argparse
 import json
 import platform
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -350,7 +351,7 @@ def _gate_assessment_recorded(src):
     record — the precondition's evidence base. A missing or breached
     archive can never ground an authorization."""
     names = ["assessment"]
-    ev = ["docs/adapters/admission-assessment-2026-10-05.json"]
+    ev = [src["assessment"]["path"]]
     if not _ok(src, "assessment"):
         return {"state": "unknown",
                 "summary": "GATE-E04 admission assessment recorded "
@@ -519,8 +520,8 @@ def _gate_candidate_match(src, adoption, assessed):
     never a silent broadening."""
     names = ["f13_record", "assessment", "candidate"]
     ev = ["docs/decisions/f13-admission.md",
-          "docs/adapters/admission-assessment-2026-10-05.json",
-          "tests/fixtures/adapters/candidate-codex-cli.json"]
+          src["assessment"]["path"],
+          src["candidate"]["path"]]
     if assessed is None:
         return {"state": "unknown",
                 "summary": "adopted candidate/version is the assessed "
@@ -571,7 +572,7 @@ def _gate_supported_hooks(src):
     states are the evidence, and supported-for-the-selected-lane never
     transfers."""
     names = ["assessment"]
-    ev = ["docs/adapters/admission-assessment-2026-10-05.json"]
+    ev = [src["assessment"]["path"]]
     if not _ok(src, "assessment"):
         return {"state": "unknown",
                 "summary": "supported hooks proven on the candidate "
@@ -632,8 +633,8 @@ def _gate_effort_bound(src):
     bound marked ungrounded (hooks unproven) is exactly the replan
     trigger A1 names — blocked, never silently broadened."""
     names = ["assessment", "candidate"]
-    ev = ["docs/adapters/admission-assessment-2026-10-05.json",
-          "tests/fixtures/adapters/candidate-codex-cli.json"]
+    ev = [src["assessment"]["path"],
+          src["candidate"]["path"]]
     effort_class = None
     if _ok(src, "assessment"):
         doc = _json(src, "assessment") or {}
@@ -1018,6 +1019,19 @@ def run(*, paths=None, repro_root=ROOT):
     gates = _evaluate_gates(src, adoption, assessed)
 
     doc = _json(src, "assessment") or {}
+    overrides = []
+    for name in ("assessment", "candidate"):
+        if Path(src[name]["path"]) != \
+                SOURCES[name]["path"].relative_to(ROOT):
+            overrides.extend([f"--{name}", src[name]["path"]])
+    reproduce = shlex.join([
+        "python3", "tools/probes/adapter_precondition.py",
+        *overrides])
+    if not overrides:
+        reproduce += (
+            " --write docs/adapters/"
+            "adapter-precondition-$(date +%F).json")
+
     report = {
         "run_id": f"adapter-precondition-{int(time.time())}",
         "version": VERSION,
@@ -1033,9 +1047,7 @@ def run(*, paths=None, repro_root=ROOT):
             "manifest": str(ROOT / "docs" / "examples" / "reference.factory-kit.yml"),
             "manifest_effective_digest": schema.effective_digest(
                 schema.load_manifest_file(ROOT / "docs" / "examples" / "reference.factory-kit.yml")),
-            "reproduce": "python3 tools/probes/adapter_precondition.py "
-            "--write docs/adapters/"
-            "adapter-precondition-$(date +%F).json",
+            "reproduce": reproduce,
         },
         "sources": {n: {k: v for k, v in s.items()
                         if k not in ("text", "json")}

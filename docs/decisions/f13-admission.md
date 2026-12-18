@@ -123,3 +123,9 @@ The [Pi assessment](../adapters/admission-assessment.md#standalone-pi-190)
 identifies protocol evidence, not a supported version. The pilot, repeated
 use, demand, authority and cost gates above still apply. Only a separate
 scoped owner adoption can authorize implementation and bounded testing.
+
+The unregistered lab under `tools/experimental/` is not a production
+adapter or evidence of adoption. Lifecycle and missing-auth results use
+synthetic offline tests only. No real Pi smoke test ran on this host:
+the required namespace isolation was unavailable. Task 5.2 remains
+blocked.
