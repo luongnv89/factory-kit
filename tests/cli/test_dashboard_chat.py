@@ -20,14 +20,22 @@ class DashboardThread(ControlFixture):
         self.store.begin_attempt(self.work, "implementation", "private-attempt")
         self.chat = DashboardChat(None)
         self.driver = SimpleNamespace(
-            registrations=self.registrations, effective=self.eff, store=self.store,
-            services=SimpleNamespace(lane=self.lane, preview=None))
-        self.login = self.enterContext(patch(
-            "factory_kit.run.cli._verified_login", return_value="luongnv89"))
+            registrations=self.registrations,
+            effective=self.eff,
+            store=self.store,
+            services=SimpleNamespace(lane=self.lane, preview=None),
+        )
+        self.login = self.enterContext(
+            patch("factory_kit.run.cli._verified_login", return_value="luongnv89")
+        )
         self.target = self.chat.reference(self.work)
         self.code = dashboard.new_access_code()
         self.server = dashboard.make_server(
-            0, self.code, dict, chat=lambda ref, cmd: self.chat._request(self.driver, ref, cmd))
+            0,
+            self.code,
+            dict,
+            chat=lambda ref, cmd: self.chat._request(self.driver, ref, cmd),
+        )
         thread = Thread(target=self.server.serve_forever, args=(0.01,))
         thread.start()
         self.addCleanup(thread.join)
@@ -39,8 +47,12 @@ class DashboardThread(ControlFixture):
         conn = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(conn.close)
         merged = {**self.headers, **headers}
-        conn.request("GET" if command is None else "POST", "/api/v1/thread",
-                     None if command is None else json.dumps(command), merged)
+        conn.request(
+            "GET" if command is None else "POST",
+            "/api/v1/thread",
+            None if command is None else json.dumps(command),
+            merged,
+        )
         response = conn.getresponse()
         body = response.read()
         if response.status != 200:
@@ -54,8 +66,13 @@ class DashboardThread(ControlFixture):
     def open_thread(self):
         status, view = self.request()
         self.assertEqual(status, 200)
-        self.headers.update({"Origin": f"http://127.0.0.1:{self.server.server_port}",
-                             "X-CSRF": view["csrf"], "Content-Type": "application/json"})
+        self.headers.update(
+            {
+                "Origin": f"http://127.0.0.1:{self.server.server_port}",
+                "X-CSRF": view["csrf"],
+                "Content-Type": "application/json",
+            }
+        )
         return view
 
     def test_loopback_rejects_missing_auth_origin_csrf_and_untrusted_identity(self):
@@ -63,11 +80,14 @@ class DashboardThread(ControlFixture):
         self.assertEqual(self.request(**{"X-Task": "0" * 64})[0], 403)
         view = self.open_thread()
         cmd = dict(id="1", revision=view["revision"], action="pause", confirmed=True)
-        for headers, status in [({"Origin": "null"}, 403), ({"X-CSRF": "wrong"}, 403),
-                                ({"Origin": "http://localhost"}, 403),
-                                ({"Content-Type": "text/plain"}, 400),
-                                ({"Authorization": "Bearer invalid"}, 401),
-                                ({"Sec-Fetch-Site": "cross-site"}, 403)]:
+        for headers, status in [
+            ({"Origin": "null"}, 403),
+            ({"X-CSRF": "wrong"}, 403),
+            ({"Origin": "http://localhost"}, 403),
+            ({"Content-Type": "text/plain"}, 400),
+            ({"Authorization": "Bearer invalid"}, 401),
+            ({"Sec-Fetch-Site": "cross-site"}, 403),
+        ]:
             self.assertEqual(self.request(cmd, **headers)[0], status)
         self.headers.pop("Origin")
         self.assertEqual(self.request(cmd)[0], 403)
@@ -76,21 +96,35 @@ class DashboardThread(ControlFixture):
         self.assertFalse(self.store.control_rows())
 
     def test_opaque_selection_duplicate_reconnect_and_no_approval(self):
-        board = task_view(self.store, self.eff, self.tmp.name, now=self._now(),
-                          reference=self.chat.reference)
+        board = task_view(
+            self.store,
+            self.eff,
+            self.tmp.name,
+            now=self._now(),
+            reference=self.chat.reference,
+        )
         self.assertEqual(board["tasks"][0]["target"], self.target)
         self.assertNotIn(self.work, json.dumps(board))
         view = self.open_thread()
         self.assertIn("message", view["actions"])
-        cmd = dict(id="1", action="message", revision=view["revision"],
-                   text="/approve 42", confirmed=True)
+        cmd = dict(
+            id="1",
+            action="message",
+            revision=view["revision"],
+            text="/approve 42",
+            confirmed=True,
+        )
         self.assertEqual(self.request(cmd)[1]["outcome"], "queued")
         self.assertEqual(self.request(cmd)[1]["outcome"], "duplicate")
-        self.assertEqual(self.open_thread()["history"], [
-            dict(attempt_id=view["attempt"], state="queued", text="/approve 42")])
+        self.assertEqual(
+            self.open_thread()["history"],
+            [dict(attempt_id=view["attempt"], state="queued", text="/approve 42")],
+        )
         for action in ("approve", "reject", "steer", "unknown"):
-            self.assertEqual(self.request(dict(cmd, action=action))[1]["reason"],
-                             "unsupported-action")
+            self.assertEqual(
+                self.request(dict(cmd, action=action))[1]["reason"],
+                "unsupported-action",
+            )
         self.assertFalse(self.request(dict(cmd, actor="luongnv89"))[1]["ok"])
         self.assertFalse(self.store.control_rows())
 
@@ -99,8 +133,13 @@ class DashboardThread(ControlFixture):
         self.store.set_work_state(self.work, "completed")
         view = self.open_thread()
         self.assertNotIn("message", view["actions"])
-        cmd = dict(id="note", action="message", confirmed=False, text="question",
-                   revision=view["revision"])
+        cmd = dict(
+            id="note",
+            action="message",
+            confirmed=False,
+            text="question",
+            revision=view["revision"],
+        )
         self.assertFalse(self.request(cmd)[1]["ok"])
         cmd["action"] = "follow-up"
         self.assertEqual(self.request(cmd)[1]["reason"], "confirmation-required")
@@ -112,7 +151,9 @@ class DashboardThread(ControlFixture):
         view = self.open_thread()
         for action in ("pause", "resume", "cancel"):
             self.assertIn(action, view["actions"])
-            cmd = dict(id=action, action=action, confirmed=False, revision=view["revision"])
+            cmd = dict(
+                id=action, action=action, confirmed=False, revision=view["revision"]
+            )
             self.assertFalse(self.request(cmd)[1]["ok"])
             cmd["confirmed"] = True
             result = self.request(cmd)[1]
@@ -128,7 +169,9 @@ class DashboardThread(ControlFixture):
         self.store.set_work_state(self.work, "completed")
         view = self.open_thread()
         self.assertIn("retry", view["actions"])
-        cmd = dict(id="again", action="retry", revision=view["revision"], confirmed=True)
+        cmd = dict(
+            id="again", action="retry", revision=view["revision"], confirmed=True
+        )
         self.assertTrue(self.request(cmd)[1]["ok"])
         self.assertEqual(self.request(cmd)[0], 403)
         self.assertEqual(self.registrations.get(self.repo_id)["active_generation"], 2)

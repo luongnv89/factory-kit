@@ -30,12 +30,15 @@ class TestConversation(ControlFixture):
                 return Actor(self.repo_id, "luongnv89")
             return None
 
-        return ConversationService(control or self.control, source=source,
-                                   authenticate=authenticate, harnesses=harnesses)
+        return ConversationService(
+            control or self.control,
+            source=source,
+            authenticate=authenticate,
+            harnesses=harnesses,
+        )
 
     def note(self, channel=None, mid="1", **kwargs):
-        fields = {**self.target, "attempt_id": "one",
-                  "text": "private note", **kwargs}
+        fields = {**self.target, "attempt_id": "one", "text": "private note", **kwargs}
         return (channel or self.channel).handle(self.context, mid, **fields)
 
     def test_authentication_precedes_routing_and_replay(self):
@@ -70,8 +73,13 @@ class TestConversation(ControlFixture):
             return dispatch(*args)
 
         self.control._dispatch = replace_attempt
-        result = self.channel.handle(self.context, "stop", **self.target,
-                                     action="cancel", expected_revision=view["revision"])
+        result = self.channel.handle(
+            self.context,
+            "stop",
+            **self.target,
+            action="cancel",
+            expected_revision=view["revision"],
+        )
         self.assertEqual(result["reason"], "stale-target")
         self.assertIsNone(self.store.fence_state(self.work))
         self.assertEqual(self.store.active_attempt_ids(self.work), ["replacement"])
@@ -79,10 +87,14 @@ class TestConversation(ControlFixture):
     def test_concurrent_channels_and_restart(self):
         db = IntakeStore(Path(self.tmp.name) / "in.db")
         self.addCleanup(db.db.close)
-        controller = ControlService(db, None, self.registrations,
-                                    {self.repo_id: self.eff})
-        channels = [self.channel, self.adapter("first", controller),
-                    self.adapter("second", controller)]
+        controller = ControlService(
+            db, None, self.registrations, {self.repo_id: self.eff}
+        )
+        channels = [
+            self.channel,
+            self.adapter("first", controller),
+            self.adapter("second", controller),
+        ]
         barrier = Barrier(len(channels))
 
         def send(channel):
@@ -90,12 +102,17 @@ class TestConversation(ControlFixture):
             return self.note(channel)["outcome"]
 
         with ThreadPoolExecutor(max_workers=3) as pool:
-            self.assertCountEqual(pool.map(send, channels),
-                                  ["queued", "queued", "duplicate"])
+            self.assertCountEqual(
+                pool.map(send, channels), ["queued", "queued", "duplicate"]
+            )
         reopened = IntakeStore(Path(self.tmp.name) / "in.db")
         self.addCleanup(reopened.db.close)
-        fresh = self.adapter("first", ControlService(
-            reopened, None, self.registrations, {self.repo_id: self.eff}))
+        fresh = self.adapter(
+            "first",
+            ControlService(
+                reopened, None, self.registrations, {self.repo_id: self.eff}
+            ),
+        )
         self.assertEqual(self.note(fresh)["outcome"], "duplicate")
         self.assertEqual(len(fresh.take(**self.target, attempt_id="one")), 2)
         self.assertEqual(self.channel.take(**self.target, attempt_id="one"), [])
@@ -105,8 +122,12 @@ class TestConversation(ControlFixture):
         self.lane._handles["one"] = handle
         live = Mock(spec=LiveMessaging)
         runtime = self.eff["runtime"]
-        channel = self.adapter("first", harnesses={
-            runtime["name"]: HarnessRegistration(self.worker, messaging=live)})
+        channel = self.adapter(
+            "first",
+            harnesses={
+                runtime["name"]: HarnessRegistration(self.worker, messaging=live)
+            },
+        )
         self.assertEqual(self.note(channel)["outcome"], "queued")
         live.send_message.assert_not_called()
         target = dict(**self.target, attempt_id="one")
@@ -129,14 +150,18 @@ class TestConversation(ControlFixture):
         self.assertEqual(self.note(work_key=[])["reason"], "invalid-target")
         message = "日本語: <b>don't change 'this'</b>"
         self.assertTrue(self.note(text=message)["ok"])
-        self.assertEqual(self.channel.thread(self.context, **self.target)[0]["text"],
-                         message)
+        self.assertEqual(
+            self.channel.thread(self.context, **self.target)[0]["text"], message
+        )
 
     def test_cancel_fences_queue_and_duplicate_command(self):
         self.note()
+
         def cancel():
-            return self.channel.handle(self.context, "stop", action="cancel",
-                                       **self.target)
+            return self.channel.handle(
+                self.context, "stop", action="cancel", **self.target
+            )
+
         self.assertTrue(cancel()["ok"])
         self.assertEqual(cancel()["outcome"], "duplicate")
         self.assertEqual(len(self.store.control_rows()), 1)
@@ -144,21 +169,33 @@ class TestConversation(ControlFixture):
         self.assertFalse(self.note(mid="2", action="follow-up")["ok"])
 
     def test_retry_replay_after_generation_change_and_restart(self):
-        self.assertTrue(self.channel.handle(
-            self.context, "stop", action="cancel", **self.target)["ok"])
-        retry = self.channel.handle(self.context, "again", action="retry", **self.target)
+        self.assertTrue(
+            self.channel.handle(self.context, "stop", action="cancel", **self.target)[
+                "ok"
+            ]
+        )
+        retry = self.channel.handle(
+            self.context, "again", action="retry", **self.target
+        )
         self.assertEqual(retry["outcome"], "accepted")
         self.assertEqual(self.registrations.get(self.repo_id)["active_generation"], 2)
 
         reopened = IntakeStore(Path(self.tmp.name) / "in.db")
         self.addCleanup(reopened.db.close)
-        fresh = self.adapter("first", ControlService(
-            reopened, None, self.registrations, {self.repo_id: self.eff}))
+        fresh = self.adapter(
+            "first",
+            ControlService(
+                reopened, None, self.registrations, {self.repo_id: self.eff}
+            ),
+        )
         replay = fresh.handle(self.context, "again", action="retry", **self.target)
-        self.assertEqual(replay, {"ok": True, "outcome": "duplicate",
-                                  "recorded_outcome": "accepted"})
+        self.assertEqual(
+            replay, {"ok": True, "outcome": "duplicate", "recorded_outcome": "accepted"}
+        )
         for action in ("retry", "cancel"):
-            stale = fresh.handle(self.context, "new-" + action, action=action, **self.target)
+            stale = fresh.handle(
+                self.context, "new-" + action, action=action, **self.target
+            )
             self.assertEqual(stale["reason"], "invalid-target")
         self.assertEqual(len(reopened.control_rows()), 2)
 
@@ -170,8 +207,9 @@ class TestConversation(ControlFixture):
         self.assertEqual(self.note(action="follow-up")["outcome"], "follow-up")
         self.assertEqual(self.store.get_work(self.work)["state"], "completed")
         self.assertEqual(self.channel.take(**self.target, attempt_id="one"), [])
-        self.assertEqual(self.channel.thread(self.context, **self.target)[0]["text"],
-                         "private note")
+        self.assertEqual(
+            self.channel.thread(self.context, **self.target)[0]["text"], "private note"
+        )
 
     def test_retention_prunes_payload_not_receipt(self):
         self.note()

@@ -59,8 +59,7 @@ _ASSET_ROOT = Path(__file__).with_name("static")
 ACCESS_HEADERS = {
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
-    "Content-Security-Policy":
-        "default-src 'self'; form-action 'none'; frame-ancestors 'none'",
+    "Content-Security-Policy": "default-src 'self'; form-action 'none'; frame-ancestors 'none'",
 }
 
 
@@ -74,10 +73,15 @@ def reduced(payload: dict) -> dict:
     for the stages on the flow/held/done allowlist, and the number of
     stuck works. No item field ever crosses."""
     allowed = STAGES + HELD_BUCKETS + DONE_BUCKETS
-    return {'version': 1,
-            'stages': [{'stage': g['stage'], 'count': len(g['items'])}
-                       for g in payload['stages'] if g['stage'] in allowed],
-            'stuck': len(payload['stuck'])}
+    return {
+        "version": 1,
+        "stages": [
+            {"stage": g["stage"], "count": len(g["items"])}
+            for g in payload["stages"]
+            if g["stage"] in allowed
+        ],
+        "stuck": len(payload["stuck"]),
+    }
 
 
 def _authorities(port: int) -> set[str]:
@@ -102,12 +106,15 @@ class _LoopbackServer(ThreadingHTTPServer):
         self.server_name, self.server_port = address[:2]
 
 
-def make_server(port: int, access_code: str,
-                observe: Callable[[], dict], *,
-                repo: str | None = None,
-                chat: Callable[..., dict] | None = None,
-                tasks: Callable[[], dict] | None = None
-                ) -> ThreadingHTTPServer:
+def make_server(
+    port: int,
+    access_code: str,
+    observe: Callable[[], dict],
+    *,
+    repo: str | None = None,
+    chat: Callable[..., dict] | None = None,
+    tasks: Callable[[], dict] | None = None,
+) -> ThreadingHTTPServer:
     """A loopback dashboard server bound to ``127.0.0.1:port`` (port 0
     picks a free one), not yet serving.
 
@@ -130,8 +137,7 @@ def make_server(port: int, access_code: str,
 
         # -- generic answers ---------------------------------------- #
 
-        def _send(self, status: int, body: bytes,
-                  content_type: str) -> None:
+        def _send(self, status: int, body: bytes, content_type: str) -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
@@ -150,8 +156,9 @@ def make_server(port: int, access_code: str,
             if len(hosts) != 1 or hosts[0] not in authorities:
                 return False
             origin = self.headers.get_all("Origin") or []
-            if len(origin) > 1 or (origin and origin[0] not in
-                                   {f"http://{a}" for a in authorities}):
+            if len(origin) > 1 or (
+                origin and origin[0] not in {f"http://{a}" for a in authorities}
+            ):
                 return False
             sites = self.headers.get_all("Sec-Fetch-Site") or []
             return sites in ([], ["none"], ["same-origin"])
@@ -179,8 +186,7 @@ def make_server(port: int, access_code: str,
             if chat and self.path == "/api/v1/thread":
                 self._thread()
                 return
-            if self.path in ("/api/v1/status", "/api/v1/tasks",
-                             "/api/v1/git"):
+            if self.path in ("/api/v1/status", "/api/v1/tasks", "/api/v1/git"):
                 if not self._authorized():
                     self._deny(401)
                     return
@@ -215,15 +221,23 @@ def make_server(port: int, access_code: str,
             command = None
             if self.command == "POST":
                 tokens = self.headers.get_all("X-CSRF") or []
-                if not self.headers.get("Origin") or len(tokens) != 1 or \
-                        not secrets.compare_digest(tokens[0].encode(), csrf.encode()):
+                if (
+                    not self.headers.get("Origin")
+                    or len(tokens) != 1
+                    or not secrets.compare_digest(tokens[0].encode(), csrf.encode())
+                ):
                     self._deny(403)
                     return
                 lengths = self.headers.get_all("Content-Length") or []
-                if self.headers.get_all("Content-Type") != ["application/json"] or \
-                        "Transfer-Encoding" in self.headers or len(lengths) != 1 or \
-                        not lengths[0].isascii() or not lengths[0].isdigit() or \
-                        len(lengths[0]) > 5 or not 0 < int(lengths[0]) <= 65536:
+                if (
+                    self.headers.get_all("Content-Type") != ["application/json"]
+                    or "Transfer-Encoding" in self.headers
+                    or len(lengths) != 1
+                    or not lengths[0].isascii()
+                    or not lengths[0].isdigit()
+                    or len(lengths[0]) > 5
+                    or not 0 < int(lengths[0]) <= 65536
+                ):
                     self._deny(400)
                     return
                 try:
@@ -232,7 +246,7 @@ def make_server(port: int, access_code: str,
                     command = json.loads(raw.decode())
                     if len(raw) != int(lengths[0]) or not isinstance(command, dict):
                         raise ValueError
-                except (OSError, ValueError, RecursionError):
+                except OSError, ValueError, RecursionError:
                     self._deny(400)
                     return
             try:
@@ -259,8 +273,9 @@ def make_server(port: int, access_code: str,
 
         do_PUT = do_DELETE = do_PATCH = do_HEAD = do_OPTIONS = _unsupported
 
-        def send_error(self, code: int, message: str | None = None,
-                       explain: str | None = None) -> None:
+        def send_error(
+            self, code: int, message: str | None = None, explain: str | None = None
+        ) -> None:
             # The stdlib error page echoes the request path back; this
             # server only ever answers the generic word.
             self._deny(code)

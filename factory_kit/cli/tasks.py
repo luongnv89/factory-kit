@@ -27,8 +27,7 @@ from factory_kit.run import flow as _run_flow
 __all__ = ["task_view"]
 
 _LOCAL_TASK_RE = re.compile(r"^local:[0-9a-f]{64}$")
-_LOCAL_WORK_KEY_RE = re.compile(
-    r"local:[0-9a-f]{64}#-[1-9][0-9]*:g[1-9][0-9]*")
+_LOCAL_WORK_KEY_RE = re.compile(r"local:[0-9a-f]{64}#-[1-9][0-9]*:g[1-9][0-9]*")
 _OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 
@@ -194,9 +193,11 @@ def _utc_text(value) -> str | None:
 
 
 def _epoch_text(epoch: float) -> str:
-    return datetime.fromtimestamp(
-        epoch, timezone.utc).isoformat(timespec="seconds").replace(
-            "+00:00", "Z")
+    return (
+        datetime.fromtimestamp(epoch, timezone.utc)
+        .isoformat(timespec="seconds")
+        .replace("+00:00", "Z")
+    )
 
 
 def _positive_int(value) -> int | None:
@@ -229,7 +230,7 @@ def _identity(work, effective):
     try:
         if work.get("authority_key") != _schema.authority_key(identity):
             return None
-    except (KeyError, TypeError):
+    except KeyError, TypeError:
         return None
     if not _OWNER_RE.fullmatch(owner) or not _REPO_RE.fullmatch(name):
         return None
@@ -243,8 +244,15 @@ def _checks_link(work, effective):
     number = _positive_int(work.get("linked_pr"))
     if identity is None or number is None:
         return None
-    return ("https://github.com/" + identity["owner"] + "/" +
-            identity["name"] + "/pull/" + str(number) + "/checks")
+    return (
+        "https://github.com/"
+        + identity["owner"]
+        + "/"
+        + identity["name"]
+        + "/pull/"
+        + str(number)
+        + "/checks"
+    )
 
 
 def _display(work) -> tuple[str, str]:
@@ -265,8 +273,7 @@ def _worktree_ref(state_dir, work) -> str | None:
     if not isinstance(task_id, str) or not _LOCAL_TASK_RE.fullmatch(task_id):
         return None
     work_key = work.get("work_key")
-    if not isinstance(work_key, str) or \
-            not _LOCAL_WORK_KEY_RE.fullmatch(work_key):
+    if not isinstance(work_key, str) or not _LOCAL_WORK_KEY_RE.fullmatch(work_key):
         return None
     segments = (safe_name(work_key), safe_name(task_id))
     if any(segment in ("", ".", "..") for segment in segments):
@@ -319,9 +326,12 @@ def _state_label(work, item) -> str:
         return "terminal"
     if work_state in _HELD or stage in _HELD:
         return "blocked"
-    if item.get("awaiting_plan_approval") or item.get("gate_requests") or \
-            queue_state in (_run_flow.GATE_STATE, "awaiting-approval") or \
-            stage == "approve":
+    if (
+        item.get("awaiting_plan_approval")
+        or item.get("gate_requests")
+        or queue_state in (_run_flow.GATE_STATE, "awaiting-approval")
+        or stage == "approve"
+    ):
         return "awaiting approval"
     if queue_state in ("blocked", "parked", "quarantined"):
         return "blocked"
@@ -344,7 +354,7 @@ def _heartbeat(record, state: str, now: float):
         return {"at": None, "freshness": "unknown"}
     try:
         at = _epoch_text(value)
-    except (OverflowError, OSError, ValueError):
+    except OverflowError, OSError, ValueError:
         return {"at": None, "freshness": "unknown"}
     if state != "active" or (record or {}).get("ended"):
         return {"at": at, "freshness": "historical"}
@@ -372,15 +382,20 @@ def _reason_label(reason) -> str | None:
 def _blocked_reason(item, state: str) -> str | None:
     if state != "blocked":
         return None
-    return (_reason_label(item.get("state_reason")) or
-            _reason_label(item.get("queue_reason")) or "unknown")
+    return (
+        _reason_label(item.get("state_reason"))
+        or _reason_label(item.get("queue_reason"))
+        or "unknown"
+    )
 
 
 def _activities(events) -> list[dict]:
     chosen = []
     for event in sorted(
-            (e for e in events if e.get("kind") in _EVENT_LABELS),
-            key=lambda e: int(e.get("seq") or 0), reverse=True):
+        (e for e in events if e.get("kind") in _EVENT_LABELS),
+        key=lambda e: int(e.get("seq") or 0),
+        reverse=True,
+    ):
         at = _utc_text(event.get("ts"))
         if at is None:
             continue
@@ -401,8 +416,11 @@ def task_view(store, effective, state_dir, *, now, reference=None) -> dict:
     """
     now = float(now)
     stage_payload = stage_view(store, effective, now=now)
-    works = {w.get("work_key"): w for w in store.work_rows()
-             if isinstance(w.get("work_key"), str)}
+    works = {
+        w.get("work_key"): w
+        for w in store.work_rows()
+        if isinstance(w.get("work_key"), str)
+    }
     attempts = _latest_attempts(store.attempt_record_rows())
     events_by_work: dict[str, list[dict]] = {}
     for event in store.current_events():
@@ -430,24 +448,30 @@ def task_view(store, effective, state_dir, *, now, reference=None) -> dict:
             stage = "unknown"
         state = _state_label(work, item)
         generation = _positive_int(work.get("generation"))
-        rows.append({
-            "display": display,
-            "generation": generation,
-            "kind": kind,
-            "stage": stage,
-            "state": state,
-            "harness": _harness(record),
-            "heartbeat": _heartbeat(record, state, now),
-            "blocked_reason": _blocked_reason(item, state),
-            "links": {
-                "checks": _checks_link(work, effective)
-                if kind == "hosted" else None,
-                "worktree": _worktree_ref(state_dir, work)
-                if kind == "local" else None,
-            },
-            "activity": _activities(events_by_work.get(key, [])),
-        })
-        if reference and work.get("repo_id") == effective.get("identity", {}).get("repo_id"):
+        rows.append(
+            {
+                "display": display,
+                "generation": generation,
+                "kind": kind,
+                "stage": stage,
+                "state": state,
+                "harness": _harness(record),
+                "heartbeat": _heartbeat(record, state, now),
+                "blocked_reason": _blocked_reason(item, state),
+                "links": {
+                    "checks": _checks_link(work, effective)
+                    if kind == "hosted"
+                    else None,
+                    "worktree": _worktree_ref(state_dir, work)
+                    if kind == "local"
+                    else None,
+                },
+                "activity": _activities(events_by_work.get(key, [])),
+            }
+        )
+        if reference and work.get("repo_id") == effective.get("identity", {}).get(
+            "repo_id"
+        ):
             rows[-1]["target"] = reference(key)
 
     hosted = "unknown"

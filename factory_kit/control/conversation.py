@@ -53,8 +53,11 @@ class ConversationService:
             return None
         effective = self.control.configs.get(repo_id)
         reg = self.control.registrations.get(repo_id)
-        if not effective or not reg or any(
-                reg.get(k) for k in ("tombstone", "removal", "upgrade")):
+        if (
+            not effective
+            or not reg
+            or any(reg.get(k) for k in ("tombstone", "removal", "upgrade"))
+        ):
             return None
         if effective.get("authorization", {}).get("execution_opt_in") is not True:
             return None
@@ -69,7 +72,8 @@ class ConversationService:
             return None
         effective, generation = project
         if not schema.is_execution_authorized(
-                effective, github_actor=actor.github_actor):
+            effective, github_actor=actor.github_actor
+        ):
             return None
         return actor, effective, generation
 
@@ -77,14 +81,26 @@ class ConversationService:
         """Snapshot the control boundary, including gaps between attempts."""
         key = work["work_key"]
         active = sorted(tx.active_attempt_ids(key))
-        last = tx._q("SELECT attempt_id,state FROM attempt_ledger WHERE "
-                     "work_key=? ORDER BY rowid DESC LIMIT 1", (key,)).fetchone()
+        last = tx._q(
+            "SELECT attempt_id,state FROM attempt_ledger WHERE "
+            "work_key=? ORDER BY rowid DESC LIMIT 1",
+            (key,),
+        ).fetchone()
         pause = tx.pause_info(key)
         fence = tx.fence_state(key)
         pending = tx.pending_steer(key)
         state = work["state"]
-        revision = _ref(key, work["generation"], state, active, last,
-                        pause, fence, pending, work.get("context_fingerprint"))
+        revision = _ref(
+            key,
+            work["generation"],
+            state,
+            active,
+            last,
+            pause,
+            fence,
+            pending,
+            work.get("context_fingerprint"),
+        )
         actions = []
         attempt = active[0] if len(active) == 1 else None
         if not pending and len(active) <= 1:
@@ -100,21 +116,39 @@ class ConversationService:
                 elif state == "completed" and last and last[1] == "completed":
                     attempt = last[0]
                     actions.append("follow-up")
-        return {"revision": revision, "state": state, "attempt": attempt,
-                "actions": actions, "pause": pause["pause_state"]}
+        return {
+            "revision": revision,
+            "state": state,
+            "attempt": attempt,
+            "actions": actions,
+            "pause": pause["pause_state"],
+        }
 
     def selection(self, context, *, repo_id, work_key):
         auth = self._authorize(context, repo_id)
         if auth:
             with self.control.store.transact() as tx:
                 work = tx.get_work(work_key)
-                if work and work["repo_id"] == repo_id and work["generation"] == auth[2]:
+                if (
+                    work
+                    and work["repo_id"] == repo_id
+                    and work["generation"] == auth[2]
+                ):
                     return self._selection(tx, work)
         return None
 
-    def handle(self, context, message_id: str, *, repo_id: str,
-               work_key: str, action="message", attempt_id=None, text=None,
-               expected_revision=None):
+    def handle(
+        self,
+        context,
+        message_id: str,
+        *,
+        repo_id: str,
+        work_key: str,
+        action="message",
+        attempt_id=None,
+        text=None,
+        expected_revision=None,
+    ):
         """Submit a note, explicit follow-up, or structured control action."""
         auth = self._authorize(context, repo_id)
         if not auth:
@@ -122,18 +156,30 @@ class ConversationService:
         actor, effective, generation = auth
         if not isinstance(work_key, str):
             return _reject("invalid-target")
-        if not isinstance(message_id, str) or not message_id.strip() or \
-                len(message_id) > 512:
+        if (
+            not isinstance(message_id, str)
+            or not message_id.strip()
+            or len(message_id) > 512
+        ):
             return _reject("no-message-id")
         note = action in ("message", "follow-up")
-        if not note and action not in ("status", "pause", "resume",
-                                       "cancel", "retry", "steer"):
+        if not note and action not in (
+            "status",
+            "pause",
+            "resume",
+            "cancel",
+            "retry",
+            "steer",
+        ):
             return _reject("unsupported-action")
         if note or action == "steer":
             if not isinstance(attempt_id, str) or not attempt_id:
                 return _reject("attempt-required")
-            if not isinstance(text, str) or not text.strip() or \
-                    len(text) > commands.CRITERIA_MAX_CHARS:
+            if (
+                not isinstance(text, str)
+                or not text.strip()
+                or len(text) > commands.CRITERIA_MAX_CHARS
+            ):
                 return _reject("invalid-text")
         elif attempt_id is not None or text is not None:
             return _reject("unexpected-fields")
@@ -146,9 +192,11 @@ class ConversationService:
             if key != work_key or not row or not self._authorize(context, repo_id):
                 return False
             target = self._selection(tx, row)
-            return (target["revision"] == expected_revision and
-                    action in target["actions"] and
-                    self._project(repo_id)[1] == generation)
+            return (
+                target["revision"] == expected_revision
+                and action in target["actions"]
+                and self._project(repo_id)[1] == generation
+            )
 
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)
@@ -156,40 +204,60 @@ class ConversationService:
                 return _reject("invalid-target")
             prior = tx._q(
                 "SELECT work_key,attempt_id,actor_ref,action,state FROM "
-                "conversation_receipts WHERE receipt=?", (receipt,)
+                "conversation_receipts WHERE receipt=?",
+                (receipt,),
             ).fetchone()
             if prior:
                 if prior[:4] != (work_key, attempt_id, actor_ref, action):
                     return _reject("message-conflict")
                 state = prior[4]
-                return {"ok": state not in ("dispatching", "rejected",
-                                           "sending", "uncertain"),
-                        "outcome": "duplicate", "recorded_outcome": state}
+                return {
+                    "ok": state
+                    not in ("dispatching", "rejected", "sending", "uncertain"),
+                    "outcome": "duplicate",
+                    "recorded_outcome": state,
+                }
 
             if work["generation"] != generation:
                 return _reject("invalid-target")
             if expected_revision is not None and not current(tx, work_key):
                 return _reject("stale-target")
             if attempt_id and not self._target(
-                    tx, work, attempt_id, follow_up=action == "follow-up"):
+                tx, work, attempt_id, follow_up=action == "follow-up"
+            ):
                 return _reject("stale-attempt")
             # Reserve commands before dispatch too: even after a crash
             # between a lane effect and its control record, a retry must
             # not repeat that effect. An unresolved dispatch is uncertain.
-            state = ("follow-up" if action == "follow-up" else
-                     "queued" if note else "dispatching")
-            live = self._live_port(effective, attempt_id) if action == "message" else None
+            state = (
+                "follow-up"
+                if action == "follow-up"
+                else "queued"
+                if note
+                else "dispatching"
+            )
+            live = (
+                self._live_port(effective, attempt_id) if action == "message" else None
+            )
             if live:
                 state = "sending"
             tx._q(
                 "INSERT INTO conversation_receipts "
                 "(receipt,work_key,attempt_id,actor_ref,action,state,received,seq)"
                 " VALUES (?,?,?,?,?,?,?,?)",
-                (receipt, work_key, attempt_id, actor_ref, action, state,
-                 self.control._now(), tx.next_seq()))
+                (
+                    receipt,
+                    work_key,
+                    attempt_id,
+                    actor_ref,
+                    action,
+                    state,
+                    self.control._now(),
+                    tx.next_seq(),
+                ),
+            )
             if note:
-                tx._q("INSERT INTO conversation_private VALUES (?,?)",
-                      (receipt, text))
+                tx._q("INSERT INTO conversation_private VALUES (?,?)", (receipt, text))
                 if not live:
                     return {"ok": True, "outcome": state, "receipt": receipt}
 
@@ -205,14 +273,25 @@ class ConversationService:
             else:
                 state = "live"
             with self.control.store.transact() as tx:
-                tx._q("UPDATE conversation_receipts SET state=? "
-                      "WHERE receipt=? AND state='sending'", (state, receipt))
+                tx._q(
+                    "UPDATE conversation_receipts SET state=? "
+                    "WHERE receipt=? AND state='sending'",
+                    (state, receipt),
+                )
             return {"ok": state == "live", "outcome": state, "receipt": receipt}
 
         check = commands._typed(
-            {"action": action, "repo_id": repo_id, "issue": work["issue"],
-             "generation": generation, "criteria": text},
-            receipt, actor_ref, "source:" + _ref(self.source))
+            {
+                "action": action,
+                "repo_id": repo_id,
+                "issue": work["issue"],
+                "generation": generation,
+                "criteria": text,
+            },
+            receipt,
+            actor_ref,
+            "source:" + _ref(self.source),
+        )
         if not check["ok"]:
             return _reject(check["reason"])
         cmd = check["value"]
@@ -247,10 +326,10 @@ class ConversationService:
         if follow_up:
             last = tx._q(
                 "SELECT attempt_id,state FROM attempt_ledger "
-                "WHERE work_key=? ORDER BY rowid DESC LIMIT 1", (key,)
+                "WHERE work_key=? ORDER BY rowid DESC LIMIT 1",
+                (key,),
             ).fetchone()
-            return work["state"] == "completed" and last == (
-                attempt_id, "completed")
+            return work["state"] == "completed" and last == (attempt_id, "completed")
         return work["state"] == "active" and attempt_id in tx.active_attempt_ids(key)
 
     def take(self, *, repo_id, work_key, attempt_id):
@@ -261,18 +340,24 @@ class ConversationService:
         _, generation = project
         with self.control.store.transact() as tx:
             work = tx.get_work(work_key)
-            if not work or work["repo_id"] != repo_id or \
-                    work["generation"] != generation or \
-                    not self._target(tx, work, attempt_id):
+            if (
+                not work
+                or work["repo_id"] != repo_id
+                or work["generation"] != generation
+                or not self._target(tx, work, attempt_id)
+            ):
                 return []
             rows = tx._q(
                 "SELECT receipt,body FROM conversation_receipts JOIN "
                 "conversation_private USING(receipt) WHERE work_key=? "
                 "AND attempt_id=? AND state='queued' ORDER BY seq",
-                (work_key, attempt_id)).fetchall()
-            tx._q("UPDATE conversation_receipts SET state='next-turn' WHERE "
-                  "work_key=? AND attempt_id=? AND state='queued'",
-                  (work_key, attempt_id))
+                (work_key, attempt_id),
+            ).fetchall()
+            tx._q(
+                "UPDATE conversation_receipts SET state='next-turn' WHERE "
+                "work_key=? AND attempt_id=? AND state='queued'",
+                (work_key, attempt_id),
+            )
             return [{"receipt": key, "text": text} for key, text in rows]
 
     def thread(self, context, *, repo_id, work_key):
@@ -284,8 +369,12 @@ class ConversationService:
             work = tx.get_work(work_key)
             if not work or work["repo_id"] != repo_id:
                 return []
-            return [{"attempt_id": attempt, "state": state, "text": text}
-                    for attempt, state, text in tx._q(
-                        "SELECT attempt_id,state,body FROM conversation_receipts "
-                        "JOIN conversation_private USING(receipt) "
-                        "WHERE work_key=? ORDER BY seq", (work_key,)).fetchall()]
+            return [
+                {"attempt_id": attempt, "state": state, "text": text}
+                for attempt, state, text in tx._q(
+                    "SELECT attempt_id,state,body FROM conversation_receipts "
+                    "JOIN conversation_private USING(receipt) "
+                    "WHERE work_key=? ORDER BY seq",
+                    (work_key,),
+                ).fetchall()
+            ]
