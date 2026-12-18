@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional standalone Telegram Bot API polling through
+  `python3 -m factory_kit.notifications.telegram_bot` (#224). The explicit
+  foreground adapter maps one allowlisted Telegram user and chat to one
+  authorized GitHub operator, shares task threads and revision-bound
+  controls with the dashboard, persists replay-safe polling offsets under
+  an exclusive poller lock, keeps approvals off the transport and records
+  ambiguous response sends as terminal `uncertain` instead of retrying
+  them into duplicates. The Hermes transport remains the default.
 - `factorykit serve --interactive` adds authenticated per-task threads,
   delivery state and confirmed execution controls to the loopback dashboard.
   The default remains read-only (#223).

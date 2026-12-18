@@ -218,6 +218,29 @@ class RegistrationStore:
     def get(self, repo_id):
         return self._data["registrations"].get(repo_id)
 
+    def refresh_work(self, repo_id):
+        """Re-read the store, accepting only work-bookkeeping drift.
+
+        Work rows are advanced by every handle sharing this store path
+        (control dispatch, lane bookkeeping), so a fresh on-disk read may
+        legitimately differ from this instance's cache in ``work`` alone.
+        Any other drift — a generation advance, removal, upgrade or policy
+        change — must come through this instance; an externally written
+        one returns ``None`` and the cache is left untouched, so callers
+        fail closed. On a clean read the cache is refreshed and the
+        current row returned.
+        """
+        fresh = self._load()
+        current = fresh["registrations"].get(repo_id)
+        cached = self.get(repo_id)
+        if current is None or cached is None:
+            return None
+        if ({k: v for k, v in current.items() if k != "work"}
+                != {k: v for k, v in cached.items() if k != "work"}):
+            return None
+        self._data = fresh
+        return current
+
     def record_readiness(self, repo_id, readiness):
         """Replace a row's observational readiness without an effective
         config — the not-ready verdict setup records when the manifest's

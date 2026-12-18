@@ -433,6 +433,10 @@ EVENT_SCHEMAS = {
         "required": ("notification_id", "destination_ref", "reason"),
         "nullable": ("retries",),
     },
+    "notification_uncertain": {
+        "required": ("notification_id", "destination_ref", "reason"),
+        "nullable": (),
+    },
     # Task 3.1 — revision-bound preview lifecycle (F11). ``verified``
     # always names the provider-correlated deployment identity; a
     # ``failed`` row may legitimately carry no ``deployment_id`` (the

@@ -329,6 +329,23 @@ CREATE INDEX IF NOT EXISTS conversation_target
 CREATE TABLE IF NOT EXISTS conversation_private(
     receipt TEXT PRIMARY KEY,
     body TEXT NOT NULL);
+
+-- Direct Telegram polling state never stores a token. The offset itself
+-- lives in ``meta`` under the numeric bot identity; this table is the
+-- operator's selected thread snapshot, scoped to bot/repo plus hashed
+-- user/chat references (never the operator's numeric Telegram IDs).
+CREATE TABLE IF NOT EXISTS telegram_bot_selections(
+    bot_id TEXT NOT NULL,
+    repo_id TEXT NOT NULL,
+    user_ref TEXT NOT NULL,
+    chat_ref TEXT NOT NULL,
+    work_key TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    attempt_id TEXT,
+    actions TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(bot_id, repo_id, user_ref, chat_ref));
 CREATE TRIGGER IF NOT EXISTS remove_conversation_private
     AFTER DELETE ON conversation_receipts BEGIN
     DELETE FROM conversation_private WHERE receipt=OLD.receipt;
@@ -2100,7 +2117,8 @@ class IntakeStore:
                              terminal=None):
         """Record one delivery attempt's outcome (inside ``transact``).
         ``ok`` settles the row ``delivered``; ``terminal`` settles it
-        ``failed``; otherwise it stays ``pending`` with the next retry
+        ``failed`` (or ``uncertain`` for that typed terminal outcome);
+        otherwise it stays ``pending`` with the next retry
         scheduled. The pending row is *retained* either way — the
         terminal outcome is a column update, never a delete (A1)."""
         row = self.get_notification(notification_id)
@@ -2112,6 +2130,8 @@ class IntakeStore:
             if row["first_attempt_epoch"] is not None else now_epoch
         if ok:
             state, term, nxt = "delivered", "delivered", None
+        elif terminal == "uncertain":
+            state, term, nxt = "uncertain", "uncertain", None
         elif terminal:
             state, term, nxt = "failed", terminal, None
         else:
@@ -4958,6 +4978,7 @@ class IntakeStore:
         ("publication_intents", "work_key"),
         ("control_records", "work_key"),
         ("conversation_receipts", "work_key"),
+        ("telegram_bot_selections", "work_key"),
         ("alerts", "identity"),
         ("notification_outbox", "work_key"),
         ("plan_records", "work_key"),

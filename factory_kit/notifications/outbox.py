@@ -53,6 +53,7 @@ import uuid
 from factory_kit.events import schema as _schema
 
 __all__ = [
+    "AmbiguousSendError",
     "MAX_MESSAGE_CHARS",
     "MAX_RETRIES",
     "RETRY_SPACING_S",
@@ -78,6 +79,15 @@ DESTINATION_REF_RE = re.compile(r"^telegram:-?\d+$")
 MAX_MESSAGE_CHARS = 3900
 
 _TRUNCATED_MARKER = "… (truncated)"
+
+
+class AmbiguousSendError(RuntimeError):
+    """The transport cannot prove whether the remote send happened.
+
+    Direct transports raise this typed boundary for timeouts, broken
+    connections and ambiguous upstream responses. The outbox settles the
+    row ``uncertain`` instead of retrying into a possible duplicate.
+    """
 
 #: A Telegram bot token (``<bot id>:<secret>``) — not in the §7.1 table,
 #: and the one credential this transport's own host holds (#86).
@@ -143,8 +153,9 @@ class NotificationService:
         """Persist + attempt one operator notification.
 
         Returns ``{"outcome": ..., "notification_id": ...}`` where
-        outcome is ``delivered``, ``pending`` (send failed; retry
-        scheduled), ``deduplicated`` (signal already recorded) or
+        outcome is ``delivered``, ``uncertain`` (the transport cannot
+        prove whether the send happened; terminal, never retried),
+        ``pending`` (send failed; retry scheduled), ``deduplicated`` or
         ``denied`` (malformed/unauthorized destination — nothing is
         persisted or sent; the refusal is recorded as a deduplicated
         ``notification-denied`` alert, #86).
@@ -174,16 +185,39 @@ class NotificationService:
         return self._attempt(self.store.get_notification(notification_id),
                              now_epoch)
 
-    def flush(self, *, now=None):
-        """Drive every due pending notification — the restart-safe drain.
+    def flush(self, *, now=None, kind=None, destination_ref=None,
+              identity_prefix=None, authorize=None):
+        """Drive due pending notifications — the restart-safe drain.
 
         Called on a scheduler tick *and* once after process start: the
         pending rows committed before a crash/outage resume their bounded
         retry schedule from durable state, never from memory (A1).
-        Returns the per-row outcomes."""
+        ``kind``/``destination_ref`` scope a caller-owned subset. Direct
+        bot responses are stricter: only the owning bot identity may drain
+        them, so the default driver flush and another bot sharing a chat
+        both skip them. Retries are also skipped while the destination is
+        no longer authorized. ``authorize`` is re-evaluated before every
+        attempt and the drain stops at the first refusal, so a revocation
+        triggered by one send never authorizes the next. Returns the
+        per-row outcomes."""
         now_epoch = float(self._now() if now is None else now)
         out = []
         for row in self.store.due_notifications(now_epoch):
+            if row["kind"] == "telegram-bot-response" and (
+                    kind != row["kind"]
+                    or not identity_prefix
+                    or not row["identity"].startswith(identity_prefix)):
+                continue
+            if kind is not None and row["kind"] != kind:
+                continue
+            if (destination_ref is not None
+                    and row["destination_ref"] != destination_ref):
+                continue
+            if self._authorize_destination(
+                    row["destination_ref"], row.get("work_key")) is not None:
+                continue
+            if authorize is not None and not authorize():
+                break
             out.append(self._attempt(row, now_epoch))
         return out
 
@@ -251,6 +285,8 @@ class NotificationService:
                 return False, "no-transport"
             return (True, None) if result is not False else \
                 (False, "transport-refused")
+        except AmbiguousSendError:
+            return None, "send-uncertain"
         except Exception as exc:  # noqa: BLE001 — the boundary must not
             # propagate: a failed send loses the push, never the record.
             return False, type(exc).__name__
@@ -265,6 +301,20 @@ class NotificationService:
         "over at least 60 seconds").
         """
         notification_id = row["notification_id"]
+        if row["kind"] == "telegram-bot-response":
+            with self.store.transact() as tx:
+                cas = tx._q(
+                    "UPDATE notification_outbox SET state='uncertain',"
+                    "terminal_outcome='uncertain',"
+                    "last_error='send-interrupted',next_attempt_epoch=NULL "
+                    "WHERE notification_id=? AND state='pending' AND attempts=?",
+                    (notification_id, row["attempts"]),
+                )
+            if cas.rowcount != 1:
+                current = self.store.get_notification(notification_id) or {}
+                return {"outcome": "deduplicated",
+                        "notification_id": notification_id,
+                        "state": current.get("state")}
         ok, error = self._send(row["destination_ref"], row.get("body"))
         if ok:
             with self.store.transact() as tx:
@@ -279,6 +329,30 @@ class NotificationService:
                     work_key=row.get("work_key"))
             return {"outcome": "delivered",
                     "notification_id": notification_id,
+                    "attempts": row["attempts"] + 1}
+
+        if ok is None:
+            # A direct transport can lose the response after Telegram
+            # accepted the request. That row is terminally uncertain:
+            # retrying it could duplicate the operator-visible message.
+            with self.store.transact() as tx:
+                tx.notification_attempt(notification_id,
+                                        now_epoch=now_epoch, ok=False,
+                                        error=error,
+                                        terminal="uncertain")
+                tx.record_typed_event(
+                    "notification_uncertain",
+                    properties={
+                        "notification_id": notification_id,
+                        "destination_ref": row["destination_ref"],
+                        "reason": error or "send-uncertain"},
+                    work_key=row.get("work_key"))
+            self.store.emit_alert(
+                "notification-uncertain", notification_id, "medium",
+                f"{row['kind']} to {row['destination_ref']}: {error}")
+            return {"outcome": "uncertain",
+                    "notification_id": notification_id,
+                    "reason": "send-uncertain",
                     "attempts": row["attempts"] + 1}
 
         attempts_used = row["attempts"] + 1      # incl. this failure
