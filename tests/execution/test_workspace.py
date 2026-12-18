@@ -1,5 +1,6 @@
 """Exercise both workspace policies with real Git registrations."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,28 @@ class WorkspaceParity(unittest.TestCase):
                 ws.cleanup("unverified")
             replace(ws).cleanup(original.head)
             self.assertFalse(Path(ws.path).exists())
+
+    def test_absolute_links_when_git_prefers_relative_paths(self):
+        def run(argv, **kwargs):
+            proc = subprocess.run(argv, capture_output=True, text=True, **kwargs)
+            # Emulate relative backlinks on Git versions predating the setting.
+            if not proc.returncode and "worktree" in argv:
+                i = argv.index("worktree")
+                if argv[i + 1] == "add" and argv[i - 2 : i] != ["-c", "worktree.useRelativePaths=false"]:
+                    path = Path(argv[-2])
+                    admin = Path(git(path, "rev-parse", "--absolute-git-dir"))
+                    (admin / "gitdir").write_text(os.path.relpath(path / ".git", admin) + "\n")
+            return proc
+
+        for ws in self.policies():
+            with self.subTest(branch=ws.branch):
+                original = replace(ws, runner=run).prepare()
+                admin = Path(git(ws.path, "rev-parse", "--absolute-git-dir"))
+                self.assertEqual((Path(ws.path) / ".git").read_text().strip(), f"gitdir: {admin}")
+                self.assertEqual(replace(ws).prepare(create=False), original)
+                ws.cleanup(original.head)
+                self.assertFalse(Path(ws.path).exists())
+                self.assertFalse(admin.exists())
 
     def test_wrong_owner_task_repository_or_base_ref(self):
         for ws in self.policies():

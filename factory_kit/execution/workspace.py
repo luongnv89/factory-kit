@@ -176,7 +176,17 @@ class Workspace:
         )
         # Never reset a pre-existing branch or adopt an unbound checkout.
         mode = ["-b", self.branch] if self.branch else ["--detach"]
-        self._git(self.repo, "worktree", "add", *mode, str(path), base)
+        # Ownership checks and moved-checkout receipts require absolute links.
+        self._git(
+            self.repo,
+            "-c",
+            "worktree.useRelativePaths=false",
+            "worktree",
+            "add",
+            *mode,
+            str(path),
+            base,
+        )
         admin, checkout = self._inspect(path, common, base)
         if checkout.head != base:
             raise WorkerError("new workspace is not at the requested base")
