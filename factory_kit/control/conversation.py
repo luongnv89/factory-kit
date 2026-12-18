@@ -112,7 +112,7 @@ class ConversationService:
                     paused = pause["pause_state"] in ("requested", "paused")
                     actions.extend(["resume" if paused else "pause", "cancel"])
                     if attempt and state == "active":
-                        actions.append("message")
+                        actions.extend(["message", "steer"])
                 elif state == "completed" and last and last[1] == "completed":
                     attempt = last[0]
                     actions.append("follow-up")

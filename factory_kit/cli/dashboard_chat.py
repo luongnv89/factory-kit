@@ -86,6 +86,10 @@ class DashboardChat:
         if not view:
             raise PermissionError
         if command is None:
+            view["actions"] = [
+                a for a in view["actions"]
+                if a in ("message", "follow-up", "pause", "resume", "cancel", "retry")
+            ]
             view["history"] = channel.thread(actor, **target)
             for row in view["history"]:
                 row["attempt_id"] = self.reference(row["attempt_id"])[:12]

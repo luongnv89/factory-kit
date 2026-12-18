@@ -30,6 +30,7 @@ from factory_kit.notifications.outbox import (  # noqa: E402
     MAX_RETRIES,
     MIN_RETRY_WINDOW_S,
     RETRY_SPACING_S,
+    AmbiguousSendError,
     NotificationService,
 )
 
@@ -286,6 +287,101 @@ class TestRedaction(OutboxFixture):
         self.assertIn("<redacted>", body)
         row = self.store.get_notification(out["notification_id"])
         self.assertNotIn(CANARY, row["body"])
+
+
+class TestAmbiguousSend(OutboxFixture):
+
+    def test_typed_ambiguity_is_terminal_uncertain_and_not_retried(self):
+        def ambiguous(dest, text):
+            raise AmbiguousSendError("response lost after write")
+
+        svc = NotificationService(self.store, ambiguous, now=self._now)
+        out = svc.notify("alert", self.work_key, "high",
+                         destination_ref="telegram:-100",
+                         work_key=self.work_key)
+        self.assertEqual(out["outcome"], "uncertain")
+        row = self.store.get_notification(out["notification_id"])
+        self.assertEqual(row["state"], "uncertain")
+        self.assertEqual(row["terminal_outcome"], "uncertain")
+        self.assertIsNone(row["next_attempt_epoch"])
+        self.assertEqual(svc.flush(), [])
+        events = self.store.event_rows("notification_uncertain")
+        self.assertEqual(len(events), 1)
+
+    def test_scoped_flush_skips_unrelated_outbox_rows(self):
+        self.fail_with[0] = RuntimeError("down")
+        svc = self._service()
+        svc.notify("unrelated", self.work_key, "high",
+                   destination_ref="telegram:-100",
+                   work_key=self.work_key)
+        svc.notify("telegram-bot-response", "bot:1:55", "low",
+                   destination_ref="telegram:-100",
+                   work_key=self.work_key)
+        svc.notify("telegram-bot-response", "bot:2:55", "low",
+                   destination_ref="telegram:-100",
+                   work_key=self.work_key)
+        self.clock[0] += RETRY_SPACING_S
+        self.fail_with[0] = None
+
+        # The legacy driver drain handles ordinary rows but never bot rows.
+        legacy = svc.flush()
+        self.assertEqual([r["outcome"] for r in legacy], ["delivered"])
+        rows = {r["identity"]: r for r in self.store.notification_rows()}
+        self.assertEqual(rows[self.work_key]["state"], "delivered")
+        self.assertEqual(rows["bot:1:55"]["state"], "pending")
+        self.assertEqual(rows["bot:2:55"]["state"], "pending")
+        self.assertEqual(len(self.sent), 1)
+
+        # A wrong bot identity sharing the chat drains nothing.
+        wrong = svc.flush(kind="telegram-bot-response",
+                          destination_ref="telegram:-100",
+                          identity_prefix="bot:3:")
+        self.assertEqual(wrong, [])
+        self.assertEqual(len(self.sent), 1)
+
+        # Each correct identity drains only its own row on the same chat.
+        own = svc.flush(kind="telegram-bot-response",
+                        destination_ref="telegram:-100",
+                        identity_prefix="bot:1:")
+        self.assertEqual([r["outcome"] for r in own], ["delivered"])
+        rows = {r["identity"]: r for r in self.store.notification_rows()}
+        self.assertEqual(rows["bot:1:55"]["state"], "delivered")
+        self.assertEqual(rows["bot:2:55"]["state"], "pending")
+        other = svc.flush(kind="telegram-bot-response",
+                          destination_ref="telegram:-100",
+                          identity_prefix="bot:2:")
+        self.assertEqual([r["outcome"] for r in other], ["delivered"])
+        self.assertEqual(len(self.sent), 3)
+
+    def test_retry_skips_revoked_destination_until_reauthorized(self):
+        effective = {"authorization": {"telegram_chats": [-100]}}
+        self.fail_with[0] = RuntimeError("down")
+        svc = self._service(configs={"R_1": effective})
+        out = svc.notify("legacy", self.work_key, "high",
+                         destination_ref="telegram:-100",
+                         work_key=self.work_key)
+        self.assertEqual(out["outcome"], "pending")
+        self.clock[0] += RETRY_SPACING_S
+        self.fail_with[0] = None
+        effective["authorization"]["telegram_chats"] = []
+        self.assertEqual(svc.flush(), [])
+        row = self.store.get_notification(out["notification_id"])
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(row["state"], "pending")
+        self.assertEqual(self.sent, [])
+        effective["authorization"]["telegram_chats"] = [-100]
+        self.assertEqual(svc.flush()[0]["outcome"], "delivered")
+
+    def test_legacy_exception_retains_bounded_retries(self):
+        self.fail_with[0] = RuntimeError("down")
+        svc = self._service()
+        out = svc.notify("legacy", self.work_key, "high",
+                         destination_ref="telegram:-100",
+                         work_key=self.work_key)
+        self.assertEqual(out["outcome"], "pending")
+        row = self.store.get_notification(out["notification_id"])
+        self.assertEqual(row["state"], "pending")
+        self.assertIsNotNone(row["next_attempt_epoch"])
 
 
 # ---------------------------------------------------------------------------

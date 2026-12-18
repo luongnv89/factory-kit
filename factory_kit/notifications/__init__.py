@@ -20,6 +20,8 @@ committed task/control state it reported is never rolled back.
   :class:`HermesTelegramTransport`, the live send through
   ``hermes send`` (credentials stay in Hermes; the CLI stays the
   approval channel).
+- :mod:`factory_kit.notifications.telegram_bot` — the opt-in,
+  standalone direct Bot API long-polling adapter (#224).
 - :mod:`factory_kit.notifications.format` — the ready-to-approve and
   park messages and the per-chat fan-out over the allowlist.
 """
