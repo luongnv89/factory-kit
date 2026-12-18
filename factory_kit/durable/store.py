@@ -313,6 +313,27 @@ CREATE TABLE IF NOT EXISTS events(
     detail TEXT,
     supersedes INTEGER);
 
+-- The opaque receipt survives payload retention. Never include the
+-- private table in history exports, event details or control records.
+CREATE TABLE IF NOT EXISTS conversation_receipts(
+    receipt TEXT PRIMARY KEY,
+    work_key TEXT NOT NULL,
+    attempt_id TEXT,
+    actor_ref TEXT NOT NULL,
+    action TEXT NOT NULL,
+    state TEXT NOT NULL,
+    received REAL NOT NULL,
+    seq INTEGER UNIQUE NOT NULL);
+CREATE INDEX IF NOT EXISTS conversation_target
+    ON conversation_receipts(work_key, attempt_id, state, seq);
+CREATE TABLE IF NOT EXISTS conversation_private(
+    receipt TEXT PRIMARY KEY,
+    body TEXT NOT NULL);
+CREATE TRIGGER IF NOT EXISTS remove_conversation_private
+    AFTER DELETE ON conversation_receipts BEGIN
+    DELETE FROM conversation_private WHERE receipt=OLD.receipt;
+END;
+
 CREATE TABLE IF NOT EXISTS attempt_ledger(
     attempt_id TEXT PRIMARY KEY,
     work_key TEXT NOT NULL,
@@ -4936,6 +4957,7 @@ class IntakeStore:
         ("approval_decisions", "work_key"),
         ("publication_intents", "work_key"),
         ("control_records", "work_key"),
+        ("conversation_receipts", "work_key"),
         ("alerts", "identity"),
         ("notification_outbox", "work_key"),
         ("plan_records", "work_key"),
@@ -4949,9 +4971,8 @@ class IntakeStore:
         retain/export/delete choice's *export* payload (F08 A4).
 
         Returns ``{"authority_key", "exported_at", "tables": {name:
-        [rows]}}`` — redaction rules are unchanged: the store never
-        held bodies, signatures or secrets, so the export is exactly
-        the durable audit surface.
+        [rows]}}`` — the scoped audit tables include message receipts
+        but never private conversation bodies.
         """
         work_keys, attempt_ids, delivery_ids = \
             self._history_scope(authority_key)

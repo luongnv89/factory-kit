@@ -400,12 +400,15 @@ class TestA2TypedDecisions(ApprovalFixture):
         self.assertTrue(out["ok"], out)
         self.assertEqual(out["request_id"], req)
 
-    def test_approve_text_command_natural_language(self):
+    def test_approve_text_command_cannot_spend_grant(self):
         work_key, req = self._issued()
         out = self.control.handle(self._msg(
             None, text=f"approve repo {self.repo_id} issue #42 gen 1"))
-        self.assertTrue(out["ok"], out)
-        self.assertEqual(out["request_id"], req)
+        self.assertFalse(out["ok"], out)
+        self.assertEqual(out["reason"], "unsupported-action")
+        self.assertEqual(self.store.get_approval_request(req)["state"],
+                         "awaiting")
+        self.assertEqual(self.store.approval_decision_rows(work_key=work_key), [])
 
     def test_forged_actor_denied_and_recorded(self):
         work_key, req = self._issued()
@@ -657,7 +660,10 @@ class TestA4OnceUnderRaceAndRestart(ApprovalFixture):
             results.append(self._approve(request_id=req))
 
         t1, t2 = threading.Thread(target=go), threading.Thread(target=go)
-        t1.start(); t2.start(); t1.join(15); t2.join(15)
+        t1.start()
+        t2.start()
+        t1.join(15)
+        t2.join(15)
         outcomes = sorted(r["outcome"] for r in results)
         self.assertEqual(outcomes, ["approved", "denied"], results)
         self.assertEqual(
@@ -1023,7 +1029,7 @@ class TestA6AuditAndBounds(ApprovalFixture):
         req = self._request(work_key)["request_id"]
         # forged attempt, then the real approval, then an invalidation
         self._approve(request_id=req, user=999999)
-        ok = self._approve(request_id=req)
+        self.assertEqual(self._approve(request_id=req)["outcome"], "approved")
         self.preview.invalidate(work_key, "gone")
         decs = self.store.approval_decision_rows(req)
         self.assertEqual(len(decs), 2)  # denied + accepted, never edited

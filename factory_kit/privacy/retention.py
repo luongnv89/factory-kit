@@ -161,6 +161,13 @@ def cleanup(store, effective=None, *, now_epoch=None):
         if terminal:
             marks = ",".join("?" for _ in terminal)
             keys = sorted(terminal)
+            # Follow-ups can arrive long after completion. Keep each
+            # private message for its own window; keep dedup identities.
+            deleted["conversation_private"] = tx._q(
+                "DELETE FROM conversation_private WHERE receipt IN "
+                "(SELECT receipt FROM conversation_receipts WHERE "
+                f"work_key IN ({marks}) AND received < ?)",
+                [*keys, audit_cutoff]).rowcount
             for table, cols in DETAIL_COLUMNS.items():
                 if table == "notification_outbox":
                     continue  # handled by state, below
