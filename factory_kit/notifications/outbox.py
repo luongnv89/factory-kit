@@ -296,6 +296,20 @@ class NotificationService:
         "over at least 60 seconds").
         """
         notification_id = row["notification_id"]
+        if row["kind"] == "telegram-bot-response":
+            with self.store.transact() as tx:
+                cas = tx._q(
+                    "UPDATE notification_outbox SET state='uncertain',"
+                    "terminal_outcome='uncertain',"
+                    "last_error='send-interrupted',next_attempt_epoch=NULL "
+                    "WHERE notification_id=? AND state='pending' AND attempts=?",
+                    (notification_id, row["attempts"]),
+                )
+            if cas.rowcount != 1:
+                current = self.store.get_notification(notification_id) or {}
+                return {"outcome": "deduplicated",
+                        "notification_id": notification_id,
+                        "state": current.get("state")}
         ok, error = self._send(row["destination_ref"], row.get("body"))
         if ok:
             with self.store.transact() as tx:

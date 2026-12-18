@@ -88,8 +88,11 @@ python3 -m factory_kit.notifications.telegram_bot \
 Options: `--board`, `--profile` and `--state-dir` select the same
 registered driver state as `factorykit run`; `--interval` and
 `--poll-timeout` tune the loop; `--once` performs one locked poll;
-`--lock-file` overrides `<state-dir>/telegram-bot.lock`. The token is
-read lazily from `FACTORYKIT_TELEGRAM_BOT_TOKEN` inside the adapter only.
+`--lock-file` overrides the optional secondary lock at
+`<state-dir>/telegram-bot.lock`; every poll also takes a mandatory
+canonical nonblocking lock beside the resolved intake SQLite database,
+keyed by numeric bot identity. The token is read lazily from
+`FACTORYKIT_TELEGRAM_BOT_TOKEN` inside the adapter only.
 It is never a command-line argument, persisted, printed, or included in
 an error. Running the module is the opt-in; there is no manifest schema
 change and no background enablement. Tests cover the disabled object as
@@ -122,12 +125,30 @@ Durable polling state is local and token-free: the next update offset is
 in the intake store scoped to the numeric bot identity, selections are
 scoped to bot/repo/user/chat, and stable receipts derived from the
 numeric bot identity and update ID prevent repeated effects across
-redelivery or restart. The poller holds
-a nonblocking flock for its whole lifetime, so a second poller refuses
-to compete. A poll outage leaves the offset unchanged. A definitive
-response-send failure keeps the legacy bounded retry behavior, while a
-timeout or otherwise ambiguous send becomes terminal `uncertain` — it is
-never retried into a possible duplicate. Bot polling retries only
+redelivery or restart. The poller holds the canonical
+bot/database flock — and the optional secondary flock when
+configured — for its whole polling lifetime, so overlapping pollers for
+the same store and bot refuse to compete even when given different
+secondary lock paths. A poll or bot-identity outage leaves the offset
+unchanged and is reported as a sanitized poll failure.
+
+Authority is fail-closed rather than cached: every authentication,
+conversation transaction guard, reply and response retry re-reads the
+registration store and live manifest. Registration
+removal/upgrade/tombstone/pending policy, a non-ready or
+dispatch-denied row, a changed authority surface, or a changed/unreadable
+manifest denies the command and pauses retries. A valid retry may advance
+the generation only while the latest generation remains bound to the
+startup policy digest.
+
+A definitive response-send failure keeps the legacy bounded retry
+behavior. Before a direct bot response send, the outbox commits a
+compare-and-swap uncertainty guard; if the process is interrupted after
+the network send but before bookkeeping, the row remains terminal
+`uncertain` instead of duplicating the message on restart. When
+bookkeeping completes it becomes delivered, pending for a definitive
+refusal, or uncertain for an ambiguous transport outcome — never retried
+into a possible duplicate in the uncertain cases. Bot polling retries only
 `telegram-bot-response` rows bearing its own bot identity for the fixed
 chat. The default driver drain and another bot sharing that chat skip
 those rows, a revoked operator/destination pauses retries until the
@@ -135,9 +156,8 @@ mapping is authorized again, and unrelated outbox traffic is never
 drained.
 
 Limitations: one repository, one mapped Telegram user/GitHub operator
-pair and one chat per
-process; text messages only; no inline buttons, callbacks, files,
-channel posts or approvals. Control effects still depend on the
+pair and one chat per process; text messages only; no inline buttons,
+callbacks, files, channel posts or approvals. Control effects still depend on the
 repository being registered and execution-authorized, and termination or
 retry semantics remain those of the existing control service and live
 lane. This adapter does not replace the legacy Hermes transport, which

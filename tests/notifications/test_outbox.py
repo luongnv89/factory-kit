@@ -372,6 +372,43 @@ class TestAmbiguousSend(OutboxFixture):
         effective["authorization"]["telegram_chats"] = [-100]
         self.assertEqual(svc.flush()[0]["outcome"], "delivered")
 
+    def test_interrupted_direct_send_settles_uncertain_before_restart(self):
+        class InterruptedSend(BaseException):
+            pass
+
+        sent = []
+
+        def interrupted(dest, text):
+            sent.append((dest, text))
+            raise InterruptedSend("process interrupted")
+
+        svc = NotificationService(self.store, interrupted, now=self._now)
+        with self.assertRaises(InterruptedSend):
+            svc.notify("telegram-bot-response", "bot:1:99", "low",
+                       destination_ref="telegram:-100",
+                       body="operator response",
+                       work_key=self.work_key)
+        row = self.store.notification_rows()[0]
+        self.assertEqual(row["state"], "uncertain")
+        self.assertEqual(row["terminal_outcome"], "uncertain")
+        self.assertEqual(row["last_error"], "send-interrupted")
+        self.assertIsNone(row["next_attempt_epoch"])
+        self.assertEqual(len(sent), 1)
+
+        restarted_store = IntakeStore(self.db_path)
+        restarted = NotificationService(restarted_store, self._transport,
+                                        now=self._now)
+        self.assertEqual(
+            restarted.flush(
+                kind="telegram-bot-response",
+                identity_prefix="bot:1:",
+                destination_ref="telegram:-100",
+            ),
+            [],
+        )
+        self.assertEqual(self.sent, [])
+        self.assertEqual(len(sent), 1)
+
     def test_legacy_exception_retains_bounded_retries(self):
         self.fail_with[0] = RuntimeError("down")
         svc = self._service()

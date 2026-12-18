@@ -3,15 +3,19 @@
 import fcntl
 import json
 import os
+import shutil
 import sys
+import threading
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from control.test_actions import CHAT, USER, ControlFixture  # noqa: E402
+from control.test_actions import CHAT, MANIFEST, USER, ControlFixture  # noqa: E402
+from factory_kit.config.registration import RegistrationStore  # noqa: E402
 from factory_kit.control.conversation import Actor, ConversationService  # noqa: E402
+from factory_kit.run import cli as run_cli  # noqa: E402
 from factory_kit.notifications.outbox import (  # noqa: E402
     AmbiguousSendError,
     NotificationService,
@@ -36,9 +40,12 @@ class FakeAPI:
         self.sent = []
         self.poll_error = None
         self.send_error = None
+        self.me_error = None
 
     def get_me(self):
         self.me_calls += 1
+        if self.me_error is not None:
+            raise self.me_error
         return {"id": BOT_ID, "is_bot": True, "username": "factorybot"}
 
     def get_updates(self, *, offset=None, timeout_s=30):
@@ -85,9 +92,17 @@ class TelegramBotFixture(ControlFixture):
             now=self._now,
         )
         self.lock_path = str(Path(self.tmp.name) / "telegram.lock")
+        self.repo_dir = Path(self.tmp.name) / "repo"
+        self.repo_dir.mkdir()
+        shutil.copyfile(MANIFEST, self.repo_dir / ".factory-kit.yml")
+        self.manifest_state_dir = Path(self.tmp.name) / "manifest-state"
+        self.manifest_state_dir.mkdir()
+        self.effective_loader = lambda: run_cli._manifest(
+            str(self.repo_dir), str(self.manifest_state_dir)
+        )
         self.bot = self.make_bot()
 
-    def make_bot(self, *, api=None, enabled=True):
+    def make_bot(self, *, api=None, enabled=True, lock_path=None):
         return TelegramBot(
             api=api or self.api,
             store=self.store,
@@ -97,8 +112,9 @@ class TelegramBotFixture(ControlFixture):
             github_actor="luongnv89",
             telegram_user=USER,
             destination_chat=CHAT,
-            lock_path=self.lock_path,
+            lock_path=self.lock_path if lock_path is None else lock_path,
             enabled=enabled,
+            effective_loader=self.effective_loader,
         )
 
     def poll(self, updates, *, bot=None):
@@ -387,6 +403,134 @@ class TestTelegramBot(TelegramBotFixture):
         self.assertEqual(row["state"], "delivered")
         self.assertEqual(row["attempts"], 2)
         self.assertEqual(len(self.api.sent), 1)
+
+    def test_registration_removal_prevents_pause_and_response_retry(self):
+        self.api.send_error = RuntimeError("down")
+        self.select(1)
+        row = self.store.notification_rows()[0]
+        self.assertEqual(row["state"], "pending")
+        self.assertEqual(row["attempts"], 1)
+        self.clock[0] += 30
+        self.api.send_error = None
+
+        fresh = RegistrationStore(self.registrations.path)
+        fresh.begin_removal(self.repo_id, removed_by="luongnv89")
+        result = self.poll([message_update(2, "/pause")])
+        self.assertEqual(result["updates"][0]["outcome"], "ignored")
+        self.assertEqual(result["updates"][0]["reason"], "unauthorized-sender")
+        self.assertEqual(self.store.control_rows(), [])
+        row = self.store.notification_rows()[0]
+        self.assertEqual(row["state"], "pending")
+        self.assertEqual(row["attempts"], 1)
+        self.assertEqual(self.api.sent, [])
+
+    def test_independent_generation_bump_blocks_stale_pause(self):
+        self.select(1)
+        fresh = RegistrationStore(self.registrations.path)
+        bumped = fresh.authorize_generation(
+            self.repo_id, self.eff, authorized_by="actor:external-review"
+        )
+        self.assertEqual(bumped["generation"], 2)
+        result = self.poll([message_update(2, "/pause")])
+        self.assertEqual(result["updates"][0]["outcome"], "ignored")
+        self.assertEqual(result["updates"][0]["reason"], "unauthorized-sender")
+        self.assertEqual(self.store.control_rows(), [])
+
+    def test_registration_removal_prevents_control_retry(self):
+        other = self._accept(2)
+        self.store.activate_work(other)
+        self.store.begin_attempt(other, "implementation", "retry-attempt")
+        self.store.end_attempt("retry-attempt")
+        self.store.set_work_state(other, "completed")
+        self.poll([message_update(1, f"/select {other}")])
+        generation = self.registrations.get(self.repo_id)["active_generation"]
+
+        fresh = RegistrationStore(self.registrations.path)
+        fresh.begin_removal(self.repo_id, removed_by="luongnv89")
+        result = self.poll([message_update(2, "/retry")])
+        self.assertEqual(result["updates"][0]["outcome"], "ignored")
+        self.assertEqual(result["updates"][0]["reason"], "unauthorized-sender")
+        current = RegistrationStore(self.registrations.path).get(self.repo_id)
+        self.assertEqual(current["active_generation"], generation)
+
+    def test_changed_or_unreadable_live_manifest_denies_authentication(self):
+        self.select(1)
+        manifest = self.repo_dir / ".factory-kit.yml"
+        text = manifest.read_text()
+        manifest.write_text(
+            text.replace("telegram_users: [123456789]", "telegram_users: []")
+        )
+        self.assertEqual(
+            self.effective_loader()["authorization"]["telegram_users"], []
+        )
+        changed = self.poll([message_update(2, "/status")])
+        self.assertEqual(changed["updates"][0]["outcome"], "ignored")
+        self.assertEqual(changed["updates"][0]["reason"], "unauthorized-sender")
+
+        manifest.write_text("factory_kit: 99\n")
+        with self.assertRaises(run_cli.Refusal):
+            self.effective_loader()
+        unreadable = self.poll([message_update(3, "/status")])
+        self.assertEqual(unreadable["updates"][0]["outcome"], "ignored")
+        self.assertEqual(unreadable["updates"][0]["reason"], "unauthorized-sender")
+
+    def test_overlapping_run_same_store_bot_distinct_lock_paths(self):
+        class StartedAPI(FakeAPI):
+            def __init__(self):
+                super().__init__()
+                self.started = threading.Event()
+
+            def get_updates(self, *, offset=None, timeout_s=30):
+                self.started.set()
+                return []
+
+        first_api = StartedAPI()
+        first = self.make_bot(
+            api=first_api,
+            lock_path=str(Path(self.tmp.name) / "first.lock"),
+        )
+        stop = threading.Event()
+        errors = []
+
+        def run_first():
+            try:
+                first.run(
+                    interval_s=0.01,
+                    poll_timeout_s=0,
+                    stop_event=stop,
+                )
+            except Exception as exc:  # pragma: no cover - diagnostic path
+                errors.append(exc)
+
+        thread = threading.Thread(target=run_first)
+        thread.start()
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(stop.set)
+        self.assertTrue(first_api.started.wait(1.0))
+        second = self.make_bot(
+            api=FakeAPI(),
+            lock_path=str(Path(self.tmp.name) / "second.lock"),
+        )
+        with self.assertRaises(PollerConflict):
+            second.poll_once(poll_timeout_s=0)
+        with self.assertRaises(PollerConflict):
+            second.run(iterations=1, interval_s=0, poll_timeout_s=0)
+        stop.set()
+        thread.join(2.0)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+
+    def test_getme_outage_is_sanitized_poll_failure(self):
+        api = FakeAPI()
+        api.me_error = BotAPIError("telegram api unreachable")
+        bot = self.make_bot(api=api)
+        result = bot.run(iterations=1, interval_s=0, poll_timeout_s=0)
+        self.assertEqual(result["outcome"], "poll-failed")
+        self.assertEqual(result["polls"], 0)
+        self.assertEqual(result["reason"], "telegram api unreachable")
+        once = bot.poll_once(poll_timeout_s=0)
+        self.assertEqual(once["outcome"], "poll-failed")
+        self.assertEqual(once["reason"], "telegram api unreachable")
 
     def test_pause_resume_and_retry_use_selected_revision(self):
         self.select(1)

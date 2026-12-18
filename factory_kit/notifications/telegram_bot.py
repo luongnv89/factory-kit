@@ -15,6 +15,7 @@ import argparse
 import errno
 import fcntl
 import http.client
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -22,6 +23,8 @@ import socket
 import time
 from pathlib import Path
 
+from factory_kit.config import schema
+from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import is_execution_authorized
 from factory_kit.control import ControlService
 from factory_kit.control.conversation import Actor, ConversationService
@@ -194,6 +197,7 @@ class TelegramBot:
         destination_chat,
         lock_path=None,
         enabled=True,
+        effective_loader=None,
     ):
         self.api = api
         self.store = store
@@ -208,6 +212,10 @@ class TelegramBot:
         self._bot_id = None
         effective = control.configs.get(repo_id)
         if effective is None:
+            raise ValueError("unregistered repo")
+        self._startup_policy_digest = schema.policy_digest(effective)
+        self._effective_loader = effective_loader
+        if control.registrations.get(repo_id) is None:
             raise ValueError("unregistered repo")
         auth = effective.get("authorization") or {}
         if type(telegram_user) is not int:
@@ -226,7 +234,48 @@ class TelegramBot:
             control, source="telegram", authenticate=self._authenticate
         )
 
+    def _registration_authorized(self):
+        try:
+            current = RegistrationStore(
+                self.control.registrations.path
+            ).get(self.repo_id)
+        except Exception:
+            return False
+        if (current is None
+                or current != self.control.registrations.get(self.repo_id)):
+            return False
+        readiness = current.get("readiness") or {}
+        if (readiness.get("verdict") != "ready"
+                or readiness.get("dispatch") != "allowed"):
+            return False
+        if any(current.get(k)
+               for k in ("tombstone", "removal", "upgrade", "pending_policy")):
+            return False
+        generations = current.get("generations")
+        if not isinstance(generations, list) or not generations:
+            return False
+        latest = generations[-1]
+        if current.get("active_generation") != latest.get("generation"):
+            return False
+        return latest.get("policy_digest") == self._startup_policy_digest
+
+    def _fresh_policy_digest(self):
+        try:
+            if self._effective_loader is None:
+                fresh = self.control.configs.get(self.repo_id)
+            else:
+                fresh = self._effective_loader()
+            if not isinstance(fresh, dict):
+                return None
+            return schema.policy_digest(fresh)
+        except Exception:
+            return None
+
     def _operator_authorized(self):
+        if not self._registration_authorized():
+            return False
+        if self._fresh_policy_digest() != self._startup_policy_digest:
+            return False
         effective = self.control.configs.get(self.repo_id) or {}
         return is_execution_authorized(
             effective,
@@ -286,12 +335,72 @@ class TelegramBot:
                     (key, wanted),
                 )
 
+    def _database_path(self):
+        rows = self.store._q("PRAGMA database_list").fetchall()
+        for row in rows:
+            if len(row) >= 3 and row[1] == "main" and row[2]:
+                return os.path.realpath(row[2])
+        raise ValueError("telegram bot requires a file-backed store")
+
+    def _canonical_lock_path(self, bot_id):
+        return (
+            f"{self._database_path()}.telegram-bot-{int(bot_id)}.lock"
+        )
+
+    @staticmethod
+    def _lock_fd(path):
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            os.close(fd)
+            if exc.errno in (errno.EACCES, errno.EAGAIN):
+                raise PollerConflict(
+                    "another telegram poller holds the lock"
+                ) from None
+            raise
+        return fd
+
+    @contextmanager
+    def _polling_locks(self):
+        paths = [self._canonical_lock_path(self._identity())]
+        if self.lock_path:
+            optional = os.path.realpath(self.lock_path)
+            if optional not in {os.path.realpath(path) for path in paths}:
+                paths.append(optional)
+        fds = []
+        try:
+            for path in paths:
+                fds.append(self._lock_fd(path))
+            yield
+        finally:
+            for fd in reversed(fds):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                os.close(fd)
+
     def poll_once(self, *, poll_timeout_s=30):
-        """Poll once and process every confirmed update.
+        """Poll once under the canonical bot/database lock.
 
         Disabled is an explicit no-op: no token lookup and no connection.
         A poll failure leaves the durable offset untouched.
         """
+        if not self.enabled:
+            return {"outcome": "disabled", "processed": 0, "updates": []}
+        try:
+            with self._polling_locks():
+                return self._poll_once(poll_timeout_s=poll_timeout_s)
+        except BotAPIError as exc:
+            return {
+                "outcome": "poll-failed",
+                "processed": 0,
+                "updates": [],
+                "reason": str(exc),
+            }
+
+    def _poll_once(self, *, poll_timeout_s=30):
         if not self.enabled:
             return {"outcome": "disabled", "processed": 0, "updates": []}
         try:
@@ -567,6 +676,12 @@ class TelegramBot:
         return f"{outcome}" + (f": {reason}" if reason else "")
 
     def _reply(self, context, update_id, text, *, reason, work_key=None):
+        if not self._operator_authorized():
+            return {
+                "outcome": "ignored",
+                "reason": "unauthorized-sender",
+                "delivery": "not-attempted",
+            }
         outcome = self.notifier.notify(
             "telegram-bot-response",
             self._receipt_id(update_id),
@@ -582,44 +697,36 @@ class TelegramBot:
         }
 
     def run(self, *, interval_s=1.0, poll_timeout_s=30, iterations=None, stop_event=None):
-        """Poll under the exclusive nonblocking flock for the lock's lifetime."""
+        """Poll under the canonical and optional flocks for their lifetime."""
         if not self.enabled:
             return {"outcome": "disabled", "polls": 0, "processed": 0}
-        if not self.lock_path:
-            raise ValueError("lock_path required")
-        fd = os.open(self.lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
-            try:
-                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError as exc:
-                if exc.errno in (errno.EACCES, errno.EAGAIN):
-                    raise PollerConflict("another telegram poller holds the lock") from None
-                raise
-            polls = processed = failures = 0
-            try:
+            with self._polling_locks():
+                polls = processed = failures = 0
                 while iterations is None or polls < iterations:
                     if stop_event is not None and stop_event.is_set():
                         break
-                    result = self.poll_once(poll_timeout_s=poll_timeout_s)
+                    result = self._poll_once(poll_timeout_s=poll_timeout_s)
                     polls += 1
                     processed += int(result.get("processed", 0))
                     failures += int(result.get("outcome") == "poll-failed")
                     if iterations is None or polls < iterations:
                         time.sleep(interval_s)
-            finally:
-                try:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                except OSError:
-                    pass
-            outcome = "poll-failed" if failures and failures == polls else "stopped"
+                outcome = "poll-failed" if failures and failures == polls else "stopped"
+                return {
+                    "outcome": outcome,
+                    "polls": polls,
+                    "processed": processed,
+                    "poll_failures": failures,
+                }
+        except BotAPIError as exc:
             return {
-                "outcome": outcome,
-                "polls": polls,
-                "processed": processed,
-                "poll_failures": failures,
+                "outcome": "poll-failed",
+                "polls": 0,
+                "processed": 0,
+                "poll_failures": 1,
+                "reason": str(exc),
             }
-        finally:
-            os.close(fd)
 
 
 def build_parser():
@@ -680,6 +787,9 @@ def main(argv=None):
             telegram_user=args.telegram_user,
             destination_chat=args.chat,
             lock_path=state_lock,
+            effective_loader=lambda: run_cli._manifest(
+                os.path.abspath(args.repo), run_cli._state_dir(args)
+            ),
         )
         result = bot.run(
             interval_s=args.interval,
