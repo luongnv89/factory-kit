@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `factorykit serve --interactive` adds authenticated per-task threads,
+  delivery state and confirmed execution controls to the loopback dashboard.
+  The default remains read-only (#223).
+- Shared conversation service for trusted adapters (#222). Private messages
+  target a single project, task and attempt. A registered live messaging
+  port can deliver them immediately; otherwise the worker can take them
+  on its next turn. Finished tasks accept only explicit follow-up notes.
+  Merge approval requires a structured decision, not natural-language text.
 - [Agent setup recipe](docs/recipes/agent-setup.md): point a coding agent
   at it from a new or existing project, and it installs the kit, adds the
   missing CI and required checks, drafts `.factory-kit.yml` from the

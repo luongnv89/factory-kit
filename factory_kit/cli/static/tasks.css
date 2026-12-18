@@ -1,4 +1,24 @@
 /* Task board ledger rows, scoped under #tasks. */
+#thread {
+  border: 2px solid var(--black);
+  margin: 1rem 0;
+  padding: .8rem;
+  overflow-wrap: anywhere;
+}
+#thread h3 { margin: 0; }
+#thread-history {
+  max-height: 16rem;
+  overflow: auto;
+  padding-left: 1.5rem;
+  white-space: pre-wrap;
+}
+#thread-history li { margin-bottom: .6rem; }
+#thread-history strong, #thread-state { font: .85rem monospace; }
+#thread .queued { background: #fff0b2; }
+#thread .uncertain, #thread-result { color: #85340a; }
+#thread-text { width: 100%; resize: vertical; font: inherit; }
+#thread-actions { margin-top: .5rem; flex-wrap: wrap; }
+#thread-actions .cancel { background: #8b2110; }
 #tasks {
   margin-top: 1.5rem;
   border-top: 2px solid var(--black);

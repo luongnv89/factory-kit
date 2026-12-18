@@ -13,7 +13,7 @@ arguments without running the command.
 | `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest. |
 | `factorykit status` | Show the read-only flow dashboard, including checks and stuck work. |
 | `factorykit init --local` | Prepare checkout-aware local observation without enabling execution. |
-| `factorykit serve` | Serve the read-only flow dashboard in a browser, loopback only. |
+| `factorykit serve` | Serve the loopback dashboard, read-only unless `--interactive` is passed. |
 | `factorykit guard --base BASE --head HEAD` | Check a revision range for weakened tests using the base revision's [test guard policy](recipes/test-guard.md). |
 | `factorykit setup` | Inspect and configure a repository or manage its registration. |
 | `factorykit run` | Run the live driver or record an operator decision. |
@@ -249,12 +249,28 @@ The test guard's own exit code passes through unchanged:
 
 ### `factorykit serve`
 
-`factorykit serve` runs the read-only flow dashboard as a small web
+`factorykit serve` runs the flow dashboard as a small web
 page. It pairs the same entirely local observation as `factorykit
 status` — durable state, the manifest, read-only git probes — with a
 shallow redacted ledger of the selected repository's head, commits,
-changes, diff totals and worktrees, plus a task board. The server
+changes, diff totals and worktrees, plus a task board. By default it
 makes no remote call and builds no driver.
+
+For a registered, ready project, `factorykit serve --interactive` starts
+a separate server with a fresh access code. **Anyone with this code can
+act as your verified GitHub operator.** Keep it private. Select **Chat &
+controls** on a task. Opening, refreshing and submitting to the thread
+use the live driver and GitHub credential, without running a tick or
+recovery. The manifest must authorize execution for that login.
+
+The thread refreshes every 15 seconds. **Queued** means the worker has
+not taken the note; a worker without mailbox support may never take it.
+Notes cannot approve work. Completed tasks accept explicit follow-up
+notes only; these do not restart execution. Confirm pause, resume,
+cancel or retry separately. Retry authorizes a new generation. If a
+worker's exit cannot be confirmed, the task is quarantined instead.
+After a connection loss check history and resubmit the same request
+if needed. Reopen a changed task to target its new attempt.
 
 ```text
 $ factorykit serve
@@ -312,7 +328,10 @@ Trust boundaries:
   no CORS headers are emitted.
 - A request whose `Host` is not exactly this server's own
   `127.0.0.1:<port>` is refused, as is a cross-site `Origin` or
-  `Sec-Fetch-Site`, and any method other than GET.
+  `Sec-Fetch-Site`. The only non-GET route is the interactive
+  `POST /api/v1/thread`, which requires the bearer, same-origin
+  `Origin`, JSON and the CSRF value from authenticated `GET /api/v1/thread`.
+  Both thread routes require the opaque task reference from the board.
 - The API endpoints, `GET /api/v1/status`, `GET /api/v1/tasks` and
   `GET /api/v1/git`,
   require exactly one `Authorization: Bearer <code>` header. Status
