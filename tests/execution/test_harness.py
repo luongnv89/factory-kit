@@ -86,7 +86,8 @@ class FullHarness:
         result = self.results.get(attempt_id)
         return dict(result) if result is not None else None
 
-    def cleanup_workspace(self, workspace: str) -> None:
+    def cleanup_workspace(self, workspace: str, *, work: dict,
+                          head: str) -> None:
         self.events.append(("cleanup_workspace", workspace))
 
     def recover(self, handle: SessionHandle) -> SessionHandle | None:
@@ -160,7 +161,8 @@ class LifecycleFixtureTests(unittest.TestCase):
         self.assertEqual(triage["state"], "done")
         self.assertEqual(triage_port.cancel_triage("triage-task"),
                          "uncertain")
-        cleanup.cleanup_workspace(ctx.workspace)
+        cleanup.cleanup_workspace(ctx.workspace, work={"work_key": ctx.work_key},
+                                  head="verified-sha")
 
         self.assertEqual(worker.terminate(handle), "confirmed")
         uncertain = handle_for(dispatch_ctx("task-a02"), ref="runtime-2")

@@ -161,7 +161,7 @@ class DriverWorker(WorkerPort):
     def result_for(self, attempt_id):
         return self.results.get(attempt_id)
 
-    def cleanup_workspace(self, workspace):
+    def cleanup_workspace(self, workspace, *, work, head):
         self.cleaned.append(str(workspace))
 
     @property
@@ -733,7 +733,8 @@ class TestBuildRefusals(unittest.TestCase):
                                    "outcome": "waiting",
                                    "reason": "result-unresolved"}])
 
-        ctx = {"work_key": "wk-merge", "work": {},
+        ctx = {"work_key": "wk-merge", "work": {"work_key": "wk-merge"},
+               "head": "verified-sha",
                "workspace": "/workspace/wk-merge",
                "live": {"request_id": "request-1"}}
         stages = []
@@ -747,7 +748,8 @@ class TestBuildRefusals(unittest.TestCase):
         merge.assert_called_once_with("wk-merge", request_id="request-1")
         terminate.assert_called_once_with("wk-merge", reason="merged")
         cleanup.cleanup_workspace.assert_called_once_with(
-            "/workspace/wk-merge")
+            "/workspace/wk-merge", work={"work_key": "wk-merge"},
+            head="verified-sha")
 
         engine = driver.services.triage.engine
         clock = [100.0]

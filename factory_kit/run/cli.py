@@ -55,7 +55,6 @@ import argparse
 import fcntl
 import json
 import os
-import re
 import shutil
 import sqlite3
 import sys
@@ -76,7 +75,7 @@ from factory_kit.execution.harness import (Capability,
                                            HarnessRegistration,
                                            HarnessRegistry)
 from factory_kit.execution.local import is_local_work_key
-from factory_kit.execution.worker import HermesKanbanWorker, WorkerError
+from factory_kit.execution.worker import WorkerError
 from factory_kit.notifications.telegram import telegram_transport_for
 from factory_kit.preview.pages import GitHubPagesPreview
 from factory_kit.preview.port import (NullPreview, PreviewError,
@@ -169,22 +168,6 @@ def _verified_login(driver):
         return None
 
 
-def _auth_providers(hermes_bin):
-    """``hermes auth list`` → the authenticated provider set (the
-    readiness parser's shape, kept in one place)."""
-    try:
-        import subprocess
-        proc = subprocess.run([hermes_bin, "auth", "list"],
-                              capture_output=True, text=True,
-                              timeout=30)
-    except (OSError, subprocess.TimeoutExpired):
-        return set()
-    if proc.returncode != 0:
-        return set()
-    return set(re.findall(r"^([a-z][\w-]*) \(\d+ credentials?\)",
-                          proc.stdout or "", re.M))
-
-
 def _preflight_readings(effective, *, hermes_bin="hermes"):
     """Live readings for the lane's ``dispatch_gate``: tools via
     ``shutil.which``, models keyed by the providers the configured
@@ -203,6 +186,7 @@ def _preflight_readings(effective, *, hermes_bin="hermes"):
         model = str((spec or {}).get("model") or "")
         if "/" in model:
             providers.add(model.split("/", 1)[0])
+    from factory_kit.execution.hermes import _auth_providers
     authed = _auth_providers(hermes_bin)
     models = {p: {"authenticated": p in authed, "available": None}
               for p in providers}
@@ -313,21 +297,11 @@ def build(args, *, log=None, recover=True, readonly=False):
             f"remote serves {identity.get('repo_id')!r}, manifest "
             f"binds {repo_id!r}")
 
-    profiles = {}
-    hermes_home = Path.home() / ".hermes"
-    for role, spec in ((effective.get("runtime") or {})
-                       .get("roles") or {}).items():
-        profile = (spec or {}).get("profile")
-        if profile:
-            # Hermes's default profile home is ~/.hermes itself —
-            # only named profiles live under profiles/.
-            home = hermes_home if profile == "default" else \
-                hermes_home / "profiles" / str(profile)
-            if not home.is_dir():
-                raise Refusal(
-                    "missing-worker-profile",
-                    f"role {role}: {home} does not exist")
-            profiles[role] = profile
+    from factory_kit.execution import hermes
+    try:
+        profiles = hermes.worker_profiles(effective)
+    except hermes.MissingProfile as exc:
+        raise Refusal("missing-worker-profile", str(exc)) from exc
 
     preview_cfg = ((effective.get("endpoint") or {})
                    .get("preview") or {})
@@ -376,14 +350,9 @@ def build(args, *, log=None, recover=True, readonly=False):
                                   effective["identity"]["name"])
     readings = _preflight_readings(effective)
 
-    concrete_worker = HermesKanbanWorker(
-        repo, full_name, profiles, board=args.board,
-        acceptance_commands=((effective.get("verification") or {})
-                             .get("acceptance_commands") or ()),
-        review_policy=effective.get("review"))
-    registration = HarnessRegistration(
-        concrete_worker, results=concrete_worker,
-        cleanup=concrete_worker, triage=concrete_worker)
+    registration = hermes.registration(
+        repo, full_name, profiles, args.board, effective,
+        on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id))
     harnesses = HarnessRegistry(
         effective.get("runtime") or {}, {"hermes-kanban": registration})
     ports = _validate_harness_contract(effective, harnesses)
@@ -400,10 +369,6 @@ def build(args, *, log=None, recover=True, readonly=False):
         # The live Telegram leg (#86) when the manifest allowlists a
         # chat; otherwise compose keeps its no-op transport.
         transport=telegram_transport_for(effective))
-    # The lane's heartbeat records poll liveness — the concrete worker
-    # owns its beats; the controller only observes them.
-    concrete_worker._on_poll = lambda h: services.lane.record_heartbeat(
-        h.attempt_id)
     driver = Driver(repo, store=store, registrations=registrations,
                     effective=effective, services=services,
                     worker=ports.adapter, results=ports.results,

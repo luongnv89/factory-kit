@@ -86,7 +86,8 @@ class ResultLookup(Protocol):
 
 
 class WorkspaceCleanup(Protocol):
-    def cleanup_workspace(self, workspace: str) -> None: ...
+    def cleanup_workspace(self, workspace: str, *, work: dict,
+                          head: str) -> None: ...
 
 
 class Recovery(Protocol):

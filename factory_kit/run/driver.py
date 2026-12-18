@@ -1059,7 +1059,8 @@ class Driver:
             self.services.preview.terminate(work_key, reason="merged")
             if workspace:
                 try:
-                    self.cleanup.cleanup_workspace(workspace)
+                    self.cleanup.cleanup_workspace(
+                        workspace, work=ctx["work"], head=ctx["head"])
                 except Exception:
                     pass          # cleanup best-effort post-merge
             self._log(f"{work_key}: merged {out.get('merge_sha')}")

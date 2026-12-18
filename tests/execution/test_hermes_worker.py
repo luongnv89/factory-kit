@@ -249,6 +249,35 @@ class TestArgvShape(unittest.TestCase):
         with self.assertRaises(WorkerError):
             worker.start(ctx(self.ws, role="review"))
 
+    def test_restart_preserves_base_and_idempotency(self):
+        request = ctx(self.ws)
+        self._worker().start(request)
+        base = _git(self.ws, "rev-parse", "HEAD")
+        _git(self.ws, "-c", "user.email=t@t", "-c", "user.name=t",
+             "commit", "--allow-empty", "-m", "work")
+        _git(self.ws, "update-ref", "refs/remotes/origin/main", "HEAD")
+        restarted = self._worker()
+        restarted.start(request)
+        self.assertEqual(restarted._base_sha[request.work_key], base)
+        argv = self._create_argv()
+        self.assertEqual(argv[argv.index("--idempotency-key") + 1],
+                         request.attempt_id)
+        with self.assertRaises(WorkerError):
+            restarted.start(replace(request, task_id="other"))
+        self.assertEqual(self.runner.created, 2)
+
+    def test_cleanup_checks_owner_and_verified_head_after_restart(self):
+        request = ctx(self.ws)
+        self._worker().start(request)
+        head = _git(self.ws, "rev-parse", "HEAD")
+        restarted = self._worker()
+        with self.assertRaises(WorkerError):
+            restarted.cleanup_workspace(
+                self.ws, work=dict(vars(request), work_key="other"), head=head)
+        self.assertTrue(self.ws.exists())
+        restarted.cleanup_workspace(self.ws, work=vars(request), head=head)
+        self.assertFalse(self.ws.exists())
+
     def test_review_in_ordinary_repo_subdirectory_refused(self):
         ordinary = Path(self.repo) / "ordinary-subdir"
         ordinary.mkdir()

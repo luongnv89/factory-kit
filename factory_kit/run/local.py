@@ -28,7 +28,10 @@ from factory_kit.execution import local as fixture
 from factory_kit.execution.lane import ExecutionLane
 from factory_kit.execution import limits as limitmod
 from factory_kit.execution.limits import LaneLimits
-from factory_kit.execution.worker import DispatchContext, new_session_id
+from factory_kit.execution.worker import (DispatchContext, WorkerError,
+                                          candidate_result, new_session_id,
+                                          task_identity)
+from factory_kit.execution.workspace import Workspace, workspace_path
 
 from .cli import Refusal, _locked, _manifest, _open_store, _state_info
 
@@ -308,68 +311,16 @@ class LocalScheduler:
     # workspace, claim and fixed-process launch
     # ------------------------------------------------------------------
 
-    def _git_env(self):
-        env = {k: v for k, v in os.environ.items()
-               if not k.startswith("GIT_")}
-        env["GIT_NO_LAZY_FETCH"] = "1"
-        env["GIT_LFS_SKIP_SMUDGE"] = "1"
-        return env
-
-    def _git_probe(self, cwd, *args):
+    def _workspace(self, work, *, create=True):
         try:
-            return subprocess.run(
-                ["git", "-c", "core.hooksPath=/dev/null", "-C", cwd, *args],
-                env=self._git_env(), capture_output=True, text=True,
-                timeout=10)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Refusal("workspace-unavailable",
-                          f"git validation failed: {type(exc).__name__}") \
-                from exc
-
-    def _valid_workspace(self, path):
-        if os.path.islink(path) or not os.path.isdir(path):
-            return False
-        resolved = str(Path(path).resolve())
-        top = self._git_probe(path, "rev-parse", "--show-toplevel")
-        if (top.returncode != 0 or
-                str(Path(top.stdout.strip()).resolve()) != resolved):
-            return False
-        common = self._git_probe(path, "rev-parse", "--path-format=absolute",
-                                 "--git-common-dir")
-        if (common.returncode != 0 or
-                str(Path(common.stdout.strip()).resolve()) != self.common_dir):
-            return False
-        branch = self._git_probe(path, "symbolic-ref", "-q", "HEAD")
-        head = self._git_probe(path, "rev-parse", "--verify", "HEAD")
-        return branch.returncode == 1 and head.returncode == 0
-
-    def _workspace(self, work):
-        parent = os.path.join(self.workspace_root,
-                              fixture.safe_name(work["work_key"]))
-        os.makedirs(parent, exist_ok=True)
-        path = os.path.join(parent, fixture.safe_name(work["task_id"]))
-        if os.path.lexists(path):
-            if not self._valid_workspace(path):
-                raise Refusal(
-                    "workspace-invalid",
-                    "stable local workspace exists but is not the expected "
-                    "detached worktree")
+            path = workspace_path(self.workspace_root, work["work_key"],
+                                  work["task_id"])
+            checkout = Workspace(self.repo, path, work["work_key"],
+                                 work["task_id"])
+            checkout.prepare(create=create, receipt=not create)
             return path
-        try:
-            proc = subprocess.run(
-                ["git", "-c", "core.hooksPath=/dev/null", "worktree", "add",
-                 "--detach", path, "HEAD"],
-                cwd=self.repo, env=self._git_env(), capture_output=True,
-                text=True, timeout=30)
-        except (OSError, subprocess.TimeoutExpired) as exc:
-            raise Refusal("workspace-unavailable",
-                          f"git worktree add failed: {type(exc).__name__}") \
-                from exc
-        if proc.returncode != 0:
-            raise Refusal("workspace-unavailable",
-                          (proc.stderr or proc.stdout or
-                           "git worktree add failed").strip()[:200])
-        return path
+        except WorkerError as exc:
+            raise Refusal("workspace-invalid", str(exc)) from exc
 
     def _session_dir(self, attempt_id):
         return os.path.join(self.session_root, fixture.safe_name(attempt_id))
@@ -378,9 +329,7 @@ class LocalScheduler:
         session = self._session_dir(ctx.attempt_id)
         os.makedirs(session, exist_ok=True)
         handle = {
-            "version": 1, "attempt_id": ctx.attempt_id,
-            "work_key": ctx.work_key, "session_id": ctx.session_id,
-            "task_id": ctx.task_id, "workspace": ctx.workspace,
+            "version": 1, **task_identity(ctx),
             "input_sha256": hashlib.sha256(description).hexdigest(),
             "created_epoch": self._now(),
         }
@@ -590,12 +539,20 @@ class LocalScheduler:
             report["quarantined"].append(
                 {"work_key": work_key, "reason": "noncancel-fence-pending"})
             return "quarantined"
-        if canceled:
-            verdict, outcome = "canceled", "fenced"
-        elif receipt.get("exit_code") == 0:
-            verdict, outcome = "completed", "completed"
-        else:
-            verdict, outcome = "failed", "failed"
+        try:
+            if self._workspace(work, create=False) != rec.get("workspace"):
+                raise Refusal("workspace-invalid", "unexpected receipt path")
+        except Refusal:
+            self._quarantine(work, "workspace-invalid")
+            report["quarantined"].append(
+                {"work_key": work_key, "reason": "workspace-invalid"})
+            return "quarantined"
+        result = candidate_result(
+            "implementation", "canceled" if canceled else
+            "completed" if receipt.get("exit_code") == 0 else "failed",
+            active_seconds=active)
+        verdict = result.verdict
+        outcome = "fenced" if canceled else verdict
         if not canceled:
             accepted = self.lane.accept_result(
                 f"{attempt_id}-result", attempt_id, detail=verdict)

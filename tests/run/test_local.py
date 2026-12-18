@@ -454,6 +454,18 @@ class TestLocalExecution(LocalFixture):
 
 class TestLocalCrashWindows(LocalFixture):
 
+    def test_changed_detached_head_quarantines_receipt_on_restart(self):
+        scheduler = self.scheduler()
+        work = scheduler.submit("moved", "ordinary input")
+        self.assertEqual(scheduler.tick(execute=True)["outcome"], "launched")
+        self.wait_child_exit(scheduler)
+        rec, = self.store().attempt_record_rows(work["work_key"])
+        _git(rec["workspace"], "commit", "--allow-empty", "-qm", "foreign")
+        report = self.scheduler().tick()
+        self.assertIn({"work_key": work["work_key"],
+                       "reason": "workspace-invalid"}, report["quarantined"])
+        self.assertFalse(report["settled"])
+
     def test_preclaim_interrupt_is_the_only_safe_resume(self):
         scheduler = self.scheduler()
         submitted = scheduler.submit("preclaim", "ordinary input")
@@ -486,7 +498,8 @@ class TestLocalCrashWindows(LocalFixture):
             submitted["work_key"])), 1)
         parent = Path(self.state) / "local" / "workspaces" / \
             localmod.fixture.safe_name(submitted["work_key"])
-        self.assertEqual(len(list(parent.iterdir())), 1)
+        self.assertEqual(len([p for p in parent.iterdir() if p.is_dir()]), 1)
+        self.assertEqual(len(list(parent.glob(".*.factory-kit.json"))), 1)
 
     def test_postlaunch_interrupt_quarantines_and_never_relaunches(self):
         scheduler = self.scheduler()

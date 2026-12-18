@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header comment lists. 0.2.0b1 was uploaded by hand, so the first release
   through this workflow is the next version.
 
+### Changed
+
+- Local fixtures and the Hermes adapter now share [owned Git worktrees](docs/recipes/harness-selection.md).
+  Unbound legacy worktrees require manual reconciliation; cleanup leaves
+  changed or unverified workspaces intact (#219).
+
 ## [0.2.0b1] - 2026-12-17
 
 First beta-testing version, covering the user-visible work since 0.1.0, and
