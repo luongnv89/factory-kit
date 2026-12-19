@@ -134,12 +134,14 @@ nor grants release readiness.
    `factory_kit/config/paths.py:154-187`,
    `factory_kit/config/paths.py:287-304`).
 
-   The implicit local fixture is the narrow exception: it never inspects the
-   legacy per-profile location, requires a real Git checkout and shares the
-   independent checkout binding with the live lane. For local tasks recorded
-   in pre-split legacy state, pass that legacy directory explicitly with
-   `--state-dir` (`factory_kit/config/paths.py:265-275`,
-   `factory_kit/run/local.py:1038-1064`).
+   **Before the first local task on a legacy checkout**, pass the established
+   legacy directory with `--state-dir` on every fixture command, even for new
+   tasks, or use a separate disposable clone. Implicit fixture mode requires a
+   Git checkout and never probes legacy state. Its first submission can publish
+   an independent binding alongside a legacy store; the next implicit live
+   lookup then refuses dual ownership. Only lanes using the same independent
+   binding share that store automatically (`factory_kit/config/paths.py:265-275`,
+   `tests/run/test_local.py:413`).
 
 3. **Upgrade the registration in place.** Pause dispatch first: pause the
    cron job and let any running tick finish rather than cancelling it into
