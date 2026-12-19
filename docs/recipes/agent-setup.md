@@ -412,6 +412,7 @@ read goes to the operator as a question.
 | `identity.repo_id` | `gh api repos/<owner>/<name> --jq .node_id` (an `R_…` node ID) |
 | `identity.owner`, `identity.name`, `registration.owner` | `gh repo view --json nameWithOwner --jq .nameWithOwner`; keep it as `REPO_NAME`, the skill's `--repo-name` value |
 | `authorization.github_actors` | the operator's GitHub login; `gh api user --jq .login` is a suggestion, not a decision |
+| `runtime.name` | run `factorykit discover-harnesses`: it lists the harness runtimes found on the machine and proposes a `runtime.name` built only from those discovered |
 | `runtime.roles.*.model` | ask the operator; the tested model is in [support-matrix.md](support-matrix.md#tested-pin-set) |
 | `runtime.roles.*.harness` | normally absent; see [harness-selection.md](harness-selection.md) |
 | `skills.approved` | the template's pins, which match the support matrix; readiness compares them with the host |
