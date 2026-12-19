@@ -7,6 +7,8 @@
 
 For maintainers who run Hermes: label a GitHub issue `factory-kit`, and agents implement and review it; the pull request merges only after you approve.
 
+For local observation from a trusted source checkout, start with [local setup](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/agent-setup.md#local-observation-only--copy-paste-this-prompt-first). Git is enough alongside Python; you do not need a Hermes account or hosted access. Existing operators: [check state ownership and migration readiness](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/agent-setup.md#migration-and-release-readiness) before changing a registration.
+
 ## Install
 
 Use a virtual environment with Python 3.14 or later, and install the CLI from PyPI:
@@ -25,7 +27,7 @@ factorykit --version
 
 To run without installing, stay in the checkout and replace `factorykit` with `python3 -m factory_kit`. See the [CLI reference](https://github.com/luongnv89/factory-kit/blob/main/docs/cli.md) for commands, options and exit codes.
 
-Running the driver also requires git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later.
+The live hosted driver also requires git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later.
 
 ## Quick start
 

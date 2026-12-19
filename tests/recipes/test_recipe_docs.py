@@ -16,6 +16,7 @@ Run:  python3 -m unittest tests.recipes.test_recipe_docs -v
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -154,6 +155,33 @@ class TestRecipeLinks(unittest.TestCase):
                         anchor not in _anchors(dest):
                     broken.append(f"{doc.name}: {target} (anchor)")
         self.assertEqual(broken, [])
+
+
+class TestMigrationCheck(unittest.TestCase):
+    SCRIPT = ROOT / "scripts" / "validate-migration.sh"
+
+    def run_check(self, *args, cwd):
+        return subprocess.run(
+            ["bash", str(self.SCRIPT), *args], cwd=cwd,
+            capture_output=True, text=True, timeout=30)
+
+    def test_check_is_readonly_repeatable_and_cwd_neutral(self):
+        with tempfile.TemporaryDirectory() as empty:
+            implicit = self.run_check(cwd=empty)
+            explicit = self.run_check("--check", cwd=empty)
+            self.assertEqual(implicit.returncode, 0, implicit.stderr)
+            self.assertEqual(explicit.returncode, 0, explicit.stderr)
+            self.assertEqual(implicit.stdout, explicit.stdout)
+            self.assertIn("[CHECK] Migration and verification prerequisites",
+                          implicit.stdout)
+            self.assertIn("[MANUAL]", implicit.stdout)
+            self.assertEqual(list(Path(empty).iterdir()), [])
+
+    def test_destructive_argument_is_rejected(self):
+        with tempfile.TemporaryDirectory() as empty:
+            result = self.run_check("--run-destructive", cwd=empty)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(list(Path(empty).iterdir()), [])
 
 
 if __name__ == "__main__":

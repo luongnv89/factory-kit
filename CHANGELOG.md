@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Migration guidance and a read-only prerequisite check for existing Hermes installations and local observation (#225).
 - Optional standalone Telegram Bot API polling through
   `python3 -m factory_kit.notifications.telegram_bot` (#224). The explicit
   foreground adapter maps one allowlisted Telegram user and chat to one

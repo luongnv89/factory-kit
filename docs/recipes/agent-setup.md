@@ -52,6 +52,171 @@ driver is execution authority, and pushing, opening pull requests, comments,
 hosted previews or any other hosted write is separate authority: each needs
 its own explicit operator approval, not a general "continue".
 
+## Migration and release readiness
+
+Existing Hermes installations and trusted source checkouts share one rule:
+keep the existing state in place and check readiness before resuming dispatch.
+Run the read-only [migration check](../../scripts/validate-migration.sh) from the kit root:
+
+```bash
+scripts/validate-migration.sh --check
+```
+
+It checks only local prerequisites and reference files, then prints manual
+ownership, backup, channel and harness gates. It neither inspects live state
+nor grants release readiness.
+
+1. **Observation and operator channels stay separate.** `init --local`
+   performs the read-only status observation first, never creates the intake
+   database, writes a manifest or accepts execution authority, and reuses an
+   explicit, legacy or manifest-selected owner in place
+   (`factory_kit/cli/commands/init.py:1-9`,
+   `factory_kit/cli/commands/init.py:63-85`). The optional dashboard binds
+   only loopback, has no host option, mints a per-server access code in a
+   private file, and is read-only unless `--interactive` is explicitly passed
+   (`factory_kit/cli/commands/serve.py:1-18`,
+   `factory_kit/cli/commands/serve.py:54-68`). Starting the live driver and
+   every hosted write each remain a separate explicit operator approval.
+
+   The local fixture is not the hosted factory. Its worker treats the task
+   text as inert bytes, recording only its digest and working directory with
+   heartbeats and one receipt (`factory_kit/execution/local.py:100-108`).
+   `submit` queues, plain `tick` reconciles, and only exact `tick --execute`
+   launches (`factory_kit/run/local.py:823-892`,
+   `factory_kit/run/local.py:1024-1033`). With a manifest present, submission
+   or execution requires `authorization.execution_opt_in: true` and refuses
+   pre-implementation gates or an enabled plan stage rather than bypassing
+   them (`factory_kit/run/local.py:80-101`). The fixture makes no hosted
+   write and has no review, approval, merge, preview or publication lane
+   (`tests/run/test_local.py:531`); see [local-tasks.md](local-tasks.md).
+
+   Telegram has two distinct uses. The optional standalone Bot API poller is
+   a foreground control adapter: one process maps one allowlisted numeric
+   Telegram user and fixed chat to one already execution-authorized GitHub
+   operator (`factory_kit/notifications/telegram_bot.py:183-231`,
+   `factory_kit/notifications/telegram_bot.py:729-747`). It deliberately has
+   no `/approve` or `/reject`
+   (`factory_kit/notifications/telegram_bot.py:498-505`); use an enabled
+   merge channel instead. The older Hermes Telegram transport sends one-way
+   notifications and never reads replies (`factory_kit/notifications/telegram.py:9-18`). Merge
+   channels are policy: the template opts in to `operator-cli`
+   (`docs/examples/template.factory-kit.yml:93-96`), whose trust boundary is
+   the operator host — read
+   [live-driver.md](live-driver.md#trust-caveat-the-operator-cli-trusts-the-local-host).
+   Omitting `approval_channels` leaves the default `telegram` channel
+   (`factory_kit/config/schema.py:1507-1512`), while `github-review` is valid
+   only with a declared publication identity distinct from operators
+   (`factory_kit/config/schema.py:711-773`,
+   `factory_kit/config/schema.py:776-795`).
+
+2. **Preserve the old state owner.** Never move, delete or copy state or a
+   binding to make migration easier: resolution itself never migrates or
+   deletes state (`factory_kit/config/paths.py:253-263`). An explicit
+   `--state-dir` is the operator's disambiguator
+   (`factory_kit/config/paths.py:41-46`,
+   `factory_kit/cli/options.py:111-113`). Otherwise the CLI resolves flag,
+   then environment, then a manifest `cli.state_dir` where applicable, then
+   checkout-aware state; a manifest directory is ignored when the operator
+   explicitly chose another profile (`factory_kit/cli/options.py:19-25`,
+   `factory_kit/cli/options.py:212-254`). Legacy state lives at
+   `~/.hermes/factory-kit` for `default` and
+   `~/.hermes/profiles/<profile>/factory-kit` for a named profile, with
+   `registrations.json`, `setup-state.json`, `intake.db` or `run.lock` as
+   evidence (`factory_kit/config/paths.py:32-52`). A fresh Git checkout
+   without that evidence resolves read-only to an unowned preview;
+   initialization publishes the independent XDG leaf binding in the Git
+   common directory, worktrees share it, and clones do not
+   (`factory_kit/config/paths.py:139-152`,
+   `factory_kit/config/paths.py:253-263`). If both legacy evidence and a
+   binding exist, or the binding or Git metadata is corrupt or unsafe, stop,
+   choose the owner explicitly and pass `--state-dir`; do not copy one side
+   over the other (`factory_kit/config/paths.py:71-123`,
+   `factory_kit/config/paths.py:154-187`,
+   `factory_kit/config/paths.py:287-304`).
+
+   The implicit local fixture is the narrow exception: it never inspects the
+   legacy per-profile location, requires a real Git checkout and shares the
+   independent checkout binding with the live lane. For local tasks recorded
+   in pre-split legacy state, pass that legacy directory explicitly with
+   `--state-dir` (`factory_kit/config/paths.py:265-275`,
+   `factory_kit/run/local.py:1038-1064`).
+
+3. **Upgrade the registration in place.** Pause dispatch first: pause the
+   cron job and let any running tick finish rather than cancelling it into
+   quarantine ([operations.md](operations.md#pause-resume-and-removal)).
+   Back up the quiesced store, registration and setup files at their actual
+   paths. The [backup rehearsal](backup-restore.md#backup-procedure-demonstrated)
+   uses fixture names (`in.db` and `registration.json`); do not rename live
+   `intake.db` or `registrations.json` to match it. Then follow
+   [upgrade-repair.md](upgrade-repair.md): inspect with `setup upgrade`,
+   confirm the candidate keeps the same `identity.repo_id`, review the exact
+   diff and digest, accept and `migrate` with the same state and registration
+   files, and re-run readiness before dispatch. Acceptance binds the
+   reviewed upgrade digest; migration fences before mutation, checkpoints,
+   mints the new generation, validates the written bytes and leaves dispatch
+   denied until a fresh readiness pass. An interruption goes to `repair`;
+   `rollback` restores checkpointed bytes and previous digests after a
+   completed migration. After either path, resolve any parked conflict and
+   re-check readiness. Do not move the state directory as part of the upgrade.
+
+4. **Harness admission stays closed.** The live driver accepts only
+   `hermes-kanban`: unsupported selections refuse before any Hermes probe
+   (`factory_kit/run/cli.py:313-320`), and the composed live registry only
+   registers that adapter (`factory_kit/run/cli.py:377-388`). Read
+   [harness-selection.md](harness-selection.md) and
+   [../adapters/harness-matrix.md](../adapters/harness-matrix.md) together:
+   Hermes is the supported lane, Pi is experimental offline evaluation only,
+   Codex is deferred, and the other rows are unsupported. Remote execution requires trusted
+   constructor consent for the exact `(role, registration)` pair. YAML cannot grant it, and consent alone does
+   not admit an adapter
+   (`factory_kit/execution/harness.py:166-170`,
+   `factory_kit/execution/harness.py:237-242`). Admission remains the owner
+   act recorded in [docs/decisions/f13-admission.md](../decisions/f13-admission.md);
+   issue #220 authorizes Pi evaluation only, not implementation, live
+   execution, support or release.
+
+5. **Evidence is fixture evidence.** The checks below exercise disposable
+   fixtures, local temporary repositories and test doubles only. They do not
+   publish, admit a harness, prove a live migration, or grant release; #220
+   and F13 remain owner-gated, live non-Hermes execution is blocked, and
+   for factory-kit changes in protected areas, the owner `security-areas`
+   gate still applies (`AGENTS.md:21`). Record the tested commit, Python
+   version, outcomes and outstanding gates in the PR.
+
+   | Scenario | Representative coverage |
+   |---|---|
+   | local observation, owner reuse and reopen | repeated init keeps one binding without a database, worktree or policy change; the default dashboard reopens cleanly; legacy state stays in place (`tests/cli/test_init.py:127,176,290`) |
+   | state-owner ambiguity and corruption | dual ownership, corrupt or symlinked bindings refuse; explicit state wins over broken ownership (`tests/test_checkout_storage.py:184,194,294`) |
+   | local fixture admission, restart and failure | missing opt-in refuses before rows; the exact execute flag launches once; restart observes the live heartbeat to success; nonzero exit settles failed without publication (`tests/run/test_local.py:175,515,566,585`) |
+   | Hermes workspace restart and failure | restart preserves base and idempotency; runtime timeout maps failed; uncertain termination stays uncertain (`tests/execution/test_hermes_worker.py:291,1106,1149`) |
+   | harness selection and remote boundary | exact constructor consent can resolve a remote review lane; missing consent fails closed without calls; runtime keys never count as consent; wrong role, name or provider refuses (`tests/execution/test_harness.py:496,565,591,614`) |
+   | live-driver build refusals | disabled registration and unsupported harness refuse before live probing (`tests/run/test_driver.py:740,765`) |
+   | upgrade, repair and rollback | migration resumes only after readiness; repair restores the checkpoint; rollback and removal leave no orphaned authority; a tampered plan refuses (`tests/recipes/test_upgrade_recipe.py:127,172,200,258`) |
+   | Telegram polling, approval exclusion and restart safety | restart or replay never duplicate effects; stale or unauthorized controls never approve; uncertain sends stop terminally instead of retrying (`tests/notifications/test_telegram_bot.py:296,346,656`) |
+
+   Rerun the targeted fixture modules exactly as one command:
+
+   ```bash
+   PYTHONPATH=tests python3 -m unittest cli.test_init test_checkout_storage run.test_local execution.test_hermes_worker execution.test_harness run.test_driver.TestBuildRefusals recipes.test_upgrade_recipe notifications.test_telegram_bot
+   ```
+
+   Then run the full suite and the hook stages for the changed files:
+
+   ```bash
+   python3 -m unittest discover -s tests
+   pre-commit run --files README.md CHANGELOG.md docs/recipes/agent-setup.md scripts/validate-migration.sh tests/recipes/test_recipe_docs.py
+   pre-commit run --hook-stage pre-push --from-ref origin/main --to-ref HEAD
+   ```
+
+   For release evidence, follow the
+   [verify skill](../../.agents/skills/verify/SKILL.md) on disposable
+   fixtures. Its expected rows are F1 CLI help/unknown-command behavior, F2
+   an appliable setup plan, F3 an invalid-schema refusal that leaves the
+   fixture unchanged, and F4 a JSON test-guard verdict
+   (`.agents/skills/verify/feature-map.md:8-11`); the skill forbids live
+   subcommands (`.agents/skills/verify/SKILL.md:14-17`). Report the actual
+   `VERIFY` outcome in the pull request.
+
 ## Hosted setup — a separate recipe
 
 Use the following prompt only when the operator separately asks for the
