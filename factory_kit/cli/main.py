@@ -17,8 +17,17 @@ from collections.abc import Callable, Sequence
 from factory_kit import VERSION
 
 from . import exitcodes, options
-from .commands import (completion, doctor, guard, init, run, serve, setup,
-                       status)
+from .commands import (
+    completion,
+    discover_harnesses,
+    doctor,
+    guard,
+    init,
+    run,
+    serve,
+    setup,
+    status,
+)
 
 __all__ = ["COMMANDS", "build_parser", "main"]
 
@@ -27,12 +36,25 @@ __all__ = ["COMMANDS", "build_parser", "main"]
 #: ``func=handler``; :func:`main` calls ``handler(args, opts)`` with the
 #: resolved :class:`~factory_kit.cli.options.Options` and exits with the
 #: int it returns (see :class:`~factory_kit.cli.exitcodes.ExitCode`).
-COMMANDS: list[Callable[
-    ["argparse._SubParsersAction[argparse.ArgumentParser]",
-     argparse.ArgumentParser], None]] = [
-         init.register, status.register, serve.register, guard.register,
-         doctor.register,
-         run.register, setup.register, completion.register]
+COMMANDS: list[
+    Callable[
+        [
+            "argparse._SubParsersAction[argparse.ArgumentParser]",
+            argparse.ArgumentParser,
+        ],
+        None,
+    ]
+] = [
+    init.register,
+    status.register,
+    serve.register,
+    guard.register,
+    doctor.register,
+    discover_harnesses.register,
+    run.register,
+    setup.register,
+    completion.register,
+]
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -44,13 +66,19 @@ def build_parser() -> argparse.ArgumentParser:
     # colours them (btop checks 1-3). Every subparser inherits this
     # through add_subparsers; tests/cli/test_style_e2e.py walks them all.
     parser = argparse.ArgumentParser(
-        prog="factorykit", parents=[parent], color=False,
-        description="The factory-kit command line.")
-    parser.add_argument("-V", "--version", action="version",
-                        version=f"factorykit {VERSION}")
+        prog="factorykit",
+        parents=[parent],
+        color=False,
+        description="The factory-kit command line.",
+    )
+    parser.add_argument(
+        "-V", "--version", action="version", version=f"factorykit {VERSION}"
+    )
     subparsers = parser.add_subparsers(
-        dest="command", metavar="<command>",
-        help="run 'factorykit <command> --help' for its options")
+        dest="command",
+        metavar="<command>",
+        help="run 'factorykit <command> --help' for its options",
+    )
     for register in COMMANDS:
         register(subparsers, parent)
     return parser
@@ -73,11 +101,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return exitcodes.ExitCode.OK
 
     code = exitcodes.run_guarded(
-        resolve, verbose=verbose, fmt=getattr(args, "format", "text"),
-        no_color=getattr(args, "no_color", False))
+        resolve,
+        verbose=verbose,
+        fmt=getattr(args, "format", "text"),
+        no_color=getattr(args, "no_color", False),
+    )
     if not resolved:
         return code
     opts = resolved[0]
     return exitcodes.run_guarded(
-        lambda: args.func(args, opts), verbose=verbose, fmt=opts.format,
-        no_color=opts.no_color)
+        lambda: args.func(args, opts),
+        verbose=verbose,
+        fmt=opts.format,
+        no_color=opts.no_color,
+    )

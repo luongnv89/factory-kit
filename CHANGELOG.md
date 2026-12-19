@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `factorykit discover-harnesses` lists the harness runtimes available on
+  the machine and proposes a `runtime.name` configuration built only from
+  the harnesses found (#243). Read-only: each known harness is probed on
+  PATH, identified distinctly by name, binary and version, and only a
+  discovered, usable harness is named in the proposal.
 - Migration guidance and a read-only prerequisite check for existing Hermes installations and local observation (#225).
 - Optional standalone Telegram Bot API polling through
   `python3 -m factory_kit.notifications.telegram_bot` (#224). The explicit
