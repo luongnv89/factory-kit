@@ -34,6 +34,46 @@ a required capability fails before dispatch; there is no fallback to the
 default harness. When a role is absent, the default registration is selected
 and must itself provide the required seam.
 
+## Remote execution boundary
+
+A registration may declare ``remote=True`` when its adapter would execute
+beyond the local process boundary — a hosted API session rather than a
+local CLI. Remote registrations are refused by default: resolution and
+discovery fail closed unless the exact ``(role, registration-name)`` pair
+was passed to the registry as trusted constructor input:
+
+```python
+registry = HarnessRegistry(
+    effective_runtime,
+    registrations,
+    remote_opt_ins=frozenset({("review", "devin-cloud-api")}),
+)
+```
+
+The opt-in set is validated once at construction, stored immutably, and
+never read from the runtime mapping or any other runtime state — a YAML
+key or role spec claiming consent has no effect. The role-less default
+(``runtime.name`` itself) is always refused when remote, even if a role
+using that same registration is opted in. A non-boolean ``remote`` value
+invalidates the registration outright. Consent is per exact pair: opting
+in ``("implementation", "x")`` does not consent ``("review", "x")``, and
+consenting one registration name never transfers to a different provider
+selected for the same role.
+
+Today nothing changes: the schema still supports only `hermes-kanban`,
+the driver registers no remote adapter, and no opt-in is ever passed —
+so any remote registration would fail closed. In a mixed offline
+evaluation the local implementation role keeps dispatching to the local
+harness while an explicitly consented review role could resolve to a
+remote registration, each role failing independently when its own pair
+is absent. This differs from the single live Hermes rule above, where
+every selected role must resolve to the same adapter instance: that
+sameness rule governs the admitted Hermes lane only, and admitting any
+remote or second harness still requires the owner act in
+`docs/decisions/f13-admission.md`. No automatic change, credential or
+provider is introduced. The assessed and candidate harnesses are
+compared in [harness-matrix.md](../adapters/harness-matrix.md).
+
 ## Workspace ownership
 
 Local fixtures run offline at the original detached commit. The Hermes

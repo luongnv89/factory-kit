@@ -143,6 +143,7 @@ class HarnessRegistration:
     recovery: Recovery | None = None
     triage: Triage | None = None
     messaging: LiveMessaging | None = None
+    remote: bool = False
 
 
 @dataclass(frozen=True)
@@ -151,6 +152,7 @@ class HarnessDescriptor:
 
     name: str
     capabilities: frozenset[Capability]
+    remote: bool = False
 
 
 class HarnessRegistry:
@@ -160,11 +162,29 @@ class HarnessRegistry:
     ``runtime.roles.<role>.harness`` only when that key is explicitly
     present — even a null value is an invalid explicit selection, not a
     missing one. Otherwise it selects the copied ``runtime.name``.
+
+    Remote opt-ins are trusted constructor input: the composing driver
+    passes the exact ``(role, registration)`` pairs permitted to run
+    beyond the local execution boundary. They are validated once here,
+    stored immutably, and never read back from runtime configuration.
+    Consent is never read from the runtime mapping at dispatch time.
     """
 
     def __init__(
-        self, runtime: Mapping, registrations: Mapping[str, HarnessRegistration]
+        self,
+        runtime: Mapping,
+        registrations: Mapping[str, HarnessRegistration],
+        *,
+        remote_opt_ins: frozenset[tuple[str, str]] = frozenset(),
     ):
+        if not isinstance(remote_opt_ins, frozenset) or not all(
+            isinstance(pair, tuple)
+            and len(pair) == 2
+            and all(isinstance(part, str) and part for part in pair)
+            for pair in remote_opt_ins
+        ):
+            raise WorkerError("invalid remote harness opt-ins")
+        self._remote_opt_ins = remote_opt_ins
         self._runtime_name = (runtime or {}).get("name")
         overrides = {}
         roles = (runtime or {}).get("roles") or {}
@@ -212,6 +232,14 @@ class HarnessRegistry:
             or registration.adapter is None
         ):
             raise WorkerError(f"role {role}: selected harness registration is invalid")
+        if not isinstance(registration.remote, bool):
+            raise WorkerError("invalid harness execution boundary")
+        if registration.remote and (
+            role is None or (role, selected) not in self._remote_opt_ins
+        ):
+            raise WorkerError(
+                "remote harness requires explicit role and registration opt-in"
+            )
         return selected, registration
 
     def resolve(
@@ -248,5 +276,7 @@ class HarnessRegistry:
         """Safe facts about the selected registration — no probes or calls."""
         selected, registration = self._registration_for(role)
         return HarnessDescriptor(
-            name=selected, capabilities=self._capabilities(registration)
+            name=selected,
+            capabilities=self._capabilities(registration),
+            remote=registration.remote,
         )
