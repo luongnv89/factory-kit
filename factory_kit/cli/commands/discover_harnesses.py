@@ -92,9 +92,7 @@ class HarnessSpec:
 #: ``config.schema.SUPPORTED_RUNTIMES``; each names the binary that
 #: provides it. Discovery reports only these — an admitted runtime
 #: fragment, never a probe for arbitrary executables.
-KNOWN_HARNESSES = (
-    HarnessSpec(runtime="hermes-kanban", binary="hermes"),
-)
+KNOWN_HARNESSES = (HarnessSpec(runtime="hermes-kanban", binary="hermes"),)
 
 
 def _min_versions() -> dict[str, tuple[int, ...]]:
@@ -128,33 +126,40 @@ def discover(probes: Probes | None = None) -> list[dict]:
         pin = pins.get(spec.runtime)
         path = probes.which(spec.binary)
         if path is None:
-            records.append({
-                "runtime": spec.runtime, "binary": spec.binary,
-                "found": False, "path": None, "version": None,
-                "usable": False,
-                "detail": f"{spec.binary} not found on PATH",
-            })
+            records.append(
+                {
+                    "runtime": spec.runtime,
+                    "binary": spec.binary,
+                    "found": False,
+                    "path": None,
+                    "version": None,
+                    "usable": False,
+                    "detail": f"{spec.binary} not found on PATH",
+                }
+            )
             continue
         result = probes.run([path, "--version"])
-        version = (_semver(_first_line(result["out"]) or None)
-                   if result["ok"] else None)
+        version = _semver(_first_line(result["out"]) or None) if result["ok"] else None
         usable = version is not None and pin is not None and version >= pin
         if not result["ok"]:
-            detail = (_first_line(result["out"])
-                      or f"{spec.binary} --version failed")
+            detail = _first_line(result["out"]) or f"{spec.binary} --version failed"
         elif version is None:
             detail = f"{spec.binary} --version printed no version"
         elif pin is not None and version < pin:
-            detail = (f"{spec.binary} {_dotted(version)}; "
-                      f"need >= {_dotted(pin)}")
+            detail = f"{spec.binary} {_dotted(version)}; need >= {_dotted(pin)}"
         else:
             detail = f"{spec.binary} {_dotted(version)}"
-        records.append({
-            "runtime": spec.runtime, "binary": spec.binary,
-            "found": True, "path": path,
-            "version": _dotted(version) if version else None,
-            "usable": usable, "detail": detail,
-        })
+        records.append(
+            {
+                "runtime": spec.runtime,
+                "binary": spec.binary,
+                "found": True,
+                "path": path,
+                "version": _dotted(version) if version else None,
+                "usable": usable,
+                "detail": detail,
+            }
+        )
     return records
 
 
@@ -175,16 +180,15 @@ def _level(record: dict) -> str:
     return "warn" if record["found"] else "fail"
 
 
-def render(records: Sequence[dict], proposal: dict | None,
-           mode: style.Mode) -> list[str]:
+def render(
+    records: Sequence[dict], proposal: dict | None, mode: style.Mode
+) -> list[str]:
     """One line per harness plus a final ``proposed`` line: styled, or
     plain ``runtime level detail`` records."""
     if proposal is not None:
-        proposed = ("proposed", "ok",
-                    f"runtime.name: {proposal['runtime']['name']}")
+        proposed = ("proposed", "ok", f"runtime.name: {proposal['runtime']['name']}")
     else:
-        proposed = ("proposed", "fail",
-                    "no usable harness found; nothing proposed")
+        proposed = ("proposed", "fail", "no usable harness found; nothing proposed")
     rows = [(r["runtime"], _level(r), r["detail"]) for r in records]
     rows.append(proposed)
     if not mode.styled:
@@ -194,24 +198,28 @@ def render(records: Sequence[dict], proposal: dict | None,
     for name, level, detail in rows:
         badge = style.status(level, level, mode)
         pad = " " * (len("fail") - len(level))
-        lines.append(f"{badge}{pad}  {style.escape(name).ljust(name_w)}"
-                     f"  {style.escape(detail)}")
+        lines.append(
+            f"{badge}{pad}  {style.escape(name).ljust(name_w)}  {style.escape(detail)}"
+        )
     return lines
 
 
-def register(subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
-             parent: argparse.ArgumentParser) -> None:
+def register(
+    subparsers: "argparse._SubParsersAction[argparse.ArgumentParser]",
+    parent: argparse.ArgumentParser,
+) -> None:
     """Mount ``discover-harnesses`` on the root parser (a
     :data:`COMMANDS` hook of :mod:`factory_kit.cli.main`)."""
     parser = subparsers.add_parser(
-        "discover-harnesses", parents=[parent],
-        help="list the harness runtimes on this machine and propose a "
-             "config",
+        "discover-harnesses",
+        parents=[parent],
+        help="list the harness runtimes on this machine and propose a config",
         description="Read-only discovery of the harness runtimes "
-                    "available on this machine, and a runtime "
-                    "configuration proposal built only from the "
-                    "harnesses found. Exits 0 when a configuration can "
-                    "be proposed, 1 when no usable harness is present.")
+        "available on this machine, and a runtime "
+        "configuration proposal built only from the "
+        "harnesses found. Exits 0 when a configuration can "
+        "be proposed, 1 when no usable harness is present.",
+    )
     parser.set_defaults(func=cmd_discover_harnesses)
 
 
@@ -221,10 +229,14 @@ def cmd_discover_harnesses(args: argparse.Namespace, opts: Options) -> int:
     records = discover()
     proposal = propose_config(records)
     if opts.format == "json":
-        print(json.dumps({"harnesses": records, "proposed_config": proposal},
-                         indent=2, sort_keys=True))
+        print(
+            json.dumps(
+                {"harnesses": records, "proposed_config": proposal},
+                indent=2,
+                sort_keys=True,
+            )
+        )
     else:
-        mode = style.decide(sys.stdout, fmt=opts.format,
-                            no_color=opts.no_color)
+        mode = style.decide(sys.stdout, fmt=opts.format, no_color=opts.no_color)
         print("\n".join(render(records, proposal, mode)))
     return ExitCode.OK if proposal is not None else ExitCode.NO
