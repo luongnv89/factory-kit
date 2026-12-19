@@ -238,6 +238,28 @@ class Render(unittest.TestCase):
         self.assertTrue(lines[1].startswith("✗ fail"))
 
 
+class CatalogConsistency(FakedMachine):
+    """The known-harness catalog stays in sync with the config schema.
+
+    KNOWN_HARNESSES, _min_versions() and config.schema.SUPPORTED_RUNTIMES
+    are maintained side by side; these tests keep them from drifting, so a
+    runtime is never discovered but unpinned (unusable) or proposed while
+    the schema rejects it.
+    """
+
+    def test_known_harnesses_match_supported_runtimes(self):
+        from factory_kit.config.schema import SUPPORTED_RUNTIMES
+        self.assertEqual({s.runtime for s in dh.KNOWN_HARNESSES},
+                         set(SUPPORTED_RUNTIMES))
+
+    def test_every_known_harness_has_a_version_pin(self):
+        pins = dh._min_versions()
+        for spec in dh.KNOWN_HARNESSES:
+            with self.subTest(runtime=spec.runtime):
+                self.assertIn(spec.runtime, pins)
+                self.assertIsInstance(pins[spec.runtime], tuple)
+
+
 class DefaultProbes(unittest.TestCase):
     """The real seam, wired but never called."""
 
