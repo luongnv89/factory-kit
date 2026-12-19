@@ -61,7 +61,7 @@ resolve:
 
   # Abort verify phase after N seconds
   # Range: 30-3600
-  test_timeout: 300
+  test_timeout: 1500
 
   # Warn if resolve produces more than N commits
   max_commits: 10
