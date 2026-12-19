@@ -17,8 +17,8 @@ from collections.abc import Callable, Sequence
 from factory_kit import VERSION
 
 from . import exitcodes, options
-from .commands import (completion, doctor, guard, init, run, serve, setup,
-                       status)
+from .commands import (completion, discover_harnesses, doctor, guard, init,
+                       run, serve, setup, status)
 
 __all__ = ["COMMANDS", "build_parser", "main"]
 
@@ -31,7 +31,7 @@ COMMANDS: list[Callable[
     ["argparse._SubParsersAction[argparse.ArgumentParser]",
      argparse.ArgumentParser], None]] = [
          init.register, status.register, serve.register, guard.register,
-         doctor.register,
+         doctor.register, discover_harnesses.register,
          run.register, setup.register, completion.register]
 
 
