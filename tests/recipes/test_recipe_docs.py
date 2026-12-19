@@ -13,9 +13,12 @@
 Run:  python3 -m unittest tests.recipes.test_recipe_docs -v
 """
 
+import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -155,6 +158,87 @@ class TestRecipeLinks(unittest.TestCase):
                     broken.append(f"{doc.name}: {target} (anchor)")
         self.assertEqual(broken, [])
 
+
+class TestMigrationCheck(unittest.TestCase):
+    SCRIPT = ROOT / "scripts" / "validate-migration.sh"
+    PREREQUISITES = (
+        "factory_kit/cli/commands/init.py",
+        "factory_kit/config/paths.py",
+        "docs/recipes/upgrade-repair.md",
+        "docs/adapters/harness-matrix.md",
+        ".agents/skills/verify/SKILL.md",
+        ".agents/skills/verify/feature-map.md",
+    )
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.kit = self.root / "kit"
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.copied_script = self.kit / "scripts" / self.SCRIPT.name
+        self.copied_script.parent.mkdir(parents=True)
+        shutil.copyfile(self.SCRIPT, self.copied_script)
+        for name in self.PREREQUISITES:
+            path = self.kit / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+    def run_check(self, *args, cwd):
+        env = {
+            **os.environ,
+            "HOME": str(self.home),
+            "XDG_STATE_HOME": str(self.home / "state"),
+            "PATH": str(Path(sys.executable).parent) + os.pathsep
+            + os.environ["PATH"],
+        }
+        return subprocess.run(
+            ["bash", str(self.copied_script), *args], cwd=cwd, env=env,
+            capture_output=True, text=True, timeout=30)
+
+    def snapshot(self):
+        return {
+            path: path.read_bytes() if path.is_file() else None
+            for path in self.root.rglob("*")
+        }
+
+    def test_check_is_readonly_repeatable_and_cwd_neutral(self):
+        with tempfile.TemporaryDirectory() as empty:
+            before = self.snapshot()
+            implicit = self.run_check(cwd=empty)
+            self.assertEqual(implicit.returncode, 0, implicit.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+            before = self.snapshot()
+            explicit = self.run_check("--check", cwd=empty)
+            self.assertEqual(explicit.returncode, 0, explicit.stderr)
+            self.assertEqual(self.snapshot(), before)
+
+            self.assertEqual(implicit.stdout, explicit.stdout)
+            self.assertIn("[CHECK] Migration and verification prerequisites",
+                          implicit.stdout)
+            self.assertIn("[MANUAL]", implicit.stdout)
+            self.assertEqual(list(Path(empty).iterdir()), [])
+
+    def test_destructive_argument_is_rejected(self):
+        with tempfile.TemporaryDirectory() as empty:
+            before = self.snapshot()
+            result = self.run_check("--run-destructive", cwd=empty)
+            self.assertEqual(result.returncode, 2)
+            self.assertEqual(self.snapshot(), before)
+            self.assertEqual(list(Path(empty).iterdir()), [])
+
+    def test_missing_reference_fails_without_mutation(self):
+        target = self.kit / "docs" / "adapters" / "harness-matrix.md"
+        target.rename(target.with_name(target.name + ".missing"))
+        before = self.snapshot()
+        with tempfile.TemporaryDirectory() as empty:
+            result = self.run_check(cwd=empty)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("Missing: docs/adapters/harness-matrix.md",
+                      result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
 if __name__ == "__main__":
     unittest.main()
