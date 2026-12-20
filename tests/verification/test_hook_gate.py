@@ -231,6 +231,12 @@ class HookGateFixture(unittest.TestCase):
         self.assertIn("args: [--config, ruff.toml, --fix]", stanzas["ruff-check"])
         self.assertIn("always_run: true", stanzas["e2e-cli"])
 
+    def test_debug_statements_hook_pinned_to_python314(self):
+        text = (ROOT / ".pre-commit-config.yaml").read_text(encoding="utf-8")
+        stanzas = {part.splitlines()[0]: part.split("\n\n", 1)[0]
+                   for part in text.split("      - id: ")[1:]}
+        self.assertIn("language_version: python3.14", stanzas["debug-statements"])
+
 
 TEST_MODULE = """import os
 import unittest
