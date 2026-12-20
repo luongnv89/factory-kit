@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Mistral Vibe CLI headless mode is a supported worker runtime:
+  `runtime.name: vibe` dispatches through the new `VibeWorker` adapter
+  (`factory_kit/execution/vibe.py`), and preflight, readiness and
+  `discover-harnesses` report the Vibe CLI requirements (#248).
 - Readiness and the remote port surface the repository's squash-merge
   commit settings (`repo_rules.squash_merge_commit_title` /
   `squash_merge_commit_message`, and `repository_capabilities`), and
@@ -61,6 +65,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local fixtures and the Hermes adapter now share [owned Git worktrees](docs/recipes/harness-selection.md).
   Unbound legacy worktrees require manual reconciliation; cleanup leaves
   changed or unverified workspaces intact (#219).
+
+### Fixed
+
+- The `debug-statements` pre-commit hook is pinned to `language_version:
+  python3.14`: the default Python 3.12 cannot parse the codebase's PEP 758
+  parenthesis-free `except` syntax, so the hook failed on every commit (#251).
 
 ## [0.2.0b1] - 2026-12-17
 

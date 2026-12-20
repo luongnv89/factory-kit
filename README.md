@@ -185,7 +185,7 @@ Each project keeps its settings in `.factory-kit.yml` at its root, which `setup 
 | `identity` | Repository node ID (`repo_id`, the only authority key), owner and name | placeholders |
 | `registration` | Registration owner | placeholder |
 | `authorization` | Opt-in switch and the GitHub actors, Telegram users and chats allowed to act | deny all: `execution_opt_in: false`, empty Telegram lists |
-| `runtime` | `hermes-kanban` runtime, implementation and review models, allowed tools | model placeholders |
+| `runtime` | Worker runtime (`hermes-kanban` or `vibe`), implementation and review models, allowed tools | model placeholders |
 | `skills` | Pinned skill revisions | `issue-resolver: 0.20.0`, `issue-pr-review: 2.8.0` |
 | `verification` | Acceptance commands and required check contexts | your CI job plus `Gitleaks`, `Semgrep`, `OSV-Scanner` |
 | `limits` | Active tasks, implementation attempts, worker minutes, wall-clock hours | `1`, `2`, `60`, `24` |
