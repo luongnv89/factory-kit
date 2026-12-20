@@ -144,6 +144,8 @@
   "repo_rules": {
     "default_branch": "main",
     "allow_auto_merge": false,
+    "squash_merge_commit_title": "PR_TITLE",
+    "squash_merge_commit_message": "PR_BODY",
     "protected": true,
     "required_checks": [
       "CI"

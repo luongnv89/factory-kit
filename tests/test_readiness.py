@@ -98,6 +98,24 @@ class EvaluateFixtureTests(unittest.TestCase):
         self.assertIn("base-unprotected", report["blocker_codes"])
         self.assertEqual(report["dispatch"], "denied")
 
+    def test_repo_rules_reading_surfaces_squash_merge_commit_message(self):
+        """#246: the repo_rules reading records the repository's squash
+        merge commit title/message settings — the defaults a merge that
+        omits commit_title/commit_message falls back to, so a hand (or
+        kit-driven) squash merge preserves the PR body when they are
+        PR_TITLE/PR_BODY. The keys are additive visibility: mutating
+        them changes no verdict."""
+        readings = load_fixture("ready")
+        rules = readings["repo_rules"]
+        self.assertEqual(rules["squash_merge_commit_title"], "PR_TITLE")
+        self.assertEqual(rules["squash_merge_commit_message"], "PR_BODY")
+        readings["repo_rules"]["squash_merge_commit_message"] = \
+            "COMMIT_MESSAGES"
+        report = readiness.evaluate(readings)
+        self.assertEqual(report["verdict"], "ready")
+        self.assertEqual(report["dispatch"], "allowed")
+        self.assertEqual(report["blockers"], [])
+
 
 class ProbeCliTests(unittest.TestCase):
     """CLI surface: self-test, fixture evaluation, verdict exit codes."""

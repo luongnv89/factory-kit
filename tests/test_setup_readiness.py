@@ -950,6 +950,34 @@ class PublicationCollectorTests(unittest.TestCase):
             self.assertIsNone(
                 readiness._collect_repo_rules(repo)["push_restrictions"])
 
+    def test_repo_rules_record_squash_merge_commit_settings(self):
+        """#246: _collect_repo_rules surfaces the repository's squash
+        merge commit title/message — the defaults a merge that omits
+        commit_title/commit_message falls back to, so a hand (or
+        kit-driven) squash merge preserves the PR body when they are
+        PR_TITLE/PR_BODY."""
+        repo = {"name": "testowner/testrepo", "default_branch": "main"}
+        meta = {"squash_merge_commit_title": "PR_TITLE",
+                "squash_merge_commit_message": "PR_BODY"}
+
+        def gh_json(args):
+            if args[-1].endswith("/protection"):
+                return {}
+            if args[-1] == "repos/testowner/testrepo":
+                return meta
+            return {}
+
+        with mock.patch.object(readiness, "_gh_json", side_effect=gh_json), \
+                mock.patch.object(readiness, "_run",
+                                  return_value={"ok": False, "out": ""}):
+            rules = readiness._collect_repo_rules(repo)
+            self.assertEqual(rules["squash_merge_commit_title"], "PR_TITLE")
+            self.assertEqual(rules["squash_merge_commit_message"], "PR_BODY")
+            meta.clear()
+            rules = readiness._collect_repo_rules(repo)
+            self.assertIsNone(rules["squash_merge_commit_title"])
+            self.assertIsNone(rules["squash_merge_commit_message"])
+
 
 APP = "factory-kit[bot]"
 

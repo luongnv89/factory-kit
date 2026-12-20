@@ -108,12 +108,67 @@ class TestGhCliRemote(unittest.TestCase):
             "headRefName": "b", "baseRefName": "main",
             "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
             "autoMergeRequest": None,
-            "mergeCommit": None, "mergedBy": None}})
+            "mergeCommit": None, "mergedBy": None,
+            "title": "Preserve PR bodies", "body": "The PR body"}})
         pr = self._remote(runner).read_pr("5")
         self.assertEqual(pr["head"], SHA)
         self.assertFalse(pr["auto_merge"])
         self.assertFalse(pr["merged"])
         self.assertIsNone(pr["merge_sha"])
+        # #246: title/body ride the same read — the durable review
+        # record the squash-merge repo settings carry into the commit.
+        self.assertEqual(pr["title"], "Preserve PR bodies")
+        self.assertEqual(pr["body"], "The PR body")
+        self.assertEqual(runner.calls[0]["argv"], [
+            "gh", "pr", "view", "5", "--repo", REPO, "--json",
+            "number,url,state,isDraft,headRefOid,headRefName,"
+            "baseRefName,mergeable,mergeStateStatus,autoMergeRequest,"
+            "mergeCommit,mergedBy,title,body"])
+
+    def test_repository_capabilities_maps_squash_merge_settings(self):
+        """#246: the capabilities read surfaces the repository's squash
+        merge commit title/message settings — the defaults a merge that
+        omits commit_title/commit_message falls back to, for hand and
+        kit-driven merges alike."""
+        runner = Runner({"gh api": {
+            "allow_auto_merge": False, "allow_squash_merge": True,
+            "allow_merge_commit": False, "allow_rebase_merge": False,
+            "squash_merge_commit_title": "PR_TITLE",
+            "squash_merge_commit_message": "PR_BODY"}})
+        caps = self._remote(runner).repository_capabilities()
+        self.assertEqual(caps["squash_merge_commit_title"], "PR_TITLE")
+        self.assertEqual(caps["squash_merge_commit_message"], "PR_BODY")
+        self.assertFalse(caps["allow_auto_merge"])
+        self.assertTrue(caps["allow_squash_merge"])
+        self.assertEqual(runner.calls[0]["argv"],
+                         ["gh", "api", f"repos/{REPO}"])
+
+    def test_repository_capabilities_defaults_squash_settings_to_none(self):
+        runner = Runner({"gh api": {"allow_squash_merge": True}})
+        caps = self._remote(runner).repository_capabilities()
+        self.assertIsNone(caps["squash_merge_commit_title"])
+        self.assertIsNone(caps["squash_merge_commit_message"])
+
+    def test_scripted_remote_mirrors_the_squash_settings_and_pr_body(self):
+        """#246: the in-memory fake answers the same new fields — from
+        its fixture when present, else None."""
+        remote = ScriptedRemote(REPO_ID, REPO)
+        caps = remote.repository_capabilities()
+        self.assertIsNone(caps["squash_merge_commit_title"])
+        self.assertIsNone(caps["squash_merge_commit_message"])
+        remote.capabilities["squash_merge_commit_title"] = "PR_TITLE"
+        remote.capabilities["squash_merge_commit_message"] = "PR_BODY"
+        self.assertEqual(remote.repository_capabilities(), {
+            "allow_auto_merge": False, "allow_squash_merge": True,
+            "allow_merge_commit": False, "allow_rebase_merge": False,
+            "squash_merge_commit_title": "PR_TITLE",
+            "squash_merge_commit_message": "PR_BODY"})
+        remote.open_pr("fk/issue-7-g1", "main", "t (#7)", {})
+        pr = remote.read_pr("100")
+        self.assertEqual(pr["title"], "t (#7)")
+        self.assertIsNone(pr["body"])
+        remote.pulls["100"]["body"] = "The PR body"
+        self.assertEqual(remote.read_pr("100")["body"], "The PR body")
 
     def test_actor_identity(self):
         runner = Runner({"gh api": {"login": "luongnv89"}})
@@ -130,8 +185,9 @@ class TestGhCliRemote(unittest.TestCase):
             remote.repository_identity()
 
     def test_retry_after_parsed_from_stderr(self):
-        runner = lambda a, cwd=None, timeout=None: Proc(
-            "", "API rate limit — retry after 42 seconds", 1)
+        def runner(a, cwd=None, timeout=None):
+            return Proc(
+                "", "API rate limit — retry after 42 seconds", 1)
         remote = GhCliRemote(REPO_ID, REPO, runner=runner)
         try:
             remote.repository_identity()

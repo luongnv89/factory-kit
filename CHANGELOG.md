@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Readiness and the remote port surface the repository's squash-merge
+  commit settings (`repo_rules.squash_merge_commit_title` /
+  `squash_merge_commit_message`, and `repository_capabilities`), and
+  `read_pr` returns the PR `title`/`body` — making visible the durable
+  review record that the repo settings `squash_merge_commit_title=PR_TITLE`
+  and `squash_merge_commit_message=PR_BODY` carry into hand and kit-driven
+  squash merges (#246).
 - `factorykit discover-harnesses` lists the harness runtimes available on
   the machine and proposes a `runtime.name` configuration built only from
   the harnesses found (#243). Read-only: each known harness is probed on
