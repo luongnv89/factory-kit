@@ -1118,6 +1118,13 @@ def _collect_repo_rules(repo):
     return {
         "default_branch": base,
         "allow_auto_merge": meta.get("allow_auto_merge"),
+        # #246: the squash-merge commit title/message settings — the
+        # repository defaults a merge that omits commit_title/
+        # commit_message falls back to, so a hand (or kit-driven) squash
+        # merge preserves the PR body when they are PR_TITLE/PR_BODY.
+        "squash_merge_commit_title": meta.get("squash_merge_commit_title"),
+        "squash_merge_commit_message":
+            meta.get("squash_merge_commit_message"),
         "protected": bool(prot),
         "required_checks": sorted(c for c in checks if c),
         "strict_up_to_date": strict,

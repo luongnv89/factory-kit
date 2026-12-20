@@ -223,6 +223,17 @@ remote mutation, then converges on the identity-owned remote object:
   authority lapses (expiry, moved head, drift) deny the merge.
 - **Remote unavailable** → the pass defers honestly and retries with
   bounded backoff; intents stay `recorded`, nothing is claimed applied.
+- **Hand squash merges preserve the PR body** (#246): the repository
+  settings `squash_merge_commit_title=PR_TITLE` and
+  `squash_merge_commit_message=PR_BODY` make GitHub default the squash
+  commit to the PR title and body, so a hand merge in the UI carries
+  the durable review record into git history. Kit-driven merges inherit
+  the same repo default — `GhCliRemote.merge_pr` sends only
+  `merge_method`+`sha` and omits `commit_title`/`commit_message`, so
+  the API falls back to the same repository settings. The readiness
+  reading records both (`repo_rules.squash_merge_commit_title` /
+  `repo_rules.squash_merge_commit_message`) and `read_pr` surfaces the
+  PR `title`/`body`.
 
 ## Flow gates — approve, reject and digest changes (#89)
 

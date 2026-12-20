@@ -231,14 +231,20 @@ class RemotePort:
 
     def read_pr(self, number):
         """Authoritative current-revision read (Task 2.6 / F04):
-        ``{"number", "url", "state", "draft", "head", "head_branch",
-        "base"}`` for PR ``number``, or ``None`` when it does not
-        exist. ``head`` is the head *SHA* — the revision verification
-        binds evidence to. Merge-guard fields (Task 3.3 / F12):
-        ``mergeable``, ``merge_state``, ``auto_merge`` (an armed
-        auto-merge request = a competing merge owner), ``merged``,
-        ``merge_sha`` (the actual merge commit — the authoritative
-        outcome) and ``merged_by`` (the remote-recorded actor)."""
+        ``{"number", "url", "title", "body", "state", "draft", "head",
+        "head_branch", "base"}`` for PR ``number``, or ``None`` when it
+        does not exist. ``head`` is the head *SHA* — the revision
+        verification binds evidence to. ``title``/``body`` (#246) are
+        the PR's title and body as the remote records them — the body
+        is the durable review record the repository's squash-merge
+        settings (``squash_merge_commit_title=PR_TITLE``,
+        ``squash_merge_commit_message=PR_BODY``) carry into the merge
+        commit for hand and kit-driven merges alike. Merge-guard
+        fields (Task 3.3 / F12): ``mergeable``, ``merge_state``,
+        ``auto_merge`` (an armed auto-merge request = a competing
+        merge owner), ``merged``, ``merge_sha`` (the actual merge
+        commit — the authoritative outcome) and ``merged_by`` (the
+        remote-recorded actor)."""
         raise NotImplementedError
 
     def read_pr_reviews(self, number) -> list:
@@ -270,9 +276,16 @@ class RemotePort:
     def repository_capabilities(self):
         """Authoritative repository merge capability read (Task 3.3):
         ``{"allow_auto_merge", "allow_squash_merge",
-        "allow_merge_commit", "allow_rebase_merge"}`` — the merge
-        owner requires ``allow_auto_merge`` off (a queued auto-merge
-        can outlive approval expiry) and the selected method enabled."""
+        "allow_merge_commit", "allow_rebase_merge",
+        "squash_merge_commit_title", "squash_merge_commit_message"}`` —
+        the merge owner requires ``allow_auto_merge`` off (a queued
+        auto-merge can outlive approval expiry) and the selected method
+        enabled. The squash commit title/message settings (#246) are
+        the repository defaults a merge that omits
+        ``commit_title``/``commit_message`` falls back to: with
+        ``PR_TITLE``/``PR_BODY`` a hand or kit-driven squash merge
+        preserves the PR body in git history; unset they read as
+        ``None``."""
         raise NotImplementedError
 
     def actor_identity(self):
@@ -674,7 +687,7 @@ class GhCliRemote(RemotePort):
         if head:
             argv += ["--head", head]
         out = self._run(argv)
-        rows = out if isinstance(out, list) else []
+        rows: list = out if isinstance(out, list) else []
         return [{"number": str(r.get("number")), "url": r.get("url"),
                  "head": r.get("headRefName"),
                  "base": r.get("baseRefName"),
@@ -688,20 +701,24 @@ class GhCliRemote(RemotePort):
         # The merge fields (Task 3.3) ride the same authoritative read:
         # mergeable/mergeStateStatus for the guard, autoMergeRequest for
         # the competing-owner check, and mergeCommit/mergedBy for the
-        # authoritative outcome read-back.
+        # authoritative outcome read-back. title/body (#246) ride it too
+        # — the durable review record the squash-merge repo settings
+        # carry into the merge commit.
         out = self._run([self.gh_bin, "pr", "view", str(number),
                          "--repo", self._identity["full_name"],
                          "--json",
                          "number,url,state,isDraft,headRefOid,"
                          "headRefName,baseRefName,mergeable,"
                          "mergeStateStatus,autoMergeRequest,"
-                         "mergeCommit,mergedBy"])
+                         "mergeCommit,mergedBy,title,body"])
         if not out or out.get("number") is None:
             return None
         merge_commit = out.get("mergeCommit") or {}
         merged_by = out.get("mergedBy") or {}
         return {"number": str(out.get("number")),
                 "url": out.get("url"),
+                "title": out.get("title"),
+                "body": out.get("body"),
                 "state": out.get("state"),
                 "draft": bool(out.get("isDraft")),
                 "head": out.get("headRefOid"),
@@ -791,7 +808,15 @@ class GhCliRemote(RemotePort):
                 "allow_merge_commit":
                     bool(out.get("allow_merge_commit")),
                 "allow_rebase_merge":
-                    bool(out.get("allow_rebase_merge"))}
+                    bool(out.get("allow_rebase_merge")),
+                # #246: the squash-merge commit title/message settings
+                # — the repo defaults a merge that omits
+                # commit_title/commit_message falls back to (None when
+                # the repository does not report them).
+                "squash_merge_commit_title":
+                    out.get("squash_merge_commit_title"),
+                "squash_merge_commit_message":
+                    out.get("squash_merge_commit_message")}
 
     def repository_permissions(self):
         out = self._run([self.gh_bin, "api",
@@ -1118,6 +1143,12 @@ class ScriptedRemote(RemotePort):
     - ``rest_merged_by`` maps a PR number (string) to the merging login
       :meth:`RemotePort.pr_merged_by_rest` reports (#156); unset, it is
       the merger :meth:`read_pr` reports.
+    - ``capabilities`` may also carry ``squash_merge_commit_title`` /
+      ``squash_merge_commit_message`` (#246) — the repository defaults a
+      merge that omits ``commit_title``/``commit_message`` falls back
+      to; absent from the fixture they read back as ``None``. A pull
+      record's ``title``/``body`` read back through :meth:`read_pr`
+      when present, else ``None``.
     """
 
     def __init__(self, repo_id, full_name, *, faults=None):
@@ -1249,6 +1280,10 @@ class ScriptedRemote(RemotePort):
             merger = self.mergers.get(num)
             merged = merger is not None or state.upper() == "MERGED"
             return {"number": str(pull["number"]), "url": pull["url"],
+                    # #246: title/body read from the PR fixture when
+                    # present, else None — mirroring GhCliRemote.
+                    "title": pull.get("title"),
+                    "body": pull.get("body"),
                     "state": state,
                     "draft": num in self.pr_drafts,
                     "head": self.branches.get(pull["head"]),
@@ -1280,7 +1315,12 @@ class ScriptedRemote(RemotePort):
 
     def repository_capabilities(self):
         def apply(**kw):
-            return dict(self.capabilities)
+            out = dict(self.capabilities)
+            # #246: the squash-merge commit title/message settings ride
+            # the same read — from the fixture when present, else None.
+            out.setdefault("squash_merge_commit_title", None)
+            out.setdefault("squash_merge_commit_message", None)
+            return out
         return self._call("capabilities-read", apply)
 
     def actor_identity(self):
