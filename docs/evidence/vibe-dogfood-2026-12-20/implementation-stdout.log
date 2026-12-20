@@ -1,0 +1,11 @@
+Done. The 404 page is implemented, tested, and committed on `fk/issue-20-g4` (head `68c3690`), with the full acceptance chain passing.
+
+**What changed:**
+- `src/pages/404.astro` — renders inside `Base.astro` (smoke meta tag intact), shows a mono "404" label in the signal color, an `h1` "Page not found", muted lead copy, and a "Back to the home page" link built from `import.meta.env.BASE_URL` (verified in the built output: `href="/factory-kit-website/"`). Styling uses only the theme tokens via the existing CSS custom properties (`var(--rule)`, `var(--signal)`, `var(--ink)`, `var(--muted)`, `var(--font-mono)`), matching the section components' scoped-style pattern. No em dashes, exclamation marks, emoji, or client-side JavaScript.
+- `tests/404.test.ts` — four vitest tests rendering the page through Astro's Container API: base-layout/smoke tag, heading plus home link, source-level `BASE_URL` usage (no hardcoded `href="/"`), and copy-rule compliance.
+
+**Acceptance:** `npm ci && npm run format:check && npm run lint && npm run typecheck && npm test && npm run build` all pass (22 tests, 0 type errors, build emits `/404.html`). Nothing was pushed; no PR or issue actions taken.
+
+===FACTORY-KIT-RESULT===
+{"verdict": "completed", "summary": "Added src/pages/404.astro (Base layout, BASE_URL home link, token-only styling) plus tests/404.test.ts; full acceptance chain passes and the work is committed on fk/issue-20-g4.", "metadata": {"head_sha": "68c3690fa96a497c5765863c8c51a2ebb33c88ec", "branch": "fk/issue-20-g4", "acceptance": "passed", "changed_files": ["src/pages/404.astro", "tests/404.test.ts"]}}
+===END===

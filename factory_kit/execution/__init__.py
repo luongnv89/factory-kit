@@ -43,6 +43,7 @@ __all__ = [
     "HarnessRegistration",
     "HarnessRegistry",
     "HermesKanbanWorker",
+    "VibeWorker",
     "LaneError",
     "LaneLimits",
     "ScriptedWorker",
@@ -61,4 +62,8 @@ def __getattr__(name):
         from .hermes import HermesKanbanWorker
 
         return HermesKanbanWorker
+    if name == "VibeWorker":
+        from .vibe import VibeWorker
+
+        return VibeWorker
     raise AttributeError(name)

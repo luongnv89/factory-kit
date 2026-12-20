@@ -47,6 +47,9 @@ HERMES_OUT = (
     "Install directory: /opt/hermes"
 )
 
+#: Shaped like real Vibe prints for --version.
+VIBE_OUT = "vibe {}\n"
+
 
 def _ok(out):
     return {"ok": True, "code": 0, "out": out}
@@ -60,10 +63,11 @@ class FakeTools:
     """A fake machine: tools on a fake PATH and scripted command results
     keyed by ``"tool arg ..."``."""
 
-    def __init__(self, *, tools=("hermes",), **results):
+    def __init__(self, *, tools=("hermes", "vibe"), **results):
         self.tools = set(tools)
         self.results = {
             ("hermes", "--version"): _ok(HERMES_OUT.format("0.21.5")),
+            ("vibe", "--version"): _ok(VIBE_OUT.format("3.2.7")),
         }
         self.results.update({tuple(k.split()): v for k, v in results.items()})
         self.ran = []
@@ -179,7 +183,13 @@ class ProposeConfig(FakedMachine):
     def test_no_usable_harness_proposes_nothing(self):
         for tools in (
             FakeTools(tools=()),
-            FakeTools(**{"hermes --version": _ok(HERMES_OUT.format("0.21.4"))}),
+            FakeTools(
+                tools=("hermes", "vibe"),
+                **{
+                    "hermes --version": _ok(HERMES_OUT.format("0.21.4")),
+                    "vibe --version": _failed("vibe: broken"),
+                },
+            ),
         ):
             with self.subTest(tools=tools.tools):
                 records = dh.discover(tools.probes())
@@ -187,9 +197,13 @@ class ProposeConfig(FakedMachine):
 
     def test_a_found_but_unusable_harness_is_never_named(self):
         # The constraint: a harness below its pin is on the machine but
-        # must not be proposed as the runtime.
+        # must not be proposed as the runtime. Vibe is absent here so
+        # nothing else is usable either.
         records = dh.discover(
-            _probes(**{"hermes --version": _ok(HERMES_OUT.format("0.20.0"))})
+            _probes(
+                tools=("hermes",),
+                **{"hermes --version": _ok(HERMES_OUT.format("0.20.0"))},
+            )
         )
         self.assertTrue(records[0]["found"])
         self.assertIsNone(dh.propose_config(records))
@@ -346,6 +360,7 @@ class DiscoverHarnessesCommand(FakedMachine):
 
     def test_no_usable_harness_exits_1_with_a_null_proposal(self):
         self.tools.tools.discard("hermes")
+        self.tools.tools.discard("vibe")
         code, text, err = self.factorykit("--json")
         self.assertEqual((code, err), (1, ""))
         payload = json.loads(text)
@@ -358,7 +373,8 @@ class DiscoverHarnessesCommand(FakedMachine):
         self.assertNotIn("\x1b", text)
         records = [line.split("\t") for line in text.splitlines()]
         self.assertEqual(records[0], ["hermes-kanban", "ok", "hermes 0.21.5"])
-        self.assertEqual(records[1], ["proposed", "ok", "runtime.name: hermes-kanban"])
+        self.assertEqual(records[1], ["vibe", "ok", "vibe 3.2.7"])
+        self.assertEqual(records[2], ["proposed", "ok", "runtime.name: hermes-kanban"])
 
     def test_force_color_styles_the_lines(self):
         with mock.patch.dict(os.environ, {"FORCE_COLOR": "1"}):

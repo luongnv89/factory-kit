@@ -89,9 +89,11 @@ FLOW_SCHEMA_VERSION = 2
 #: See :mod:`factory_kit.config.flow`.
 DEFAULT_FLOW = _flow.DEFAULT_FLOW
 
-#: The single supported worker runtime (spike boundary map: the Kanban
-#: profile worker is the only paved path; external CLI lanes are no-go).
-SUPPORTED_RUNTIMES = ("hermes-kanban",)
+#: The supported worker runtimes. ``hermes-kanban`` is the original
+#: paved path (spike boundary map); ``vibe`` is the Mistral Vibe CLI
+#: headless adapter (#251) — a locally spawned, per-attempt bounded
+#: subprocess over the same owned-worktree contract.
+SUPPORTED_RUNTIMES = ("hermes-kanban", "vibe")
 
 #: Preview providers — production deploys stay out of scope: Vercel
 #: preview deployments (Q10) and GitHub Pages sub-path previews under

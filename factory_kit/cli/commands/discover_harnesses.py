@@ -92,15 +92,22 @@ class HarnessSpec:
 #: ``config.schema.SUPPORTED_RUNTIMES``; each names the binary that
 #: provides it. Discovery reports only these — an admitted runtime
 #: fragment, never a probe for arbitrary executables.
-KNOWN_HARNESSES = (HarnessSpec(runtime="hermes-kanban", binary="hermes"),)
+KNOWN_HARNESSES = (
+    HarnessSpec(runtime="hermes-kanban", binary="hermes"),
+    HarnessSpec(runtime="vibe", binary="vibe"),
+)
 
 
 def _min_versions() -> dict[str, tuple[int, ...]]:
     """``runtime.name`` -> minimum accepted version. Imported lazily so
     ``factorykit --help`` never loads ``setup.readiness``."""
     from factory_kit.setup.readiness import HERMES_MIN_VERSION
+    from factory_kit.execution.vibe import VIBE_MIN_VERSION
 
-    return {"hermes-kanban": HERMES_MIN_VERSION}
+    return {
+        "hermes-kanban": HERMES_MIN_VERSION,
+        "vibe": VIBE_MIN_VERSION,
+    }
 
 
 def _first_line(text: str) -> str:
