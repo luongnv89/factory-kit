@@ -782,6 +782,21 @@ class TestBuildRefusals(unittest.TestCase):
                 self.assertEqual(raised.exception.reason, "unsupported-harness")
                 probe.assert_not_called()
 
+    def test_vibe_runtime_with_triage_stage_enabled_is_refused_at_build(self):
+        """#249 AC1 at the composition root — a vibe manifest whose triage
+        stage is enabled fails driver build with the named unsupported-harness
+        refusal naming the missing triage capability (the Vibe registration
+        binds results+cleanup only)."""
+        eff, args = self._repo()
+        eff["runtime"]["name"] = "vibe"
+        eff["flow"]["stages"]["triage"]["enabled"] = True
+        eff["endpoint"]["preview"]["provider"] = "none"
+        with mock.patch.object(run_cli, "_manifest", return_value=eff):
+            with self.assertRaises(run_cli.Refusal) as raised:
+                self._build(eff, args)
+        self.assertEqual(raised.exception.reason, "unsupported-harness")
+        self.assertIn("triage", str(raised.exception))
+
     def test_preflight_readings_probe_is_hermes_scoped(self):
         from factory_kit.execution import hermes as hermes_mod
 
