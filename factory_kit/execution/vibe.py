@@ -875,7 +875,8 @@ class VibeWorker(WorkerPort):
             if meta_verdict in ("approved", "changes-requested", "rejected"):
                 return meta_verdict, str(summary or meta_verdict)[:400]
             # Fall back to the top-level verdict when it is a valid
-            # review verdict and metadata agrees or is absent.
+            # review verdict and the metadata verdict is absent or not
+            # a recognised review verdict.
             if verdict in ("approved", "changes-requested", "rejected"):
                 return verdict, str(summary or verdict)[:400]
             return "failed", "review-verdict-missing"
@@ -937,7 +938,8 @@ class VibeWorker(WorkerPort):
     def result_for(self, attempt_id):
         """Re-read a finished attempt's result — used by the driver's
         post-lane stages after a restart. Cached when this process
-        collected it; otherwise the export directory is re-read."""
+        collected it; an attempt this process did not collect returns
+        None (no persistent re-read yet — tracked in #250)."""
         cached = self._results.get(attempt_id)
         if cached is not None:
             return dict(cached)
