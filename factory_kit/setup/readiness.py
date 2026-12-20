@@ -93,6 +93,16 @@ __all__ = [
 #: (``docs/decisions/tested-recipe-selection.md``).
 HERMES_MIN_VERSION = (0, 21, 5)
 
+#: The Vibe CLI adapter pins the minimum headless-mode version
+#: (``--output-dir`` ``export.json`` with ``usage``/``outcome``).
+VIBE_MIN_VERSION = (3, 2, 0)
+
+#: The runtime binary and minimum version per supported runtime name.
+RUNTIME_PINS = {
+    "hermes-kanban": ("hermes", HERMES_MIN_VERSION),
+    "vibe": ("vibe", VIBE_MIN_VERSION),
+}
+
 #: Kanban verbs the lifecycle requires, by §6.5 operation — same mapping
 #: the spike probe used. ``cancel`` is reported separately so an
 #: inadequate cancellation capability is its own named blocker (A3).
@@ -474,6 +484,13 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
     Returns the readiness report. ``dispatch`` is ``denied`` whenever a
     blocker exists and ``dispatched`` is always ``False`` — this package
     has no dispatch path, so "a blocker dispatches nothing" is structural.
+
+    Runtime-specific checks branch on ``runtime.name``: the Hermes
+    Kanban path checks the gateway, kanban verbs, profiles and
+    Hermes-managed skills; the Vibe CLI path checks the ``vibe``
+    binary and its version, and skips the gateway/kanban/profile
+    checks that have no Vibe equivalent (the adapter owns the process
+    lifecycle directly).
     """
     blockers, outcomes = [], []
     hermes = readings.get("hermes") or {}
@@ -484,42 +501,48 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
     transport = readings.get("transport") or {}
     credentials = readings.get("credentials") or {}
 
+    runtime_name = (effective.get("runtime") or {}).get("name") or ""
+    is_vibe = runtime_name == "vibe"
+    runtime_binary, runtime_min = RUNTIME_PINS.get(
+        runtime_name, ("hermes", HERMES_MIN_VERSION)
+    )
+
     # -- executable capability ------------------------------------------------
     hermes_version = _semver(hermes.get("version"))
     if hermes.get("error") or hermes_version is None:
         blockers.append(_b(
             "missing-executable",
-            f"hermes binary unusable: "
+            f"{runtime_binary} binary unusable: "
             f"{hermes.get('error') or 'no version'}"))
         outcomes.append(_outcome("executable", "blocked",
-                                 "hermes binary missing or unusable"))
+                                 f"{runtime_binary} binary missing or unusable"))
     else:
         outcomes.append(_outcome("executable", "pass",
-                                 f"hermes {'.'.join(map(str, hermes_version))}"))
+                                 f"{runtime_binary} {'.'.join(map(str, hermes_version))}"))
 
-    # -- supported Hermes / runtime / host / schema versions ---------------------
+    # -- supported runtime / host / schema versions ---------------------
+    version_outcome_name = f"{runtime_binary}-version"
     if hermes_version is None:
-        outcomes.append(_outcome("hermes-version", "blocked",
+        outcomes.append(_outcome(version_outcome_name, "blocked",
                                  "no version read"))
-    elif hermes_version < HERMES_MIN_VERSION:
+    elif hermes_version < runtime_min:
         blockers.append(_b(
             "unsupported-version",
-            f"hermes {'.'.join(map(str, hermes_version))} < pinned "
-            f"{'.'.join(map(str, HERMES_MIN_VERSION))}"))
-        outcomes.append(_outcome("hermes-version", "blocked",
+            f"{runtime_binary} {'.'.join(map(str, hermes_version))} < pinned "
+            f"{'.'.join(map(str, runtime_min))}"))
+        outcomes.append(_outcome(version_outcome_name, "blocked",
                                  "below recipe pin"))
     else:
         outcomes.append(_outcome(
-            "hermes-version", "pass",
-            f">= {'.'.join(map(str, HERMES_MIN_VERSION))}"))
+            version_outcome_name, "pass",
+            f">= {'.'.join(map(str, runtime_min))}"))
 
-    runtime = (effective.get("runtime") or {}).get("name")
-    if runtime not in schema.SUPPORTED_RUNTIMES:
+    if runtime_name not in schema.SUPPORTED_RUNTIMES:
         blockers.append(_b("unsupported-runtime",
-                           f"runtime {runtime!r} not supported"))
-        outcomes.append(_outcome("runtime", "blocked", str(runtime)))
+                           f"runtime {runtime_name!r} not supported"))
+        outcomes.append(_outcome("runtime", "blocked", str(runtime_name)))
     else:
-        outcomes.append(_outcome("runtime", "pass", runtime))
+        outcomes.append(_outcome("runtime", "pass", runtime_name))
 
     host_os = host.get("os")
     if not host_os or host_os not in SUPPORTED_HOST_OS:
@@ -545,39 +568,48 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                            f"manifest schema {schema_version} not in "
                            f"{list(SUPPORTED_SCHEMA_VERSIONS)}"))
 
-    # -- kanban interface + cancellation -----------------------------------------
-    verbs = set(hermes.get("kanban_verbs") or [])
+    # -- kanban interface + cancellation (Hermes only) -------------------------
+    # The Vibe adapter owns the process lifecycle directly (spawn, poll,
+    # SIGTERM) — there is no gateway, kanban board or webhook to probe.
     ops = {}
-    for op, required in KANBAN_OPS.items():
-        missing = [v for v in required if v not in verbs]
-        ops[op] = {"required_verbs": list(required), "missing": missing,
-                   "supported": not missing}
-    non_cancel_missing = {
-        op: o["missing"] for op, o in ops.items()
-        if op != "cancel" and o["missing"]}
-    if non_cancel_missing or not hermes.get("webhook_subscribe"):
-        detail = "; ".join(f"{op}→{m}" for op, m in
-                           non_cancel_missing.items())
-        if not hermes.get("webhook_subscribe"):
-            detail += "; webhook subscribe unavailable"
-        blockers.append(_b("unsupported-interface",
-                           f"kanban interface gaps: {detail.lstrip('; ')}"))
-        outcomes.append(_outcome("kanban-interface", "blocked",
-                                 detail.lstrip("; ")))
+    if not is_vibe:
+        verbs = set(hermes.get("kanban_verbs") or [])
+        for op, required in KANBAN_OPS.items():
+            missing = [v for v in required if v not in verbs]
+            ops[op] = {"required_verbs": list(required), "missing": missing,
+                       "supported": not missing}
+        non_cancel_missing = {
+            op: o["missing"] for op, o in ops.items()
+            if op != "cancel" and o["missing"]}
+        if non_cancel_missing or not hermes.get("webhook_subscribe"):
+            detail = "; ".join(f"{op}→{m}" for op, m in
+                               non_cancel_missing.items())
+            if not hermes.get("webhook_subscribe"):
+                detail += "; webhook subscribe unavailable"
+            blockers.append(_b("unsupported-interface",
+                               f"kanban interface gaps: {detail.lstrip('; ')}"))
+            outcomes.append(_outcome("kanban-interface", "blocked",
+                                     detail.lstrip("; ")))
+        else:
+            outcomes.append(_outcome("kanban-interface", "pass",
+                                     "start/liveness/result verbs + webhook"))
+
+        if ops["cancel"]["missing"]:
+            blockers.append(_b(
+                "cancellation-inadequate",
+                f"cancellation verbs missing: {ops['cancel']['missing']} — "
+                "work could not be fenced"))
+            outcomes.append(_outcome("cancellation", "blocked",
+                                     "cannot fence/stop work"))
+        else:
+            outcomes.append(_outcome("cancellation", "pass",
+                                     "block/reclaim available"))
     else:
         outcomes.append(_outcome("kanban-interface", "pass",
-                                 "start/liveness/result verbs + webhook"))
-
-    if ops["cancel"]["missing"]:
-        blockers.append(_b(
-            "cancellation-inadequate",
-            f"cancellation verbs missing: {ops['cancel']['missing']} — "
-            "work could not be fenced"))
-        outcomes.append(_outcome("cancellation", "blocked",
-                                 "cannot fence/stop work"))
-    else:
+                                 "vibe adapter owns process lifecycle "
+                                 "(no gateway/kanban)"))
         outcomes.append(_outcome("cancellation", "pass",
-                                 "block/reclaim available"))
+                                 "SIGTERM fencing via adapter.terminate"))
 
     # -- configured model + authentication per role --------------------------------
     auth_providers = set(model.get("auth_providers") or [])
@@ -591,6 +623,20 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
     model_detail = []
     for role, spec in role_models.items():
         provider, name = spec["provider"], spec["name"]
+        if is_vibe:
+            # Vibe resolves providers and credentials from its own
+            # configuration (~/.vibe/config.toml + keyring); the
+            # readiness reading records the binary, not per-provider
+            # auth. The dispatch gate still requires a configured model.
+            if not name:
+                blockers.append(_b(
+                    "model-unavailable",
+                    f"role {role}: no model configured"))
+                model_blocked = True
+                model_detail.append(f"{role}: no model")
+                continue
+            model_detail.append(f"{role}: {spec['model']} ok (vibe-resolved)")
+            continue
         if provider and provider not in auth_providers:
             blockers.append(_b(
                 "model-auth-failed",
@@ -617,7 +663,7 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
             model_detail.append(f"{role}: {name} not listed")
             continue
         model_detail.append(f"{role}: {spec['model']} ok")
-    if model.get("error") and not model_blocked:
+    if model.get("error") and not model_blocked and not is_vibe:
         blockers.append(_b("model-unavailable", model["error"]))
         model_blocked = True
         model_detail.append(str(model["error"]))
@@ -625,26 +671,34 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
         "model", "blocked" if model_blocked else "pass",
         "; ".join(model_detail) or "no roles configured"))
 
-    # -- pinned skill revisions ------------------------------------------------------
+    # -- pinned skill revisions (Hermes-managed IDD skills) -----------------------
+    # Vibe references skills in the prompt rules; it does not load
+    # Hermes-managed IDD skill pins, so the pin-satisfaction check is
+    # a Hermes-path concern.
     installed_skills = idd.get("skills") or {}
     approved = effective.get("skills", {}).get("approved", {})
-    skill_gaps = []
-    for skill, pin in approved.items():
-        installed = installed_skills.get(skill)
-        if installed is None:
-            skill_gaps.append(f"{skill}: not installed")
-        elif not _skill_ok(pin, installed):
-            skill_gaps.append(
-                f"{skill}: pin {pin} != installed {installed}")
-    if skill_gaps:
-        blockers.append(_b("skill-version-mismatch",
-                           "; ".join(skill_gaps)))
-        outcomes.append(_outcome("skill-versions", "blocked",
-                                 "; ".join(skill_gaps)))
-    else:
+    if is_vibe:
         outcomes.append(_outcome(
             "skill-versions", "pass",
-            f"{len(approved)} approved pin(s) satisfied"))
+            "vibe prompt-referenced skills; no Hermes pin check"))
+    else:
+        skill_gaps = []
+        for skill, pin in approved.items():
+            installed = installed_skills.get(skill)
+            if installed is None:
+                skill_gaps.append(f"{skill}: not installed")
+            elif not _skill_ok(pin, installed):
+                skill_gaps.append(
+                    f"{skill}: pin {pin} != installed {installed}")
+        if skill_gaps:
+            blockers.append(_b("skill-version-mismatch",
+                               "; ".join(skill_gaps)))
+            outcomes.append(_outcome("skill-versions", "blocked",
+                                     "; ".join(skill_gaps)))
+        else:
+            outcomes.append(_outcome(
+                "skill-versions", "pass",
+                f"{len(approved)} approved pin(s) satisfied"))
 
     # -- competing automation owner (A4) ------------------------------------------------
     conflicts = []
@@ -653,11 +707,12 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
     for path in rules.get("automation_files") or []:
         conflicts.append(f"automation config {path}")
     nwo = (readings.get("repository") or {}).get("name")
-    for task in hermes.get("kanban_tasks") or []:
-        if nwo and nwo.split("/")[-1] in json.dumps(task):
-            conflicts.append(
-                f"existing kanban task {task.get('id', '?')} "
-                f"references {nwo}")
+    if not is_vibe:
+        for task in hermes.get("kanban_tasks") or []:
+            if nwo and nwo.split("/")[-1] in json.dumps(task):
+                conflicts.append(
+                    f"existing kanban task {task.get('id', '?')} "
+                    f"references {nwo}")
     if conflicts:
         blockers.append(_b("conflicting-task-owner",
                            "; ".join(conflicts)))
@@ -739,60 +794,67 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
         outcomes.append(pub_outcome)
 
     # -- worker profiles + the approved skills they load (#71) ---------------------------------
-    # The driver refuses at start on a missing profile home; readiness
-    # names it first. No profiles reading is unverified, not a pass.
-    declared = _declared_profiles(effective)
-    profile_readings = readings.get("profiles")
-    present_profiles = []
-    profile_gaps = []
-    for profile, roles in declared.items():
-        who = ", ".join(roles)
-        reading = (profile_readings or {}).get(profile)
-        if not isinstance(reading, dict):
-            profile_gaps.append(
-                f"role {who}: profile {profile} not verified "
-                f"(no profiles reading)")
-        elif not reading.get("exists"):
-            profile_gaps.append(
-                f"role {who}: {reading.get('home') or profile} "
-                "does not exist")
-        else:
-            present_profiles.append((profile, reading))
-    for gap in profile_gaps:
-        blockers.append(_b("missing-worker-profile", gap))
-    if not declared:
+    # Hermes-path only: the Vibe adapter has no named profiles (the
+    # worker runs as the operating user with Vibe's own config).
+    if is_vibe:
         outcomes.append(_outcome("worker-profiles", "pass",
-                                 "no worker profiles declared"))
-    elif profile_gaps:
-        outcomes.append(_outcome("worker-profiles", "blocked",
-                                 "; ".join(profile_gaps)))
+                                 "vibe runs as the operating user; "
+                                 "no named profiles"))
+        outcomes.append(_outcome("worker-skills", "pass",
+                                 "vibe prompt-referenced skills"))
     else:
-        outcomes.append(_outcome(
-            "worker-profiles", "pass",
-            f"{len(declared)} declared profile(s) present"))
+        declared = _declared_profiles(effective)
+        profile_readings = readings.get("profiles")
+        present_profiles = []
+        profile_gaps = []
+        for profile, roles in declared.items():
+            who = ", ".join(roles)
+            reading = (profile_readings or {}).get(profile)
+            if not isinstance(reading, dict):
+                profile_gaps.append(
+                    f"role {who}: profile {profile} not verified "
+                    f"(no profiles reading)")
+            elif not reading.get("exists"):
+                profile_gaps.append(
+                    f"role {who}: {reading.get('home') or profile} "
+                    "does not exist")
+            else:
+                present_profiles.append((profile, reading))
+        for gap in profile_gaps:
+            blockers.append(_b("missing-worker-profile", gap))
+        if not declared:
+            outcomes.append(_outcome("worker-profiles", "pass",
+                                     "no worker profiles declared"))
+        elif profile_gaps:
+            outcomes.append(_outcome("worker-profiles", "blocked",
+                                     "; ".join(profile_gaps)))
+        else:
+            outcomes.append(_outcome(
+                "worker-profiles", "pass",
+                f"{len(declared)} declared profile(s) present"))
 
-    unloadable = []
-    for profile, reading in present_profiles:
-        skill_readings = reading.get("skills") or {}
-        for skill in approved:
-            entry = skill_readings.get(skill)
-            if not isinstance(entry, dict):
-                unloadable.append(
-                    f"profile {profile}: skill {skill} — not checked")
-            elif not entry.get("loadable"):
-                unloadable.append(
-                    f"profile {profile}: skill {skill} — "
-                    f"{entry.get('detail') or 'not loadable'}")
-    for gap in unloadable:
-        blockers.append(_b("worker-skill-unloadable", gap))
-    if unloadable:
-        outcomes.append(_outcome("worker-skills", "blocked",
-                                 "; ".join(unloadable)))
-    else:
-        outcomes.append(_outcome(
-            "worker-skills", "pass",
-            f"{len(approved)} approved skill(s) loadable in "
-            f"{len(present_profiles)} profile(s)"))
+        unloadable = []
+        for profile, reading in present_profiles:
+            skill_readings = reading.get("skills") or {}
+            for skill in approved:
+                entry = skill_readings.get(skill)
+                if not isinstance(entry, dict):
+                    unloadable.append(
+                        f"profile {profile}: skill {skill} — not checked")
+                elif not entry.get("loadable"):
+                    unloadable.append(
+                        f"profile {profile}: skill {skill} — "
+                        f"{entry.get('detail') or 'not loadable'}")
+        for gap in unloadable:
+            blockers.append(_b("worker-skill-unloadable", gap))
+        if unloadable:
+            outcomes.append(_outcome("worker-skills", "blocked",
+                                     "; ".join(unloadable)))
+        else:
+            outcomes.append(_outcome(
+                "worker-skills", "pass",
+                f"{len(approved)} approved skill(s) loadable in "
+                f"{len(present_profiles)} profile(s)"))
 
     # -- preview provider (#71) ---------------------------------------------------------------
     provider = _preview_provider(effective)
@@ -842,14 +904,16 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                                      f"{provider} project linked"))
 
     # -- transport -------------------------------------------------------------------------
-    # The gateway owns kanban dispatch and worker liveness, so its
-    # supervision is always required; the Telegram adapter only when the
-    # manifest uses Telegram (#71).
+    # The Hermes gateway owns kanban dispatch and worker liveness, so
+    # its supervision is always required on the Hermes path; the
+    # Telegram adapter only when the manifest uses Telegram (#71).
+    # The Vibe adapter owns the process lifecycle directly — there is
+    # no gateway to supervise.
     needs_telegram = telegram_required(effective)
     transport_gaps = []
     if needs_telegram and not transport.get("telegram_adapter"):
         transport_gaps.append("telegram platform adapter not installed")
-    if not (hermes.get("gateway") or {}).get("supervised"):
+    if not is_vibe and not (hermes.get("gateway") or {}).get("supervised"):
         transport_gaps.append("gateway is not supervised/running")
     for gap in transport_gaps:
         blockers.append(_b("missing-transport", gap))
@@ -859,6 +923,10 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
     elif needs_telegram:
         outcomes.append(_outcome("transport", "pass",
                                  "telegram adapter + supervised gateway"))
+    elif is_vibe:
+        outcomes.append(_outcome(
+            "transport", "pass",
+            "vibe adapter owns process lifecycle; telegram not required"))
     else:
         outcomes.append(_outcome(
             "transport", "pass",
@@ -880,14 +948,16 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
         "prerequisite_outcomes": outcomes,
         "operations": ops,
         "cancellation": {
-            "supported": ops["cancel"]["supported"],
-            "required_verbs": list(KANBAN_OPS["cancel"]),
+            "supported": ops.get("cancel", {}).get("supported", is_vibe),
+            "required_verbs": list(KANBAN_OPS["cancel"]) if not is_vibe else [],
             "present": sorted(
-                set(KANBAN_OPS["cancel"]) - set(ops["cancel"]["missing"])),
+                set(KANBAN_OPS["cancel"]) - set(ops.get("cancel", {}).get("missing", []))
+            ) if not is_vibe else ["SIGTERM"],
         },
         "version_set": {
-            "hermes": list(hermes_version) if hermes_version else None,
-            "runtime": runtime,
+            "hermes": list(hermes_version) if hermes_version and not is_vibe else None,
+            "vibe": list(hermes_version) if hermes_version and is_vibe else None,
+            "runtime": runtime_name,
             "schema": schema_version,
             "kit": VERSION,
             "skills": {skill: {"pin": pin,
@@ -895,7 +965,7 @@ def evaluate(readings, effective, *, project_id=None, checked_at=None,
                        for skill, pin in approved.items()},
         },
         "recipe": {
-            "runtime": runtime,
+            "runtime": runtime_name,
             "preview": (effective.get("endpoint") or {})
             .get("preview", {}).get("provider"),
             "merge": (effective.get("endpoint") or {})
@@ -1373,17 +1443,29 @@ def collect_readings(*, repo=None, hermes_bin="hermes",
     worker profiles and the preview provider (``repo_root``: the local
     checkout holding ``.vercel/project.json``).
 
+    The runtime binary probed follows ``effective.runtime.name``:
+    ``hermes`` for ``hermes-kanban``, ``vibe`` for ``vibe``. The
+    readings dict keeps the same keys (``hermes`` carries the runtime
+    binary's version/capability probe) so ``evaluate`` reads one shape.
+
     A declared ``publication`` identity adds a ``publication`` reading,
     taken through a tokened remote whose ``env:`` token is read from
     ``publication_environ`` (default ``os.environ``). Without the group
     no such reading exists and nothing runs under any token.
     """
     hermes_home = hermes_home or str(Path.home() / ".hermes")
+    runtime_name = (effective or {}).get("runtime", {}).get("name") or ""
+    is_vibe = runtime_name == "vibe"
+    runtime_binary = RUNTIME_PINS.get(runtime_name, ("hermes", None))[0]
+    if is_vibe:
+        hermes_bin = runtime_binary
     repo_info = _collect_repo(repo)
     extra = {}
     if effective is not None:
         extra = {
-            "profiles": _collect_profiles(effective, hermes_home),
+            "profiles": (
+                {} if is_vibe else _collect_profiles(effective, hermes_home)
+            ),
             "preview": _collect_preview(effective, repo_root),
         }
         publication = schema.publication_identity(effective)

@@ -1,0 +1,16 @@
+Review complete. All acceptance criteria verified against the diff, the repo conventions, and a full run of the acceptance command chain.
+
+**AC verification:**
+- **AC1** — `src/pages/404.astro` exists and renders inside `Base.astro`; built `dist/404.html` contains the `factory-kit-smoke` meta tag and `<html lang="en">`. Pass.
+- **AC2** — h1 "Page not found" plus a home link built from `import.meta.env.BASE_URL`; the source contains no hardcoded `href="/` and the production build renders `href="/factory-kit-website/"`, correct for the sub-path deployment. Pass.
+- **AC3** — copy ("Page not found", "The page you asked for does not exist...", "Back to the home page") is free of em dashes, exclamation marks, and emoji, in both source and rendered HTML. Pass.
+- **AC4** — full chain ran clean on Node 24: `npm ci`, `format:check`, `lint`, `typecheck` (0 errors/warnings), `npm test` (22/22 passed, incl. 4 new 404 tests), `npm run build` (generates `404.html`). Pass.
+- **AC5** — `tests/404.test.ts` renders the page through `experimental_AstroContainer` and asserts the heading and home link. Pass.
+
+**Issue notes:** zero client-side JavaScript (0 `<script>` tags in built output); styles use the canonical `var(--*)` theme custom properties with no raw hex; the diff touches only the two new files, no existing section or the brief; the page's scoped styles are confirmed present (Astro inlined them as an 802-char `<style>` block in `404.html`).
+
+No findings met the reporting threshold — the one candidate observation (the 404 page inherits the landing page's `<title>` from the single `Base.astro` layout) is a direct, unavoidable consequence of the mandated design, not a defect of this change.
+
+===FACTORY-KIT-RESULT===
+{"verdict": "approved", "summary": "Branded 404 page meets AC1-AC5: renders in Base.astro, BASE_URL-built home link, clean copy, full acceptance chain (ci/format/lint/typecheck/22 tests/build) passes, zero client-side JS.", "metadata": {"verdict": "approved", "reviewed_sha": "68c3690fa96a497c5765863c8c51a2ebb33c88ec", "findings": [], "structured_findings": [], "resolved_findings": []}}
+===END===

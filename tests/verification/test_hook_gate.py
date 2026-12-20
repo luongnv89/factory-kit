@@ -231,6 +231,20 @@ class HookGateFixture(unittest.TestCase):
         self.assertIn("args: [--config, ruff.toml, --fix]", stanzas["ruff-check"])
         self.assertIn("always_run: true", stanzas["e2e-cli"])
 
+    def test_debug_statements_hook_pinned_to_python314(self):
+        # Read the committed config at HEAD, not the working tree: the base
+        # hook gate replays the base branch's policy files over the PR diff
+        # (scripts/base-hook-gate.py restores .pre-commit-config.yaml from
+        # the base), so a working-tree read sees the base's unpinned config
+        # during that replay and fails for the wrong reason. HEAD still
+        # names the PR commit then, and a pin removal still fails here.
+        text = subprocess.run(
+            ["git", "-C", str(ROOT), "show", "HEAD:.pre-commit-config.yaml"],
+            check=True, capture_output=True, text=True).stdout
+        stanzas = {part.splitlines()[0]: part.split("\n\n", 1)[0]
+                   for part in text.split("      - id: ")[1:]}
+        self.assertIn("language_version: python3.14", stanzas["debug-statements"])
+
 
 TEST_MODULE = """import os
 import unittest

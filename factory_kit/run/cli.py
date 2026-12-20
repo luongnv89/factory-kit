@@ -64,6 +64,7 @@ from pathlib import Path
 
 from factory_kit.config import flow_extends
 from factory_kit.config import paths as state_paths
+from factory_kit.config import schema
 from factory_kit.config.flow import flow_of
 from factory_kit.config.registration import RegistrationStore
 from factory_kit.config.schema import (
@@ -176,18 +177,33 @@ def _verified_login(driver):
         return None
 
 
-def _preflight_readings(effective, *, hermes_bin="hermes"):
+def _preflight_readings(effective, *, hermes_bin="hermes", vibe_bin="vibe"):
     """Live readings for the lane's ``dispatch_gate``: tools via
     ``shutil.which``, models keyed by the providers the configured
     role pins name (``available=None`` — the gate only requires an
-    authenticated provider), skills via the readiness collector."""
-    from factory_kit.execution import hermes
+    authenticated provider), skills via the readiness collector.
 
-    executable, models = hermes.preflight_readings(effective, hermes_bin=hermes_bin)
+    The runtime binary probed follows ``runtime.name``: ``hermes`` for
+    ``hermes-kanban``, ``vibe`` for ``vibe``."""
+    runtime_name = (effective.get("runtime") or {}).get("name") or ""
+    if runtime_name == "vibe":
+        from factory_kit.execution import vibe as _adapter
+
+        executable, models = _adapter.preflight_readings(
+            effective, vibe_bin=vibe_bin
+        )
+        runtime_tool = "vibe"
+    else:
+        from factory_kit.execution import hermes as _adapter
+
+        executable, models = _adapter.preflight_readings(
+            effective, hermes_bin=hermes_bin
+        )
+        runtime_tool = "hermes"
     tools = {
         "git": shutil.which("git"),
         "gh": shutil.which("gh"),
-        "hermes": executable,
+        runtime_tool: executable,
         "vercel": shutil.which("vercel"),
         "curl": shutil.which("curl"),
     }
@@ -312,18 +328,30 @@ def build(args, *, log=None, recover=True, readonly=False):
 
     # Reject unsupported selections before probing any adapter's profiles or tools.
     runtime = effective.get("runtime") or {}
-    if runtime.get("name") != "hermes-kanban" or any(
-        (spec or {}).get("harness", runtime.get("name")) != "hermes-kanban"
+    runtime_name = runtime.get("name")
+    if runtime_name not in schema.SUPPORTED_RUNTIMES or any(
+        (spec or {}).get("harness", runtime_name) not in schema.SUPPORTED_RUNTIMES
         for spec in (runtime.get("roles") or {}).values()
     ):
         raise Refusal("unsupported-harness", "selected harness is not registered")
 
-    from factory_kit.execution import hermes
+    # Construct only the selected runtime's adapter — probing an
+    # unselected adapter's profiles or tools would fail the build for a
+    # runtime the manifest never names.
+    if runtime_name == "vibe":
+        from factory_kit.execution import vibe as _runtime_adapter
 
-    try:
-        profiles = hermes.worker_profiles(effective)
-    except hermes.MissingProfile as exc:
-        raise Refusal("missing-worker-profile", str(exc)) from exc
+        try:
+            _runtime_adapter.worker_profiles(effective)
+        except _runtime_adapter.MissingProfile as exc:
+            raise Refusal("missing-worker-profile", str(exc)) from exc
+    else:
+        from factory_kit.execution import hermes as _runtime_adapter
+
+        try:
+            profiles = _runtime_adapter.worker_profiles(effective)
+        except _runtime_adapter.MissingProfile as exc:
+            raise Refusal("missing-worker-profile", str(exc)) from exc
 
     preview_cfg = (effective.get("endpoint") or {}).get("preview") or {}
     provider = preview_cfg.get("provider")
@@ -374,16 +402,25 @@ def build(args, *, log=None, recover=True, readonly=False):
     )
     readings = _preflight_readings(effective)
 
-    registration = hermes.registration(
-        repo,
-        full_name,
-        profiles,
-        args.board,
-        effective,
-        on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id),
-    )
+    if runtime_name == "vibe":
+        registration = _runtime_adapter.registration(
+            repo,
+            full_name,
+            effective,
+            on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id),
+            results_dir=os.path.join(state_dir, "vibe-exports"),
+        )
+    else:
+        registration = _runtime_adapter.registration(
+            repo,
+            full_name,
+            profiles,
+            args.board,
+            effective,
+            on_poll=lambda h: services.lane.record_heartbeat(h.attempt_id),
+        )
     harnesses = HarnessRegistry(
-        effective.get("runtime") or {}, {"hermes-kanban": registration}
+        effective.get("runtime") or {}, {runtime_name: registration}
     )
     ports = _validate_harness_contract(effective, harnesses)
     issue_source = GhIssuePoller(repo_id, full_name, opt_in_label=OPT_IN_LABEL)

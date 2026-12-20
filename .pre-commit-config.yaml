@@ -21,6 +21,9 @@ repos:
         stages: [pre-commit, pre-push, manual]
         args: [--enforce-all]
       - id: debug-statements
+        # The codebase targets Python 3.14 (PEP 758 parenthesis-free
+        # except); the default Python 3.12 cannot parse it (#251).
+        language_version: python3.14
 
   # Rules live in ruff.toml.
   - repo: https://github.com/astral-sh/ruff-pre-commit

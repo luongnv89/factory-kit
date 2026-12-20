@@ -38,9 +38,20 @@ REQUIRED_WORKSPACE_CAPABILITIES = ("workspace.worktree",
                                    "workspace.scratch")
 
 #: Tools the lane itself needs — present on the host and inside the
-#: configured allow policy. ``git`` builds the isolated workspace,
-#: ``hermes`` drives the supported kanban claims/transitions.
-LANE_TOOLS = ("git", "hermes")
+#: configured allow policy. ``git`` builds the isolated workspace; the
+#: runtime binary (``hermes`` or ``vibe``) drives the worker sessions.
+LANE_TOOLS = ("git",)
+
+#: The runtime binary each supported runtime name requires on PATH.
+RUNTIME_TOOLS = {"hermes-kanban": "hermes", "vibe": "vibe"}
+
+
+def lane_tools_for(runtime_name):
+    """The lane tools for one runtime: ``git`` plus the runtime's
+    binary. Unknown runtimes get just ``git`` — the unsupported-runtime
+    blocker fires separately."""
+    binary = RUNTIME_TOOLS.get(runtime_name)
+    return ("git", binary) if binary else ("git",)
 
 
 def _blocker(code, detail):
@@ -151,7 +162,7 @@ def dispatch_gate(effective, *, readings=None, which=None) -> dict:
     deny = set(tools.get("deny") or [])
     probed = readings.get("tools") or {}
     missing = []
-    for tool in sorted(allow | set(LANE_TOOLS)):
+    for tool in sorted(allow | set(lane_tools_for(name))):
         if tool in deny:
             blockers.append(_blocker(
                 "tool-denied",
@@ -187,19 +198,23 @@ def dispatch_gate(effective, *, readings=None, which=None) -> dict:
             "execution is never a lane workspace"))
 
     # -- pinned skills -----------------------------------------------------
+    # Hermes-path only: the Vibe adapter references skills in the prompt
+    # rules rather than loading Hermes-managed IDD skill pins, so pin
+    # satisfaction is not checked against the Hermes skill store.
     skills = (effective.get("skills") or {})
     approved = skills.get("approved") or {}
     installed = readings.get("skills") or {}
-    unapproved = []
-    for skill_id, pin in approved.items():
-        if not skill_pin_satisfied(pin, installed.get(skill_id)):
-            unapproved.append(
-                f"{skill_id}@{pin}"
-                f" (installed: {installed.get(skill_id)!r})")
-    if unapproved:
-        blockers.append(_blocker(
-            "skill-not-approved",
-            f"approved skill pins unsatisfied: {unapproved}"))
+    if name != "vibe":
+        unapproved = []
+        for skill_id, pin in approved.items():
+            if not skill_pin_satisfied(pin, installed.get(skill_id)):
+                unapproved.append(
+                    f"{skill_id}@{pin}"
+                    f" (installed: {installed.get(skill_id)!r})")
+        if unapproved:
+            blockers.append(_blocker(
+                "skill-not-approved",
+                f"approved skill pins unsatisfied: {unapproved}"))
     if skills.get("auto_discover") is not False:
         blockers.append(_blocker(
             "skill-auto-discover",
