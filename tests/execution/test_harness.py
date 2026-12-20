@@ -498,7 +498,9 @@ class CliHarnessContractTests(unittest.TestCase):
         refusal naming the missing triage capability.
         """
         registration = vibe_registration("/tmp/repo", "owner/repo", {}, on_poll=None)
-        registry = HarnessRegistry({"name": "vibe", "roles": {}}, {"vibe": registration})
+        registry = HarnessRegistry(
+            {"name": "vibe", "roles": {}}, {"vibe": registration}
+        )
         effective = {
             "runtime": {"name": "vibe", "roles": {}},
             "flow": {"stages": {"triage": {"enabled": True}}},
@@ -511,7 +513,9 @@ class CliHarnessContractTests(unittest.TestCase):
     def test_vibe_runtime_with_triage_stage_disabled_needs_no_triage_seam(self):
         """#249 negative case — with the stage disabled the vibe build stands."""
         registration = vibe_registration("/tmp/repo", "owner/repo", {}, on_poll=None)
-        registry = HarnessRegistry({"name": "vibe", "roles": {}}, {"vibe": registration})
+        registry = HarnessRegistry(
+            {"name": "vibe", "roles": {}}, {"vibe": registration}
+        )
         effective = {"runtime": {"name": "vibe", "roles": {}}}
         ports = _validate_harness_contract(effective, registry)
         self.assertIs(ports.adapter, registration.adapter)
