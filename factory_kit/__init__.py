@@ -25,6 +25,22 @@ record ``docs/decisions/package-config-contract.md``):
   (F07).
 """
 
+import sys
+
+#: The oldest Python factory-kit runs on (pyproject's requires-python).
+PYTHON_MIN_VERSION = (3, 14)
+
+# Every entry point imports this file first, and later modules do not
+# compile on an older Python, so the check has to be here (issue #268).
+# Python compiles this whole file before it runs the check: keep all of it
+# to syntax that Python 3.8 parses, and import nothing but sys.
+if sys.version_info < PYTHON_MIN_VERSION:
+    print("factory-kit requires Python {0}.{1} or later (found {2}.{3}.{4}); "
+          "run it with python{0}.{1} or a Python {0}.{1} virtual environment."
+          .format(*PYTHON_MIN_VERSION, *sys.version_info[:3]),
+          file=sys.stderr)
+    sys.exit(2)
+
 VERSION = "0.2.0b2"
 
 #: Manifest schema versions this package can validate. Bump only with a

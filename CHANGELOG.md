@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Running factory-kit from a checkout with a Python older than 3.14 prints
+  one line that names the required and the found version, and exits 2,
+  instead of a `TypeError` or `SyntaxError` traceback (#268). The check runs
+  on any import of `factory_kit`, so commands that happened to work on an
+  older Python, such as `python3 -m factory_kit.privacy.boundary` and some
+  `tools/probes` scripts, now stop there too.
+
 ## [0.2.0b2] - 2026-12-21
 
 Second beta-testing version (tag `v0.2.0b2`), a pre-release. It adds a
