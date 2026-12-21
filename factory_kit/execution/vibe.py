@@ -1,4 +1,4 @@
-"""Vibe CLI transport, role prompts and registration (#251).
+"""Vibe CLI transport, role prompts and registration (#248).
 
 A production harness adapter over the Mistral Vibe CLI headless mode
 (``vibe --prompt-file … --output text --output-dir …``). Where the

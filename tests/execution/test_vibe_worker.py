@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for the Vibe CLI harness adapter (#251).
+"""Unit tests for the Vibe CLI harness adapter (#248).
 
 Coverage follows the adapter's contract:
 
