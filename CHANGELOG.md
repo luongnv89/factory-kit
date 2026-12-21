@@ -79,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `debug-statements` pre-commit hook is pinned to `language_version:
   python3.14`: the default Python 3.12 cannot parse the codebase's PEP 758
   parenthesis-free `except` syntax, so the hook failed on every commit (#251).
+- The Vibe adapter's post-restart result re-read coerces a wrongly typed
+  `vibe_pid`, `status` or `summary` record field to `None`, the same
+  fail-closed way it already treats the other record fields, so a malformed
+  persisted record never reaches a caller in a different shape than the
+  in-memory cache would produce (#259).
 
 ## [0.2.0b1] - 2026-12-17
 
