@@ -1051,13 +1051,16 @@ class VibeWorker(WorkerPort):
         result = _worker_result_from_json(record.get("result"))
         if result is None:
             return None
+        vibe_pid = record.get("vibe_pid")
+        status = record.get("status")
+        summary = record.get("summary")
         metadata = record.get("metadata")
         observed_head = record.get("observed_head")
         role = record.get("role")
         return {
-            "vibe_pid": record.get("vibe_pid"),
-            "status": record.get("status"),
-            "summary": record.get("summary"),
+            "vibe_pid": vibe_pid if isinstance(vibe_pid, str) else None,
+            "status": status if isinstance(status, str) else None,
+            "summary": summary if isinstance(summary, str) else None,
             "metadata": metadata if isinstance(metadata, dict) else None,
             "observed_head": observed_head if isinstance(observed_head, str) else None,
             "role": role if isinstance(role, str) else None,
