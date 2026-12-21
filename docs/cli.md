@@ -10,7 +10,8 @@ arguments without running the command.
 
 | Command | Purpose |
 |---|---|
-| `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest. |
+| `factorykit doctor` | Check Python, git, GitHub CLI authentication, Hermes, the state directory and the manifest; `--scope local\|execution\|publication` runs a subset. |
+| `factorykit discover-harnesses` | List the worker runtimes (`hermes-kanban`, `vibe`) installed on this machine and propose a `runtime.name`; exits 1 when none is usable. Read-only. |
 | `factorykit status` | Show the read-only flow dashboard, including checks and stuck work. |
 | `factorykit init --local` | Prepare checkout-aware local observation without enabling execution. |
 | `factorykit serve` | Serve the loopback dashboard, read-only unless `--interactive` is passed. |
@@ -209,7 +210,7 @@ fails closed instead of guessing.
 - 4: the GitHub identity could not be read (`identity-unreadable`), or
   a crash.
 - 1: every other refusal (`registration-not-enabled`,
-  `identity-mismatch`, `missing-worker-profile`,
+  `identity-mismatch`, `missing-worker-profile`, `unsupported-harness`,
   `driver-already-running`), or an operator decision that was denied.
 - 130: Ctrl+C, including between `run watch` passes.
 

@@ -161,7 +161,7 @@
           </details>
           <details class="faq">
             <summary>Can I use that agent instead of Hermes?</summary>
-            <p>No. The supported worker is <code>hermes-kanban</code>, even if another agent helps with setup.</p>
+            <p>Only if it is the Mistral Vibe CLI (<code>runtime.name: vibe</code>). The tested worker is <code>hermes-kanban</code>, even if another agent helps with setup; <code>factorykit discover-harnesses</code> lists the worker CLIs installed on your machine.</p>
           </details>
           <details class="faq">
             <summary>Will setup rewrite my CI?</summary>
@@ -173,11 +173,11 @@
           </details>
           <details class="faq">
             <summary>Can I approve a merge by replying to Telegram?</summary>
-            <p>No. The beta sends optional notifications. Use the operator CLI for the setup shown here.</p>
+            <p>No. The beta sends optional notifications, and an optional Telegram bot can control tasks for your allowlisted account, but merge approval stays off chat. Use the operator CLI for the setup shown here.</p>
           </details>
           <details class="faq">
             <summary>Can I leave the beta running in production?</summary>
-            <p>No. The source-checkout beta is for evaluation, with one active task and human approval before merge.</p>
+            <p>No. The beta is for evaluation, with one active task and human approval before merge.</p>
           </details>
         </section>
         <section class="final">

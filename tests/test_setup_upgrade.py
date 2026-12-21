@@ -349,7 +349,7 @@ class TestAcceptedUpgrade(UpgradeFixture):
         self.assertEqual(reg["readiness"]["dispatch"], "denied")
         self.assertIsNone(reg.get("upgrade"))
         self.assertEqual(reg["supported_versions"],
-                         ["factory-kit/0.2.0b1", "manifest/1"])
+                         ["factory-kit/0.2.0b2", "manifest/1"])
         # The migration sealed complete; provenance pinned (A2).
         store = self._store()
         mig = store.migration(result["migration_id"])

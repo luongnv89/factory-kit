@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0b2] - 2026-12-21
+
+Second beta-testing version (tag `v0.2.0b2`), a pre-release. It adds a
+local loopback dashboard with `factorykit init --local`, checkout-aware
+state, supervised local tasks, typed per-role harness capability checks, the
+Mistral Vibe CLI worker runtime and optional standalone Telegram polling.
+The factory still runs one task at a time for one repository per operator
+host; this beta is not production-ready.
+
 ### Added
 
 - The Mistral Vibe CLI headless mode is a supported worker runtime:
@@ -57,14 +66,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository secret is stored. Before the first automated release the owner
   creates the `pypi` environment with a required reviewer and a `v*` tag
   rule, then registers the trusted publisher on PyPI, as the workflow's
-  header comment lists. 0.2.0b1 was uploaded by hand, so the first release
-  through this workflow is the next version.
+  header comment lists. 0.2.0b1 was uploaded by hand, and 0.2.0b2 is not on PyPI:
+  the workflow's first run waits for that owner setup.
+- `factorykit serve` runs a read-only flow dashboard bound to `127.0.0.1`
+  only (#214). Each new server mints a random access code and writes it to
+  a mode-0600 file whose path is printed; the API requires it as a single
+  `Authorization: Bearer` header and refuses a foreign `Host`, a cross-site
+  `Origin` or `Sec-Fetch-Site`, and any method other than GET. The server
+  makes no remote call and builds no driver. The page shows the work count
+  per stage and stuck work, a shallow redacted Git ledger of the head,
+  recent commits, changed paths, diff totals and worktree basenames (#215),
+  and a task board with each task's stage, harness, heartbeat freshness,
+  blocker and recent activity (#216). Refresh is manual; nothing is polled.
+- `factorykit init --local` prepares a checkout for local observation only
+  (#217). After the same read-only observation as `factorykit status`
+  succeeds, it publishes the checkout's state binding, creates an empty
+  state directory and prints the `factorykit serve` command that reopens the
+  dashboard. It writes no `.factory-kit.yml` or `intake.db`, installs no
+  hook or workflow and enables no execution. With the default `--port 0`, a
+  second `serve` for the same repository and state directory reports the
+  running dashboard instead of starting another.
+- Checkout-aware [state storage](docs/cli.md#state-storage) (#211). Without
+  an explicit `--state-dir`, a fresh Git checkout gets independent state
+  under `$XDG_STATE_HOME/factory-kit/checkouts/<profile-key>/<id>`, bound by
+  a file in the checkout's git common directory, so its worktrees share the
+  state and a clone gets its own. An existing legacy profile store under
+  `~/.hermes` is used in place. Storage is never migrated or deleted, and
+  ambiguous ownership fails closed with exit 3 (`checkout-state-error`).
+- [Local tasks](docs/recipes/local-tasks.md) without a GitHub issue (#213):
+  `python3 -m factory_kit.run.local submit|tick|cancel` supervises one
+  bounded fixture worker through the shared durable lane in a detached
+  worktree, so the live driver cannot overlap it. The fixture treats the
+  description as inert bytes and executes nothing from it. A local task
+  never enters review, approval, merge, preview or publication, and with a
+  manifest present `submit` and `tick --execute` require
+  `authorization.execution_opt_in: true`.
+- `factorykit doctor --scope local|execution|publication|all` partitions the
+  diagnostics; `all`, the default, keeps the full check set and order
+  (#212). Readiness gains a `capability_blockers` field that sorts blocker
+  codes into execution and publication prerequisites. Both are diagnostic
+  only and grant no execution, merge or publication authority.
+- Typed harness capabilities and per-role selection (#218):
+  `runtime.roles.<role>.harness` optionally overrides `runtime.name` for one
+  role. A role whose registration is missing or lacks a required capability
+  fails before dispatch with `unsupported-harness`, with no fallback to the
+  default harness ([harness selection](docs/recipes/harness-selection.md)).
+  The live driver registers only the `runtime.name` adapter, so a `harness`
+  naming a different runtime refuses.
+- A harness registration that declares `remote=True` is refused unless its
+  exact `(role, registration-name)` pair is passed to `HarnessRegistry` as
+  trusted constructor input (#221); a YAML key cannot grant that consent.
+  The driver registers no remote adapter, so current behaviour is unchanged.
 
 ### Changed
 
 - Local fixtures and the Hermes adapter now share [owned Git worktrees](docs/recipes/harness-selection.md).
   Unbound legacy worktrees require manual reconciliation; cleanup leaves
   changed or unverified workspaces intact (#219).
+- `python3 -m factory_kit.run status` and `factorykit status` are now
+  entirely local read-only observations (#212). They no longer contact
+  GitHub, load registration state, start Hermes or run the runtime and
+  preview checks, and a Git checkout without `.factory-kit.yml` is observed
+  with the default flow. An intake store that cannot be read cleanly is
+  refused as `status-state-unreadable`, with no repair attempted. Write
+  commands keep their registration, identity, readiness and remote gates.
 
 ### Fixed
 
@@ -88,6 +153,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fail-closed way it already treats the other record fields, so a malformed
   persisted record never reaches a caller in a different shape than the
   in-memory cache would produce (#259).
+
+### Not supported
+
+- More than one active task: the factory still runs one task at a time for
+  one repository per operator host. This beta is not production-ready.
+- Autonomous merge, production deployment, and package publication by the
+  factory itself.
+- The Vibe runtime with the triage stage enabled: the driver build refuses
+  it with `unsupported-harness`, because the Vibe adapter has no triage
+  capability (#249).
+- Standalone Pi as a worker harness. Pi 1.9.0 was assessed against the
+  harness contract (#220, #241) and is not admitted; the offline lab under
+  `tools/experimental/` is unregistered, is not a production adapter and
+  was exercised only by synthetic offline tests.
 
 ## [0.2.0b1] - 2026-12-17
 

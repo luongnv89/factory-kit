@@ -13,9 +13,11 @@ runtime:
 ```
 
 The key is optional. When it is absent the role uses `runtime.name`; when it
-is present its value must name a supported runtime. The schema currently
-supports only `hermes-kanban`, so the useful form today is either the line
-above or no `harness` key at all. A null, unknown or unsupported value is
+is present its value must name a supported runtime. The schema supports
+`hermes-kanban` and `vibe`, but the live driver registers only the
+`runtime.name` adapter, so the useful form today is a `harness` equal to
+`runtime.name` or no `harness` key at all; any other value refuses with
+`unsupported-harness`. A null, unknown or unsupported value is
 rejected, and the pre-dispatch gate repeats that fail-closed check for the
 effective config, including optional roles such as `triage` and `planning`.
 
@@ -60,16 +62,17 @@ in ``("implementation", "x")`` does not consent ``("review", "x")``, and
 consenting one registration name never transfers to a different provider
 selected for the same role.
 
-Today nothing changes: the schema still supports only `hermes-kanban`,
+Today nothing changes: the schema supports only the local `hermes-kanban`
+and `vibe` runtimes,
 the driver registers no remote adapter, and no opt-in is ever passed —
 so any remote registration would fail closed. In a mixed offline
 evaluation the local implementation role keeps dispatching to the local
 harness while an explicitly consented review role could resolve to a
 remote registration, each role failing independently when its own pair
-is absent. This differs from the single live Hermes rule above, where
+is absent. This differs from the single live-driver rule above, where
 every selected role must resolve to the same adapter instance: that
-sameness rule governs the admitted Hermes lane only, and admitting any
-remote or second harness still requires the owner act in
+sameness rule governs the live `hermes-kanban` and `vibe` lanes only, and
+admitting any remote or further harness still requires the owner act in
 `docs/decisions/f13-admission.md`. No automatic change, credential or
 provider is introduced. The assessed and candidate harnesses are
 compared in [harness-matrix.md](../adapters/harness-matrix.md).

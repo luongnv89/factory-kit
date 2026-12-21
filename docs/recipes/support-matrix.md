@@ -14,7 +14,7 @@ means the test suite covers it, but no live run has used it yet.
 
 | Component | Supported pin | Evidence | Live |
 |---|---|---|---|
-| Kit version | `factory-kit 0.2.0b1` | `factory_kit.VERSION`; `version_set` in readiness reports | no — the run used `0.1.0` at #66; `0.2.0b1` has not run live |
+| Kit version | `factory-kit 0.2.0b2` | `factory_kit.VERSION`; `version_set` in readiness reports | no — the run used `0.1.0` at #66; `0.2.0b2` has not run live |
 | Manifest schema | `factory_kit: 1` and `factory_kit: 2` (v2 adds the optional declared `flow:` group) | `tests/test_config_schema.py`; `tests/test_config_flow.py` (`test_schema_two_is_supported_with_a_registered_hop`); non-appliable-plan leg in recipe tests | yes (schema 1) |
 | Host | Local operator host M1 | `docs/decisions/tested-recipe-selection.md` | yes (one local host) |
 | OS / arch | macOS 27.0.0 arm64; Linux also accepted by readiness | readiness `unsupported-host` blocker; recipe walkthrough on macOS | macOS; version not recorded |
@@ -24,6 +24,7 @@ means the test suite covers it, but no live run has used it yet.
 | Node / npm | 26.7.0 / 11.19.0 (target-project CI toolchain, not kit runtime) | host probe | used for preview builds; version not recorded |
 | Hermes | **≥ 0.21.5**, tested at 0.21.5 | `readiness.HERMES_MIN_VERSION`; `unsupported-version` fixture | yes — 0.21.5, the CLI #66 was rewritten against |
 | Runtime | `hermes-kanban` (kanban profile worker, gateway-embedded dispatcher) | `unsupported-runtime` blocker; spike boundary map | yes |
+| Vibe runtime | `vibe` (Mistral Vibe CLI ≥ 3.2.0, `readiness.VIBE_MIN_VERSION`); not part of the tested pin set | `tests/execution/test_vibe_worker.py`; `missing-executable` and `unsupported-version` readiness blockers | owner dogfood run only (`docs/evidence/vibe-dogfood-2026-12-20/`) |
 | Attempt usage (#159) | **Unknown on the live path.** Hermes 0.21.5 run rows (`hermes kanban runs --json`) carry `id`, `profile`, `status`, `outcome`, `started_at`, `ended_at`, `summary`, `error`, `metadata`, `worker_pid` and `step_key`: no token, billed or quota field. Active worker seconds are derived from `started_at`/`ended_at`; token usage stays unknown, never zero. The worker reads only a top-level `usage` object on the latest run row and records it as measured when it holds a numeric token count, billed amount or quota figure. Counts a worker reports in `metadata` are not treated as measured. `diagnostic_report`'s `per_merged_pr` section reports tokens per merged PR as `None` with every merged PR counted under `merged_prs_unknown` | `tests/execution/test_hermes_worker.py` (`test_live_0215_run_row_reports_unknown_usage`); `tests/diagnostics/test_report.py` (`TestPerMergedPR`) | suite — the 0.21.5 row shape in the test is the one recorded from smoke task `t_ad270327`; the report section has not run live |
 | Model | `openai-codex / gpt-6-luna` — implementation and review roles | `docs/decisions/tested-recipe-selection.md` | yes — both roles in the dogfood manifest |
 | Optional model | `dspark / montimage-dgx-spark` — only when the endpoint probes reachable; unreachable → `model-unavailable` blocker | `model-unavailable` fixture | suite |

@@ -1,6 +1,6 @@
-# Beta testing factory-kit 0.2.0b1
+# Beta testing factory-kit 0.2.0b2
 
-This is the first beta-testing version of factory-kit. It is intended for
+This is the second beta-testing version of factory-kit. It is intended for
 careful evaluation, not unattended production use. Install it from PyPI
 (`pip install factorykit`) or run it from a source checkout. See the [changelog](../CHANGELOG.md) for the
 changes since 0.1.0.
@@ -182,6 +182,6 @@ refused before any send, never stored as an outbox row, and recorded as a
 
 Report reproducible bugs and beta feedback as GitHub issues in the
 [luongnv89/factory-kit repository](https://github.com/luongnv89/factory-kit/issues).
-Include the version (`0.2.0b1`), relevant command, expected and observed
+Include the version (`0.2.0b2`), relevant command, expected and observed
 behavior, and redacted logs. Do not include credentials, tokens, or private
 repository data.

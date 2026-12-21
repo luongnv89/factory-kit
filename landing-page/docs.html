@@ -39,38 +39,27 @@
         </nav>
         <div class="docs-main">
           <h1>FactoryKit operator guide</h1>
-          <p class="kicker">Source-checkout beta · 0.2.0b1</p>
+          <p class="kicker">Beta · 0.2.0b2</p>
           <section id="prompt">
             <h2>Set up with an agent</h2>
-            <p>Open the target repository in a coding agent with shell and file access. Paste the prompt below. You handle sign-ins and approve the plan. The agent checks the result and reports what still needs your attention.</p>
+            <p>Open the target repository in a coding agent with shell and file access. Paste the prompt below. The agent follows the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/agent-setup.md">agent setup recipe</a>: it installs the kit, adds the CI and required checks the project lacks, drafts <code>.factory-kit.yml</code> and runs plan, apply and readiness. It stops for your decision before it creates a repository, pushes or opens a pull request, accepts the plan, changes branch protection or starts the factory.</p>
             <div class="cmd-bar">
               <button type="button" class="copy" data-copy="setup-prompt" aria-describedby="prompt-status" hidden>Copy setup prompt</button>
               <span class="copy-status" id="prompt-status" aria-live="polite"></span>
             </div>
             <details class="prompt">
               <summary>Read the full prompt</summary>
-              <pre><code id="setup-prompt">Set up factory-kit for the GitHub repository open here. Work through live readiness and a read-only status check. Do not start work on issues.
-
-1. Save the target Git root as REPO before changing directories. Check its origin, upstream, working tree and existing setup. Preserve all work. Stop for an ambiguous target, local changes, unpushed commits or sync conflicts. For an existing installation, locate its actual state and inspect setup status first. Do not overwrite or migrate it.
-
-2. Reuse a trusted factory-kit checkout or clone https://github.com/luongnv89/factory-kit.git outside REPO. From that checkout read skills/factory-setup/SKILL.md, its references/state.md, docs/recipes/support-matrix.md and docs/recipes/installation.md. Use python3 -m factory_kit.setup and python3 -m factory_kit.run from the checkout. No installed agent skill is required.
-
-3. Check the tested tools, scoped GitHub login, repository node ID, protected branch, CI checks, Hermes worker profiles, model access and pinned skills. Infer non-secret settings from the project. Batch missing decisions and sign-ins into one request where possible. Never ask for or display secret values. Ask before installing tools or changing permissions, CI, integrations or remote settings. For an existing installation, skip planning and apply. Only with my permission, a ledger that owns .factory-kit.yml and no open migration, refresh live readiness against that same state and continue to step 7. Otherwise report the next safe step and stop.
-
-4. For a new setup, use the self-ignored STATE=$REPO/.factory-kit layout in references/state.md. Prepare a separate candidate from docs/examples/template.factory-kit.yml. Replace all placeholders. Use secret references, operator-cli approvals and the project's actual checks. Offer execution opt-in as part of plan review, leaving it off unless I explicitly authorize it before you finalize the plan. Sync the clean target as documented just before planning. Run plan with --repo, --state-dir, --manifest and --out. Stop on conflicts or a non-appliable plan.
-
-5. Show the plan path, full plan_digest, proposed manifest, entries, preserved files, CI inventory and conflicts. Wait for me to accept that exact digest and supply the operator identity. Never self-approve. If inputs or digest change, re-plan and ask again. Do not sync between plan and apply.
-
-6. Only after acceptance, apply the unchanged plan with --accepted-by. Pass the same per-repo --state and --registrations to apply and readiness. Check outcome, effective_diff and preserved.violations. Stop on unexpected changes or partial results. Run live readiness with --repo-name set to the target owner/name. Never use --readings. Read back setup status and ownership.
-
-7. Require verdict ready, dispatch allowed, setup_enabled true and registration.status enabled. If any check fails, list blocker codes, remedies and the next safe command. Otherwise run read-only driver status with --state-dir before status. Report changed paths, execution opt-in, verified integrations and outstanding recorded-intent items separately. Do not claim an intent is a live webhook. Do not commit, push, schedule, dispatch, approve a merge or merge.</code></pre>
+              <pre><code id="setup-prompt">Set up this project for hosted factory-kit automation. Follow the hosted
+section of
+https://raw.githubusercontent.com/luongnv89/factory-kit/main/docs/recipes/agent-setup.md
+step by step, and stop at every operator stop it lists.</code></pre>
             </details>
-            <p>For a manual setup, start with <a href="#requirements">Requirements</a>. To see what the agent configures, read <a href="#architecture">Architecture</a> or jump to the <a href="#configuration">manifest reference</a>.</p>
+            <p>To only watch a checkout locally, with no manifest and no execution, give the agent the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/agent-setup.md#local-observation-only--copy-paste-this-prompt-first">local observation prompt</a> instead. For a manual setup, start with <a href="#requirements">Requirements</a>. To see what the agent configures, read <a href="#architecture">Architecture</a> or jump to the <a href="#configuration">manifest reference</a>.</p>
           </section>
           <section id="requirements">
             <h2>Requirements</h2>
-            <p>Use a clean GitHub checkout with a protected base branch. The tested host used macOS 27.0.0 on arm64, Python 3.14.7, Git 2.55.0 and GitHub CLI 2.100.0 with a scoped login. Readiness also accepts Linux.</p>
-            <p>Use Hermes 0.21.5 or later, a <code>hermes-kanban</code> worker, authenticated role models, <code>issue-resolver</code> 0.20.0 and <code>issue-pr-review</code> 2.8.0. Check the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/support-matrix.md">support matrix</a> before changing your environment.</p>
+            <p>Use a clean GitHub checkout with a protected base branch. factory-kit needs Python 3.14 or later; if your <code>python3</code> is older, use the virtual environment from <a href="#install">Install</a>. The tested host used macOS 27.0.0 on arm64, Python 3.14.7, Git 2.55.0 and GitHub CLI 2.100.0 with a scoped login. Readiness also accepts Linux.</p>
+            <p>Use Hermes 0.21.5 or later, a <code>hermes-kanban</code> worker, authenticated role models, <code>issue-resolver</code> 0.20.0 and <code>issue-pr-review</code> 2.8.0. This beta also accepts the Mistral Vibe CLI as the worker (<code>runtime.name: vibe</code>), outside the tested support matrix; <code>factorykit discover-harnesses</code> lists the worker CLIs on your machine. Check the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/support-matrix.md">support matrix</a> before changing your environment.</p>
           </section>
           <section id="install">
             <h2>Install</h2>
@@ -84,7 +73,7 @@
 STATE="$REPO/.factory-kit"
 ST=(--state "$STATE/setup-state.json" --registrations "$STATE/registrations.json")</code></pre>
             </div>
-            <p>In the same session, switch to a directory outside the target repository before cloning the kit.</p>
+            <p>In the same session, switch to a directory outside the target repository. Clone the kit at the release tag and install it into a Python 3.14 virtual environment, so the CLI and the checkout’s files are one version. The CLI alone is on PyPI (<code>pip install factorykit</code>), but this guide also uses the checkout’s setup skill, manifest template and cron wrapper.</p>
             <div class="cmd">
               <div class="cmd-bar">
                 <button type="button" class="copy" data-copy="cmd-clone" aria-describedby="clone-status" hidden>Copy commands</button>
@@ -92,6 +81,9 @@ ST=(--state "$STATE/setup-state.json" --registrations "$STATE/registrations.json
               </div>
               <pre><code id="cmd-clone">git clone https://github.com/luongnv89/factory-kit.git
 cd factory-kit
+python3.14 -m venv .venv &amp;&amp; . .venv/bin/activate
+python3 -m pip install .
+factorykit --version
 python3 -m factory_kit.setup --help
 python3 -m factory_kit.run --help</code></pre>
             </div>
@@ -164,7 +156,7 @@ python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.j
               <dd>GitHub supplies the issue, PR head, base and required check results. A configured provider publishes a preview of the verified head. Telegram can send notices to allowed chats; chat replies are not operator CLI decisions.</dd>
             </dl>
             <h3>Where state lives</h3>
-            <p><code>$REPO/.factory-kit.yml</code> is the reviewed policy. <code>.gitissue.yml</code> keeps the project’s IDD settings. The instructions here put local state in <code>$STATE</code> under the target, outside version control. Without explicit paths, the CLI uses <code>~/.hermes/factory-kit/</code> for the default profile. Do not mix the two layouts.</p>
+            <p><code>$REPO/.factory-kit.yml</code> is the reviewed policy. <code>.gitissue.yml</code> keeps the project’s IDD settings. The instructions here put local state in <code>$STATE</code> under the target, outside version control. Without explicit paths, the CLI keeps using an existing <code>~/.hermes/factory-kit/</code> store for the default profile; otherwise each Git checkout gets its own state outside the repository. Existing state is never moved. Do not mix the layouts.</p>
             <dl>
               <dt><code>setup-state.json</code></dt>
               <dd>Ownership, setup events, remote-effect intents and migration checkpoints.</dd>
@@ -198,7 +190,7 @@ python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.j
           </section>
           <section id="commands">
             <h2>Commands</h2>
-            <p>Run setup and driver examples in the kit checkout, in the Bash session from <a href="#install">Install</a>. <code>REPO</code> points to the target project. <code>STATE</code> and the <code>ST</code> array keep commands on the same ledger. Select a driver state directory before the subcommand and supply <code>--repo</code> after it.</p>
+            <p>Run setup and driver examples in the kit checkout, in the Bash session from <a href="#install">Install</a> with its virtual environment active. <code>REPO</code> points to the target project. <code>STATE</code> and the <code>ST</code> array keep commands on the same ledger. Select a driver state directory before the subcommand and supply <code>--repo</code> after it.</p>
             <p>Jump to <a href="#driver-commands">Driver commands</a>, <a href="#setup-commands">Setup commands</a> or <a href="#test-guard">Test guard</a>.</p>
             <p>Check work without starting the driver:</p>
             <div class="cmd">
@@ -216,6 +208,7 @@ python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.j
               </div>
               <pre><code id="cmd-watch">python3 -m factory_kit.run --state-dir "$STATE" watch --repo "$REPO" --interval 1 --max-passes 1</code></pre>
             </div>
+            <p>Read-only checks: <code>factorykit doctor --repo "$REPO" --state-dir "$STATE"</code> reports each prerequisite, and <code>--scope local</code>, <code>execution</code> or <code>publication</code> narrows it. <code>factorykit discover-harnesses</code> lists the worker CLIs on this machine with a suggested runtime setting. <code>factorykit serve</code> opens a loopback dashboard protected by an access code; <code>--interactive</code> adds task chat and confirmed controls.</p>
             <h3 id="driver-commands">Driver commands</h3>
             <p>Inspect the same status as JSON when you need per-work details:</p>
             <div class="cmd">
@@ -257,7 +250,7 @@ python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.j
               <dt><code>override --issue N --skip triage,plan --reason prototype</code></dt>
               <dd>Operator-only exception for the current work. Skip only eligible optional stages, never a mandatory stage or gate. Allowed reasons: prototype, operator-authored, re-run.</dd>
             </dl>
-            <p><code>--board</code> selects a Kanban board. <code>--actor</code> on decisions must match the verified GitHub login. <code>hermes cron</code> invokes <code>tools/hermes/factory-kit-tick.sh</code> for a scheduled tick; specify <code>FACTORY_KIT_CHECKOUT</code>, <code>FACTORY_KIT_REPO</code> and <code>FACTORY_KIT_STATE_DIR</code> for this guide. No scheduling is performed here. See the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/operations.md">operations</a> and <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/live-driver.md">live driver</a> recipes.</p>
+            <p><code>--board</code> selects a Kanban board. <code>--actor</code> on decisions must match the verified GitHub login. <code>hermes cron</code> invokes <code>tools/hermes/factory-kit-tick.sh</code> for a scheduled tick; specify <code>FACTORY_KIT_CHECKOUT</code>, <code>FACTORY_KIT_REPO</code>, <code>FACTORY_KIT_STATE_DIR</code> and <code>FACTORY_KIT_PYTHON</code> (the checkout’s <code>.venv/bin/python</code>) for this guide. No scheduling is performed here. See the <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/operations.md">operations</a> and <a href="https://github.com/luongnv89/factory-kit/blob/HEAD/docs/recipes/live-driver.md">live driver</a> recipes.</p>
             <h3 id="setup-commands">Setup commands</h3>
             <p>Every setup command starts with <code>python3 -m factory_kit.setup</code>. The <a href="#first-run">First run</a> walkthrough uses them in order.</p>
             <p>Save the proposed manifest as <code>new.factory-kit.yml</code> in the kit checkout or substitute its absolute path. Sync the clean target before planning. Do not sync between the plan and migration.</p>
@@ -297,7 +290,7 @@ python3 -m factory_kit.setup status --repo "$REPO" --state "$STATE/setup-state.j
             </dl>
             <h3 id="test-guard">Test guard</h3>
             <p>Test guard compares two Git revisions for removed tests, new skip or focus markers and lower assertion counts.</p>
-            <p>Run the test guard from the target working tree with the kit importable — set <code>PYTHONPATH</code> to the absolute kit checkout. The base requires a valid <code>.factory-kit.yml</code>.</p>
+            <p>Run the test guard from the target working tree with the kit importable under Python 3.14: activate the kit’s virtual environment from <a href="#install">Install</a>, or set <code>PYTHONPATH</code> to the absolute kit checkout. The base requires a valid <code>.factory-kit.yml</code>.</p>
             <div class="cmd">
               <div class="cmd-bar">
                 <button type="button" class="copy" data-copy="cmd-testguard" aria-describedby="testguard-status" hidden>Copy command</button>
@@ -431,7 +424,7 @@ endpoint:
             <h3>Runtime and skills</h3>
             <dl>
               <dt><code>runtime.name</code></dt>
-              <dd><code>hermes-kanban</code>. <code>runtime.roles.implementation</code> and <code>runtime.roles.review</code> each need a model and may name a profile. Triage and planning are optional roles.</dd>
+              <dd><code>hermes-kanban</code> (tested) or <code>vibe</code> for the Mistral Vibe CLI. <code>runtime.roles.implementation</code> and <code>runtime.roles.review</code> each need a model. Under <code>hermes-kanban</code> a role may name a profile; under <code>vibe</code> it must not. A per-role <code>harness</code>, if present, must equal <code>runtime.name</code>: any other value stops before dispatch with <code>unsupported-harness</code>, with no fallback. Triage and planning are optional roles.</dd>
               <dt><code>runtime.tools</code> / <code>runtime.capabilities</code></dt>
               <dd>Allow and deny lists control commands and workspace capabilities. The template allows git, gh and hermes and denies <code>workspace.dir-ambient</code>.</dd>
               <dt><code>skills.approved</code></dt>

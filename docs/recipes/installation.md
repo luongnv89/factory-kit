@@ -3,9 +3,9 @@
 This is the **single supported support recipe**. Every command below was
 executed against the implementation it names and is locked by
 `tests/recipes/test_install_recipe.py` (12 tests: the full CLI walkthrough
-plus every negative leg). Nothing else is advertised — there is no
-`install` command, no package manager syntax, no public distribution
-channel (see `docs/decisions/q8-distribution.md`).
+plus every negative leg). It runs the checkout's module entry points;
+`pip install factorykit` (PyPI, see `docs/decisions/q8-distribution.md`)
+installs the same CLI as the `factorykit` command.
 
 - **Scope:** one repository, one operator host, one `hermes-kanban`
   runtime, internal use only.
@@ -23,7 +23,7 @@ channel (see `docs/decisions/q8-distribution.md`).
 | Host | Local operator host M1 — macOS 27.0.0 arm64 (Darwin/Linux supported) |
 | Python | 3.14.7, stdlib only — no dependencies to install |
 | Tools | git 2.55.0, GitHub CLI 2.100.0 (`gh auth status` → scoped assignee login), Hermes ≥ 0.21.5 on `PATH` |
-| Runtime | `hermes-kanban` profile worker — the only paved worker path |
+| Runtime | `hermes-kanban` profile worker — the path this recipe tests (`vibe` is the other supported runtime) |
 | Model | `openai-codex / gpt-6-luna` (pooled OAuth logged in). `dspark` is optional-when-reachable only |
 | Skills | `issue-resolver: 0.20.0`, `issue-pr-review: 2.8.0` on the live host (the recipe fixture pins `0.19.0`; readiness compares each manifest pin with the host) |
 | Credential | Assignee profile's own `gh` login; webhook secret via `env:` reference; Telegram token via `hermes-secrets:` reference — never literal values |
