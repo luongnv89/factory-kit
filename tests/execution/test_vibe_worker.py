@@ -73,13 +73,26 @@ def _ctx(**overrides):
 
 def _vibe_worker(results_dir, **kwargs):
     """A VibeWorker over a per-test results root, fake clock and sleep."""
-    return VibeWorker("/tmp/repo", "owner/repo", sleep=lambda _: None,
-                      clock=lambda: 1000.0, results_dir=results_dir, **kwargs)
+    return VibeWorker(
+        "/tmp/repo",
+        "owner/repo",
+        sleep=lambda _: None,
+        clock=lambda: 1000.0,
+        results_dir=results_dir,
+        **kwargs,
+    )
 
 
-def _collect_attempt(worker, results_dir, ctx, *, stdout_text,
-                     role="implementation", output_dir=None,
-                     seed_output_dir=True):
+def _collect_attempt(
+    worker,
+    results_dir,
+    ctx,
+    *,
+    stdout_text,
+    role="implementation",
+    output_dir=None,
+    seed_output_dir=True,
+):
     """Seed one finished attempt on ``worker`` and collect it (#250)."""
     if output_dir is None:
         output_dir = os.path.join(os.path.abspath(results_dir), ctx.attempt_id)
@@ -98,6 +111,7 @@ def _collect_attempt(worker, results_dir, ctx, *, stdout_text,
         live["output_dir"] = output_dir
     worker._live[ctx.attempt_id] = live
     from factory_kit.execution.worker import SessionHandle
+
     handle = SessionHandle(
         session_id=ctx.session_id,
         attempt_id=ctx.attempt_id,
@@ -129,7 +143,7 @@ class ParseResultBlock(unittest.TestCase):
         self.assertEqual(summary, "did the thing")
 
     def test_valid_block_no_metadata(self):
-        text = f"{RESULT_BEGIN}\n" '{"verdict": "completed"}\n' f"{RESULT_END}"
+        text = f'{RESULT_BEGIN}\n{{"verdict": "completed"}}\n{RESULT_END}'
         verdict, metadata, _ = parse_result_block(text)
         self.assertEqual(verdict, "completed")
         self.assertIsNone(metadata)
@@ -186,7 +200,9 @@ class ParseResultBlock(unittest.TestCase):
         self.assertIn("result-block-verdict-missing", str(cm.exception))
 
     def test_metadata_not_an_object(self):
-        text = f'{RESULT_BEGIN}\n{{"verdict": "completed", "metadata": "x"}}\n{RESULT_END}'
+        text = (
+            f'{RESULT_BEGIN}\n{{"verdict": "completed", "metadata": "x"}}\n{RESULT_END}'
+        )
         with self.assertRaises(WorkerError) as cm:
             parse_result_block(text)
         self.assertIn("result-block-metadata-not-an-object", str(cm.exception))
@@ -270,7 +286,9 @@ class MapVerdict(unittest.TestCase):
         self.assertEqual(detail, "review-verdict-missing")
 
     def test_implementation_completed(self):
-        verdict, _ = self.worker._map_verdict("implementation", "completed", None, "done")
+        verdict, _ = self.worker._map_verdict(
+            "implementation", "completed", None, "done"
+        )
         self.assertEqual(verdict, "completed")
 
     def test_implementation_failed(self):
@@ -375,16 +393,29 @@ class WorkerProfiles(unittest.TestCase):
     """Vibe has no profiles — a manifest that sets one is rejected."""
 
     def test_no_profiles_configured(self):
-        effective = {"runtime": {"name": "vibe", "roles": {
-            "implementation": {"model": "mistral-5-0-nano"},
-            "review": {"model": "mistral-5-0-nano"},
-        }}}
+        effective = {
+            "runtime": {
+                "name": "vibe",
+                "roles": {
+                    "implementation": {"model": "mistral-5-0-nano"},
+                    "review": {"model": "mistral-5-0-nano"},
+                },
+            }
+        }
         self.assertEqual(worker_profiles(effective), {})
 
     def test_profile_configured_is_rejected(self):
-        effective = {"runtime": {"name": "vibe", "roles": {
-            "implementation": {"model": "mistral-5-0-nano", "profile": "fk-impl"},
-        }}}
+        effective = {
+            "runtime": {
+                "name": "vibe",
+                "roles": {
+                    "implementation": {
+                        "model": "mistral-5-0-nano",
+                        "profile": "fk-impl",
+                    },
+                },
+            }
+        }
         with self.assertRaises(WorkerError) as cm:
             worker_profiles(effective)
         self.assertIn("no profiles", str(cm.exception))
@@ -396,9 +427,13 @@ class PreflightReadings(unittest.TestCase):
     def test_vibe_binary_found(self):
         with mock.patch("shutil.which", return_value="/usr/bin/vibe"):
             executable, models = preflight_readings(
-                {"runtime": {"roles": {
-                    "implementation": {"model": "mistral-5-0-nano"},
-                }}}
+                {
+                    "runtime": {
+                        "roles": {
+                            "implementation": {"model": "mistral-5-0-nano"},
+                        }
+                    }
+                }
             )
         self.assertEqual(executable, "/usr/bin/vibe")
         # Models are keyed the way dispatch_gate looks them up: the
@@ -415,9 +450,13 @@ class PreflightReadings(unittest.TestCase):
     def test_provider_prefix_model(self):
         with mock.patch("shutil.which", return_value="/usr/bin/vibe"):
             _, models = preflight_readings(
-                {"runtime": {"roles": {
-                    "implementation": {"model": "mistral/mistral-5-0-nano"},
-                }}}
+                {
+                    "runtime": {
+                        "roles": {
+                            "implementation": {"model": "mistral/mistral-5-0-nano"},
+                        }
+                    }
+                }
             )
         self.assertIn("mistral", models)
 
@@ -492,8 +531,11 @@ class Lifecycle(unittest.TestCase):
 
     def _make_worker(self, *, process=None, issue_body=None, git_runner=None):
         issue = issue_body or {
-            "number": 42, "title": "Test issue", "body": "Fix the thing",
-            "url": "https://example.com/42", "updatedAt": "2026-01-01",
+            "number": 42,
+            "title": "Test issue",
+            "body": "Fix the thing",
+            "url": "https://example.com/42",
+            "updatedAt": "2026-01-01",
         }
 
         def runner(argv, env=None, timeout=None, cwd=None):
@@ -549,7 +591,9 @@ class Lifecycle(unittest.TestCase):
 class CollectResultParsing(unittest.TestCase):
     """collect() maps the worker's stdout + export.json to a WorkerResult."""
 
-    def _collect_with(self, *, stdout_text, export=None, exit_code=0, role="implementation"):
+    def _collect_with(
+        self, *, stdout_text, export=None, exit_code=0, role="implementation"
+    ):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         output_dir = os.path.join(tmp.name, "out")
@@ -563,7 +607,8 @@ class CollectResultParsing(unittest.TestCase):
 
         proc = _FakeProcess(exit_code=exit_code)
         worker = VibeWorker(
-            "/tmp/repo", "owner/repo",
+            "/tmp/repo",
+            "owner/repo",
             sleep=lambda _: None,
             clock=lambda: 1000.0,
         )
@@ -577,6 +622,7 @@ class CollectResultParsing(unittest.TestCase):
             "started_epoch": 900.0,
         }
         from factory_kit.execution.worker import SessionHandle
+
         handle = SessionHandle(
             session_id=ctx.session_id,
             attempt_id=ctx.attempt_id,
@@ -596,7 +642,11 @@ class CollectResultParsing(unittest.TestCase):
         )
         worker, handle, ctx = self._collect_with(
             stdout_text=stdout,
-            export={"usage": {"total_tokens": 500}, "cost_usd": 0.001, "outcome": "finished"},
+            export={
+                "usage": {"total_tokens": 500},
+                "cost_usd": 0.001,
+                "outcome": "finished",
+            },
         )
         # _remember reads the worktree head — stub it
         worker._for_context = lambda c: mock.Mock(
@@ -647,7 +697,8 @@ class CollectResultParsing(unittest.TestCase):
 
     def test_nonzero_exit_without_output_is_failure(self):
         worker, handle, ctx = self._collect_with(
-            stdout_text="", exit_code=1,
+            stdout_text="",
+            exit_code=1,
             export={"error": "api key invalid", "outcome": "error"},
         )
         worker._for_context = lambda c: mock.Mock(
@@ -678,36 +729,49 @@ class Terminate(unittest.TestCase):
     def test_already_exited_is_confirmed(self):
         proc = _FakeProcess(exit_code=0)
         proc.returncode = 0
-        worker = VibeWorker("/tmp/repo", "owner/repo", sleep=lambda _: None,
-                            clock=lambda: 1000.0)
+        worker = VibeWorker(
+            "/tmp/repo", "owner/repo", sleep=lambda _: None, clock=lambda: 1000.0
+        )
         ctx = _ctx()
         worker._live[ctx.attempt_id] = {"process": proc}
         from factory_kit.execution.worker import SessionHandle
+
         handle = SessionHandle(
-            session_id=ctx.session_id, attempt_id=ctx.attempt_id,
-            role="implementation", started_epoch=0.0, runtime_ref="12345",
+            session_id=ctx.session_id,
+            attempt_id=ctx.attempt_id,
+            role="implementation",
+            started_epoch=0.0,
+            runtime_ref="12345",
         )
         self.assertEqual(worker.terminate(handle), "confirmed")
 
     def test_no_process_is_uncertain(self):
         worker = VibeWorker("/tmp/repo", "owner/repo")
         from factory_kit.execution.worker import SessionHandle
+
         handle = SessionHandle(
-            session_id="s", attempt_id="nonexistent",
-            role="implementation", started_epoch=0.0,
+            session_id="s",
+            attempt_id="nonexistent",
+            role="implementation",
+            started_epoch=0.0,
         )
         self.assertEqual(worker.terminate(handle), "uncertain")
 
     def test_sigterm_fences_running_process(self):
         proc = _FakeProcess(exit_code=0)
-        worker = VibeWorker("/tmp/repo", "owner/repo", sleep=lambda _: None,
-                            clock=lambda: 1000.0)
+        worker = VibeWorker(
+            "/tmp/repo", "owner/repo", sleep=lambda _: None, clock=lambda: 1000.0
+        )
         ctx = _ctx()
         worker._live[ctx.attempt_id] = {"process": proc}
         from factory_kit.execution.worker import SessionHandle
+
         handle = SessionHandle(
-            session_id=ctx.session_id, attempt_id=ctx.attempt_id,
-            role="implementation", started_epoch=0.0, runtime_ref="12345",
+            session_id=ctx.session_id,
+            attempt_id=ctx.attempt_id,
+            role="implementation",
+            started_epoch=0.0,
+            runtime_ref="12345",
         )
         result = worker.terminate(handle)
         self.assertEqual(result, "confirmed")
@@ -774,8 +838,7 @@ class ResultForRestart(unittest.TestCase):
         )
         ctx = _ctx(role="review")
         worker1 = _vibe_worker(results_dir)
-        _collect_attempt(worker1, results_dir, ctx, stdout_text=stdout,
-                         role="review")
+        _collect_attempt(worker1, results_dir, ctx, stdout_text=stdout, role="review")
         worker2 = _vibe_worker(results_dir)
         info = worker2.result_for(ctx.attempt_id)
         self.assertIsNotNone(info)
@@ -826,35 +889,74 @@ class ResultForRestart(unittest.TestCase):
         # result not a dict
         cases.append({**base, "record": {**base["record"], "result": "nope"}})
         # verdict missing
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"detail": "fixed"}}})
+        cases.append(
+            {**base, "record": {**base["record"], "result": {"detail": "fixed"}}}
+        )
         # verdict wrong type
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": 1, "detail": "x"}}})
+        cases.append(
+            {
+                **base,
+                "record": {**base["record"], "result": {"verdict": 1, "detail": "x"}},
+            }
+        )
         # active_seconds wrong type
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": "completed",
-                                                    "detail": "x",
-                                                    "active_seconds": "fast"}}})
+        cases.append(
+            {
+                **base,
+                "record": {
+                    **base["record"],
+                    "result": {
+                        "verdict": "completed",
+                        "detail": "x",
+                        "active_seconds": "fast",
+                    },
+                },
+            }
+        )
         # usage wrong type
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": "completed",
-                                                    "detail": "x",
-                                                    "usage": "many"}}})
+        cases.append(
+            {
+                **base,
+                "record": {
+                    **base["record"],
+                    "result": {"verdict": "completed", "detail": "x", "usage": "many"},
+                },
+            }
+        )
         # detail wrong type
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": "completed",
-                                                    "detail": 5}}})
+        cases.append(
+            {
+                **base,
+                "record": {
+                    **base["record"],
+                    "result": {"verdict": "completed", "detail": 5},
+                },
+            }
+        )
         # result metadata wrong type
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": "completed",
-                                                    "detail": "x",
-                                                    "metadata": "x"}}})
+        cases.append(
+            {
+                **base,
+                "record": {
+                    **base["record"],
+                    "result": {"verdict": "completed", "detail": "x", "metadata": "x"},
+                },
+            }
+        )
         # active_seconds bool is not a number
-        cases.append({**base, "record": {**base["record"],
-                                         "result": {"verdict": "completed",
-                                                    "detail": "x",
-                                                    "active_seconds": True}}})
+        cases.append(
+            {
+                **base,
+                "record": {
+                    **base["record"],
+                    "result": {
+                        "verdict": "completed",
+                        "detail": "x",
+                        "active_seconds": True,
+                    },
+                },
+            }
+        )
         # top level not a dict
         cases.append(["not", "a", "dict"])
         for payload in cases:
@@ -869,18 +971,22 @@ class ResultForRestart(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         results_dir = os.path.join(tmp.name, "exports")
-        self._write_result_json(results_dir, "task-1-a01", {
-            "version": 1,
-            "attempt_id": "task-1-a01",
-            "record": {
-                "status": "exited",
-                "summary": "fixed",
-                "metadata": "not-a-dict",
-                "observed_head": 123,
-                "role": 5,
-                "result": {"verdict": "completed", "detail": "fixed"},
+        self._write_result_json(
+            results_dir,
+            "task-1-a01",
+            {
+                "version": 1,
+                "attempt_id": "task-1-a01",
+                "record": {
+                    "status": "exited",
+                    "summary": "fixed",
+                    "metadata": "not-a-dict",
+                    "observed_head": 123,
+                    "role": 5,
+                    "result": {"verdict": "completed", "detail": "fixed"},
+                },
             },
-        })
+        )
         worker = _vibe_worker(results_dir)
         info = worker.result_for("task-1-a01")
         self.assertIsNotNone(info)
@@ -903,15 +1009,18 @@ class ResultForRestart(unittest.TestCase):
         def plant(directory, attempt_id):
             os.makedirs(directory, exist_ok=True)
             with open(os.path.join(directory, "result.json"), "w") as fh:
-                json.dump({
-                    "version": 1,
-                    "attempt_id": attempt_id,
-                    "record": {
-                        "status": "exited",
-                        "role": "implementation",
-                        "result": {"verdict": "completed", "detail": "x"},
+                json.dump(
+                    {
+                        "version": 1,
+                        "attempt_id": attempt_id,
+                        "record": {
+                            "status": "exited",
+                            "role": "implementation",
+                            "result": {"verdict": "completed", "detail": "x"},
+                        },
                     },
-                }, fh)
+                    fh,
+                )
 
         # A valid payload outside the root, where "../escape" would read.
         plant(os.path.join(tmp.name, "escape"), "../escape")
@@ -920,10 +1029,20 @@ class ResultForRestart(unittest.TestCase):
         # A valid payload behind a symlink that escapes the root.
         plant(os.path.join(tmp.name, "elsewhere"), "link")
         os.makedirs(os.path.abspath(results_dir), exist_ok=True)
-        os.symlink(os.path.join(tmp.name, "elsewhere"),
-                   os.path.join(os.path.abspath(results_dir), "link"))
-        for attempt_id in ("../escape", "a/b", "/absolute", "", ".", "..",
-                           "..\\escape", "link"):
+        os.symlink(
+            os.path.join(tmp.name, "elsewhere"),
+            os.path.join(os.path.abspath(results_dir), "link"),
+        )
+        for attempt_id in (
+            "../escape",
+            "a/b",
+            "/absolute",
+            "",
+            ".",
+            "..",
+            "..\\escape",
+            "link",
+        ):
             with self.subTest(attempt_id=attempt_id):
                 self.assertIsNone(worker.result_for(attempt_id))
 
@@ -968,7 +1087,10 @@ class ResultPersist(unittest.TestCase):
         worker = _vibe_worker(results_dir)
         with mock.patch("factory_kit.execution.vibe.atomic_json") as spy:
             result = _collect_attempt(
-                worker, results_dir, ctx, stdout_text=self._stdout(),
+                worker,
+                results_dir,
+                ctx,
+                stdout_text=self._stdout(),
                 seed_output_dir=False,
             )
         # The collect succeeded, the persist was skipped, and the cache
@@ -986,7 +1108,10 @@ class ResultPersist(unittest.TestCase):
         worker = _vibe_worker(results_dir)
         output_dir = os.path.join(os.path.abspath(results_dir), "attempt")
         _collect_attempt(
-            worker, results_dir, ctx, stdout_text=self._stdout(),
+            worker,
+            results_dir,
+            ctx,
+            stdout_text=self._stdout(),
             output_dir=output_dir,
         )
         self.assertIsNotNone(worker.result_for("../evil"))
@@ -1003,10 +1128,14 @@ class ResultPersist(unittest.TestCase):
         messages = []
         ctx = _ctx()
         worker = _vibe_worker(results_dir, log=messages.append)
-        with mock.patch("factory_kit.execution.vibe.atomic_json",
-                        side_effect=OSError("disk full")):
+        with mock.patch(
+            "factory_kit.execution.vibe.atomic_json", side_effect=OSError("disk full")
+        ):
             result = _collect_attempt(
-                worker, results_dir, ctx, stdout_text=self._stdout(),
+                worker,
+                results_dir,
+                ctx,
+                stdout_text=self._stdout(),
             )
         # The collect result is unaffected — the cache is the primary path.
         self.assertEqual(result.verdict, "completed")

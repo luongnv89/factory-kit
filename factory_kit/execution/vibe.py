@@ -114,7 +114,11 @@ def _default_runner(argv, env=None, timeout=None, cwd=None):
 def _default_popen(argv, *, cwd=None, stdout=None, stderr=None, env=None):
     """The real Popen seam for the long-running worker process."""
     return subprocess.Popen(
-        argv, cwd=cwd, stdout=stdout, stderr=stderr, env=env,
+        argv,
+        cwd=cwd,
+        stdout=stdout,
+        stderr=stderr,
+        env=env,
         text=True,
     )
 
@@ -142,11 +146,11 @@ def parse_result_block(text):
         raise WorkerError("result-block-missing")
     if len(begins) > 1:
         raise WorkerError("result-block-duplicate")
-    segment = text[begins[0]:]
+    segment = text[begins[0] :]
     end_idx = segment.find(RESULT_END)
     if end_idx < 0:
         raise WorkerError("result-block-unterminated")
-    payload = segment[len(RESULT_BEGIN):end_idx].strip()
+    payload = segment[len(RESULT_BEGIN) : end_idx].strip()
     data = _parse_json_with_closer_repair(payload)
     if not isinstance(data, dict):
         raise WorkerError("result-block-not-an-object")
@@ -161,7 +165,7 @@ def parse_result_block(text):
         summary = ""
     # Everything before the begin marker is the worker's narrative
     # summary — truncated so a runaway log cannot flood the record.
-    narrative = text[:begins[0]].strip()
+    narrative = text[: begins[0]].strip()
     if not summary:
         summary = narrative[-400:] if narrative else ""
     return verdict, metadata, summary
@@ -488,8 +492,8 @@ class VibeWorker(WorkerPort):
                     '"risks": ["<risk>", ...]}}'
                 ),
                 extra=(
-                    "- Set verdict to \"completed\" when the plan is "
-                    "ready, \"blocked\" when you cannot plan the issue. "
+                    '- Set verdict to "completed" when the plan is '
+                    'ready, "blocked" when you cannot plan the issue. '
                     f"Task ids are T1, T2, …; criteria are the issue's "
                     f"acceptance-criterion ids. At most "
                     f"{_plan.MAX_FILES} files, {_plan.MAX_TASKS} tasks, "
@@ -553,9 +557,9 @@ class VibeWorker(WorkerPort):
                     f'"failed", "changed_files": [...]{dispositions}}}'
                 ),
                 extra=(
-                    "- Set verdict to \"completed\" when the change is "
-                    "committed and acceptance passes, \"failed\" when "
-                    "acceptance fails, \"blocked\" when you cannot "
+                    '- Set verdict to "completed" when the change is '
+                    'committed and acceptance passes, "failed" when '
+                    'acceptance fails, "blocked" when you cannot '
                     "proceed.\n"
                 ),
             )
@@ -642,11 +646,11 @@ class VibeWorker(WorkerPort):
                 if ctx.findings
                 else ""
             )
-            + f"- Report each finding as {{\"id\": \"F1\", "
-            f"\"severity\": {_shape(_findings.SEVERITIES)}, \"category\": "
-            f"{_shape(_findings.CATEGORIES)}, \"path\": \"<repo-relative "
-            f"path>\", \"line\": <number or null>, \"evidence\": \"<one "
-            f"line>\"}}: at most {_findings.MAX_FINDINGS} findings, "
+            + f'- Report each finding as {{"id": "F1", '
+            f'"severity": {_shape(_findings.SEVERITIES)}, "category": '
+            f'{_shape(_findings.CATEGORIES)}, "path": "<repo-relative '
+            f'path>", "line": <number or null>, "evidence": "<one '
+            f'line>"}}: at most {_findings.MAX_FINDINGS} findings, '
             f"each text at most {_plan.MAX_TEXT_CHARS} characters. "
             f"changes-requested needs at least one open finding.\n"
             + self._result_instructions(
@@ -655,12 +659,12 @@ class VibeWorker(WorkerPort):
                     '{"verdict": "approved"|"changes-requested"|"rejected", '
                     '"reviewed_sha": "<git rev-parse HEAD>", "findings": '
                     '["<id>: <one line>", …], "structured_findings": '
-                    "[<finding>, …], \"resolved_findings\": [\"<id>\", …]}"
+                    '[<finding>, …], "resolved_findings": ["<id>", …]}'
                 ),
                 extra=(
                     "- Set the top-level verdict to the same review "
-                    "verdict: \"approved\", \"changes-requested\" or "
-                    "\"rejected\".\n"
+                    'verdict: "approved", "changes-requested" or '
+                    '"rejected".\n'
                 ),
             )
         )
@@ -681,7 +685,7 @@ class VibeWorker(WorkerPort):
                 rng,
                 check=False,
             )
-        except (WorkerError, UnicodeDecodeError):
+        except WorkerError, UnicodeDecodeError:
             return None
         return [name for name in out.split("\0") if name]
 
@@ -752,13 +756,19 @@ class VibeWorker(WorkerPort):
         max_turns = int((ctx.limits or {}).get("active_worker_minutes", 60)) * 4
         argv = [
             self.vibe_bin,
-            "--prompt-file", prompt_path,
-            "--output", "text",
-            "--output-dir", output_dir,
-            "--workdir", os.path.abspath(ctx.workspace),
+            "--prompt-file",
+            prompt_path,
+            "--output",
+            "text",
+            "--output-dir",
+            output_dir,
+            "--workdir",
+            os.path.abspath(ctx.workspace),
             "--auto-approve",
-            "--max-turns", str(max_turns),
-            "--time-limit", str(runtime_minutes * 60),
+            "--max-turns",
+            str(max_turns),
+            "--time-limit",
+            str(runtime_minutes * 60),
         ]
         argv += self._model_flags(ctx)
         stdout_fh = stderr_fh = None
@@ -807,7 +817,7 @@ class VibeWorker(WorkerPort):
         try:
             with open(path) as fh:
                 data = json.load(fh)
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
         return data if isinstance(data, dict) else None
 
@@ -861,8 +871,10 @@ class VibeWorker(WorkerPort):
             if self._clock() > deadline:
                 self.terminate(handle)
                 return self._remember(
-                    ctx, handle,
-                    verdict="failed", detail="runtime-timeout",
+                    ctx,
+                    handle,
+                    verdict="failed",
+                    detail="runtime-timeout",
                 )
             self._sleep(self.poll_interval_s)
         export = self._read_export(output_dir)
@@ -876,7 +888,9 @@ class VibeWorker(WorkerPort):
             verdict, metadata, summary = parse_result_block(stdout_text)
         except WorkerError as exc:
             return self._remember(
-                ctx, handle, verdict="failed",
+                ctx,
+                handle,
+                verdict="failed",
                 detail=f"result-parse:{exc}"[:400],
             )
         # Map the worker-reported verdict through the same role rules
@@ -896,7 +910,8 @@ class VibeWorker(WorkerPort):
         if ctx is not None:
             active = self._clock() - live.get("started_epoch", self._clock())
         return self._remember(
-            ctx, handle,
+            ctx,
+            handle,
             verdict=mapped,
             detail=detail or summary,
             active_seconds=active,
@@ -910,7 +925,9 @@ class VibeWorker(WorkerPort):
         report a verdict in metadata — a missing one is a failure (the
         lane never guesses approval)."""
         if role == "review":
-            meta_verdict = (metadata or {}).get("verdict") if isinstance(metadata, dict) else None
+            meta_verdict = (
+                (metadata or {}).get("verdict") if isinstance(metadata, dict) else None
+            )
             if meta_verdict in ("approved", "changes-requested", "rejected"):
                 return meta_verdict, str(summary or meta_verdict)[:400]
             # Fall back to the top-level verdict when it is a valid
@@ -1090,7 +1107,7 @@ class VibeWorker(WorkerPort):
             pass
         try:
             proc.wait(timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
+        except OSError, subprocess.TimeoutExpired:
             return "uncertain"
         return "confirmed" if proc.poll() is not None else "uncertain"
 
@@ -1130,7 +1147,7 @@ def _vibe_version(vibe_bin):
         proc = subprocess.run(
             [vibe_bin, "--version"], capture_output=True, text=True, timeout=30
         )
-    except (OSError, subprocess.TimeoutExpired):
+    except OSError, subprocess.TimeoutExpired:
         return None
     if proc.returncode != 0:
         return None
