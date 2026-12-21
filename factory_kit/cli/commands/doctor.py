@@ -47,14 +47,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TypedDict
 
+from factory_kit import PYTHON_MIN_VERSION
+
 from .. import style
 from ..exitcodes import ExitCode
 from ..options import MANIFEST, Options
 
 __all__ = ["cmd_doctor", "register"]
-
-#: The oldest Python factory-kit runs on.
-PYTHON_MIN_VERSION = (3, 14)
 
 #: Write and search: what creating a file in a directory needs.
 _WRITABLE = os.W_OK | os.X_OK

@@ -140,6 +140,11 @@ went wrong and how to fix it.
 `--help` and `--version` exit 0. The names are
 `factory_kit.cli.exitcodes.ExitCode`.
 
+On a Python older than 3.14, anything that imports `factory_kit` exits 2
+before it reads the command line, `--help` and `--version` included, and
+so do [the old entry points](#the-old-entry-points). The one line on
+stderr names the Python it needs and the one it found.
+
 ## Errors on stderr
 
 An exit of 3, 4 or 130 prints an `error:` line on stderr, and for 3
