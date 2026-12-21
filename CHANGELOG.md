@@ -68,6 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Vibe adapter's `result_for` re-reads a collected attempt's result
+  after a driver restart: `collect` persists the attempt record to
+  `<results_dir>/<attempt_id>/result.json` and a cache miss reads it back
+  fail-closed, so the driver's post-lane stages no longer lose the review
+  verdict across a restart (#250).
 - The `debug-statements` pre-commit hook is pinned to `language_version:
   python3.14`: the default Python 3.12 cannot parse the codebase's PEP 758
   parenthesis-free `except` syntax, so the hook failed on every commit (#251).

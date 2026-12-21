@@ -71,6 +71,47 @@ def _ctx(**overrides):
     return DispatchContext(**base)
 
 
+def _vibe_worker(results_dir, **kwargs):
+    """A VibeWorker over a per-test results root, fake clock and sleep."""
+    return VibeWorker("/tmp/repo", "owner/repo", sleep=lambda _: None,
+                      clock=lambda: 1000.0, results_dir=results_dir, **kwargs)
+
+
+def _collect_attempt(worker, results_dir, ctx, *, stdout_text,
+                     role="implementation", output_dir=None,
+                     seed_output_dir=True):
+    """Seed one finished attempt on ``worker`` and collect it (#250)."""
+    if output_dir is None:
+        output_dir = os.path.join(os.path.abspath(results_dir), ctx.attempt_id)
+    os.makedirs(output_dir, exist_ok=True)
+    stdout_path = os.path.join(output_dir, "stdout.log")
+    with open(stdout_path, "w") as fh:
+        fh.write(stdout_text)
+    live = {
+        "ctx": ctx,
+        "process": _FakeProcess(exit_code=0),
+        "branch": "fk/issue-42-g1",
+        "stdout_path": stdout_path,
+        "started_epoch": 900.0,
+    }
+    if seed_output_dir:
+        live["output_dir"] = output_dir
+    worker._live[ctx.attempt_id] = live
+    from factory_kit.execution.worker import SessionHandle
+    handle = SessionHandle(
+        session_id=ctx.session_id,
+        attempt_id=ctx.attempt_id,
+        role=role,
+        started_epoch=900.0,
+        runtime_ref="12345",
+    )
+    # _remember reads the worktree head — stub it
+    worker._for_context = lambda c: mock.Mock(
+        prepare=lambda create=False: mock.Mock(head="abc123")
+    )
+    return worker.collect(handle)
+
+
 class ParseResultBlock(unittest.TestCase):
     """The closed result-block parser — fail-closed on every bad shape."""
 
@@ -684,6 +725,293 @@ class ResultFor(unittest.TestCase):
     def test_unknown_attempt(self):
         worker = VibeWorker("/tmp/repo", "owner/repo")
         self.assertIsNone(worker.result_for("nonexistent"))
+
+
+class ResultForRestart(unittest.TestCase):
+    """#250: after a driver restart, result_for re-reads the persisted
+    result of a previously collected attempt from the attempt's output
+    directory (``<results_dir>/<attempt_id>/result.json``)."""
+
+    def test_restart_rereads_persisted_result(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        stdout = (
+            "Implemented the fix.\n"
+            f"{RESULT_BEGIN}\n"
+            '{"verdict": "completed", "summary": "fixed — café \\"quoted\\"", '
+            '"metadata": {"head_sha": "abc123"}}\n'
+            f"{RESULT_END}"
+        )
+        ctx = _ctx()
+        worker1 = _vibe_worker(results_dir)
+        _collect_attempt(worker1, results_dir, ctx, stdout_text=stdout)
+        # The collecting worker still answers from its cache.
+        self.assertIsNotNone(worker1.result_for(ctx.attempt_id))
+        # A fresh worker over the same results_dir — a driver restart —
+        # re-reads the persisted result.
+        worker2 = _vibe_worker(results_dir)
+        info = worker2.result_for(ctx.attempt_id)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["result"].verdict, "completed")
+        self.assertEqual(info["result"].detail, 'fixed — café "quoted"')
+        self.assertEqual(info["observed_head"], "abc123")
+        self.assertEqual(info["role"], "implementation")
+        self.assertEqual(info["status"], "exited")
+
+    def test_restart_rereads_review_verdict(self):
+        """The issue's scenario: the post-lane review record re-reads
+        the review verdict after a restart."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        stdout = (
+            f"{RESULT_BEGIN}\n"
+            '{"verdict": "approved", "summary": "LGTM", '
+            '"metadata": {"verdict": "approved", "reviewed_sha": "abc123", '
+            '"findings": [], "structured_findings": [], "resolved_findings": []}}\n'
+            f"{RESULT_END}"
+        )
+        ctx = _ctx(role="review")
+        worker1 = _vibe_worker(results_dir)
+        _collect_attempt(worker1, results_dir, ctx, stdout_text=stdout,
+                         role="review")
+        worker2 = _vibe_worker(results_dir)
+        info = worker2.result_for(ctx.attempt_id)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["result"].verdict, "approved")
+        self.assertEqual(info["role"], "review")
+        self.assertEqual(info["metadata"]["reviewed_sha"], "abc123")
+        self.assertEqual(info["result"].metadata["verdict"], "approved")
+
+    def _write_result_json(self, results_dir, attempt_id, payload):
+        output_dir = os.path.join(os.path.abspath(results_dir), attempt_id)
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, "result.json")
+        with open(path, "w") as fh:
+            if isinstance(payload, str):
+                fh.write(payload)
+            else:
+                json.dump(payload, fh)
+        return path
+
+    def test_malformed_result_json_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        self._write_result_json(results_dir, "task-1-a01", "{not json")
+        worker = _vibe_worker(results_dir)
+        self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_wrong_shape_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        base = {
+            "version": 1,
+            "attempt_id": "task-1-a01",
+            "record": {
+                "status": "exited",
+                "role": "implementation",
+                "result": {"verdict": "completed", "detail": "fixed"},
+            },
+        }
+        cases = []
+        # version mismatch
+        cases.append({**base, "version": 2})
+        # attempt_id mismatch
+        cases.append({**base, "attempt_id": "task-1-a02"})
+        # record not a dict
+        cases.append({**base, "record": "nope"})
+        # result not a dict
+        cases.append({**base, "record": {**base["record"], "result": "nope"}})
+        # verdict missing
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"detail": "fixed"}}})
+        # verdict wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": 1, "detail": "x"}}})
+        # active_seconds wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "active_seconds": "fast"}}})
+        # usage wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "usage": "many"}}})
+        # detail wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": 5}}})
+        # result metadata wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "metadata": "x"}}})
+        # active_seconds bool is not a number
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "active_seconds": True}}})
+        # top level not a dict
+        cases.append(["not", "a", "dict"])
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self._write_result_json(results_dir, "task-1-a01", payload)
+                worker = _vibe_worker(results_dir)
+                self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_record_field_coercion(self):
+        """A valid result with wrongly typed record-level fields still
+        re-reads — those fields coerce to None, never crash the read."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        self._write_result_json(results_dir, "task-1-a01", {
+            "version": 1,
+            "attempt_id": "task-1-a01",
+            "record": {
+                "status": "exited",
+                "summary": "fixed",
+                "metadata": "not-a-dict",
+                "observed_head": 123,
+                "role": 5,
+                "result": {"verdict": "completed", "detail": "fixed"},
+            },
+        })
+        worker = _vibe_worker(results_dir)
+        info = worker.result_for("task-1-a01")
+        self.assertIsNotNone(info)
+        self.assertIsNone(info["metadata"])
+        self.assertIsNone(info["observed_head"])
+        self.assertIsNone(info["role"])
+        self.assertEqual(info["result"].verdict, "completed")
+        self.assertIsNone(info["result"].active_seconds)
+
+    def test_unsafe_attempt_id_returns_none(self):
+        """S7: the attempt id is joined onto the results root — any
+        id that is not a single safe segment is refused, even when a
+        valid payload sits exactly where the unguarded join would
+        read it (the guards are load-bearing, not decoration)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        worker = _vibe_worker(results_dir)
+
+        def plant(directory, attempt_id):
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, "result.json"), "w") as fh:
+                json.dump({
+                    "version": 1,
+                    "attempt_id": attempt_id,
+                    "record": {
+                        "status": "exited",
+                        "role": "implementation",
+                        "result": {"verdict": "completed", "detail": "x"},
+                    },
+                }, fh)
+
+        # A valid payload outside the root, where "../escape" would read.
+        plant(os.path.join(tmp.name, "escape"), "../escape")
+        # A valid payload under a nested separator id inside the root.
+        plant(os.path.join(os.path.abspath(results_dir), "a", "b"), "a/b")
+        # A valid payload behind a symlink that escapes the root.
+        plant(os.path.join(tmp.name, "elsewhere"), "link")
+        os.makedirs(os.path.abspath(results_dir), exist_ok=True)
+        os.symlink(os.path.join(tmp.name, "elsewhere"),
+                   os.path.join(os.path.abspath(results_dir), "link"))
+        for attempt_id in ("../escape", "a/b", "/absolute", "", ".", "..",
+                           "..\\escape", "link"):
+            with self.subTest(attempt_id=attempt_id):
+                self.assertIsNone(worker.result_for(attempt_id))
+
+    def test_no_results_dir_returns_none(self):
+        """Without a configured results root the output directory is
+        not derivable from the attempt id — fail-closed None."""
+        worker = VibeWorker("/tmp/repo", "owner/repo")
+        self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_unknown_attempt_with_results_dir_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        worker = _vibe_worker(results_dir)
+        self.assertIsNone(worker.result_for("task-1-a99"))
+
+
+class ResultPersist(unittest.TestCase):
+    """The collect-time persist is best-effort: every skip or failure
+    path leaves the in-memory result intact (#250)."""
+
+    def _stdout(self):
+        return (
+            f"{RESULT_BEGIN}\n"
+            '{"verdict": "completed", "summary": "fixed", '
+            '"metadata": {"head_sha": "abc123"}}\n'
+            f"{RESULT_END}"
+        )
+
+    def _result_json_paths(self, root):
+        found = []
+        for dirpath, _dirnames, filenames in os.walk(root):
+            if "result.json" in filenames:
+                found.append(os.path.join(dirpath, "result.json"))
+        return found
+
+    def test_no_output_dir_skips_persist(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        ctx = _ctx()
+        worker = _vibe_worker(results_dir)
+        with mock.patch("factory_kit.execution.vibe.atomic_json") as spy:
+            result = _collect_attempt(
+                worker, results_dir, ctx, stdout_text=self._stdout(),
+                seed_output_dir=False,
+            )
+        # The collect succeeded, the persist was skipped, and the cache
+        # still answers.
+        self.assertEqual(result.verdict, "completed")
+        spy.assert_not_called()
+        self.assertIsNotNone(worker.result_for(ctx.attempt_id))
+        self.assertEqual(self._result_json_paths(tmp.name), [])
+
+    def test_unsafe_attempt_id_skips_persist(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        ctx = _ctx(attempt_id="../evil")
+        worker = _vibe_worker(results_dir)
+        output_dir = os.path.join(os.path.abspath(results_dir), "attempt")
+        _collect_attempt(
+            worker, results_dir, ctx, stdout_text=self._stdout(),
+            output_dir=output_dir,
+        )
+        self.assertIsNotNone(worker.result_for("../evil"))
+        # The persist guard refused the unsafe id: no result.json written.
+        self.assertEqual(self._result_json_paths(tmp.name), [])
+        # The read side refuses the same id.
+        fresh = _vibe_worker(results_dir)
+        self.assertIsNone(fresh.result_for("../evil"))
+
+    def test_persist_failure_is_best_effort(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        messages = []
+        ctx = _ctx()
+        worker = _vibe_worker(results_dir, log=messages.append)
+        with mock.patch("factory_kit.execution.vibe.atomic_json",
+                        side_effect=OSError("disk full")):
+            result = _collect_attempt(
+                worker, results_dir, ctx, stdout_text=self._stdout(),
+            )
+        # The collect result is unaffected — the cache is the primary path.
+        self.assertEqual(result.verdict, "completed")
+        self.assertIsNotNone(worker.result_for(ctx.attempt_id))
+        self.assertTrue(any("result persist failed" in m for m in messages))
 
 
 if __name__ == "__main__":
