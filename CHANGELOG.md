@@ -68,6 +68,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Vibe runtime adapter's comments and docstrings cite the issue that
+  tracks the adapter (#248), not the debug-statements pre-commit hook issue
+  (#251) they referenced before (#254, #255).
 - The Vibe adapter's `result_for` re-reads a collected attempt's result
   after a driver restart: `collect` persists the attempt record to
   `<results_dir>/<attempt_id>/result.json` and a cache miss reads it back
