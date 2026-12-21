@@ -19,7 +19,8 @@ instructions in this prompt and a factory-kit source or installation already
 trusted on this machine. Use Git only: create no account, make no network or
 hosted-service call, write no manifest, database or project file yourself,
 and enable no execution. Use an installed factorykit command you already
-trust; if none exists, use `python3 -P -m factory_kit` with `PYTHONPATH`
+trust; if none exists, use `python3 -P -m factory_kit` (Python 3.14 or
+later; use `python3.14` if `python3` is older) with `PYTHONPATH`
 pointed at a trusted local factory-kit source checkout outside the target
 project. In both commands substitute that trusted launcher for `factorykit`
 if needed. Run `factorykit init --local --repo <project>` (adding `--profile`
@@ -162,12 +163,14 @@ nor grants release readiness.
    re-check readiness. Do not move the state directory as part of the upgrade.
 
 4. **Harness admission stays closed.** The live driver accepts only
-   `hermes-kanban`: unsupported selections refuse before any Hermes probe
-   (`factory_kit/run/cli.py:313-320`), and the composed live registry only
-   registers that adapter (`factory_kit/run/cli.py:377-388`). Read
+   `hermes-kanban` and, since #248, `vibe`: unsupported selections refuse
+   before any adapter probe (`factory_kit/run/cli.py:329-336`), and the
+   composed live registry registers only the `runtime.name` adapter
+   (`factory_kit/run/cli.py:405-424`). Read
    [harness-selection.md](harness-selection.md) and
    [../adapters/harness-matrix.md](../adapters/harness-matrix.md) together:
-   Hermes is the supported lane, Pi is experimental offline evaluation only,
+   Hermes and the Mistral Vibe CLI are the supported lanes (the matrix's
+   Vibe row predates #248), Pi is experimental offline evaluation only,
    Codex is deferred, and the other rows are unsupported. Remote execution requires trusted
    constructor consent for the exact `(role, registration)` pair. YAML cannot grant it, and consent alone does
    not admit an adapter
@@ -287,8 +290,11 @@ setup subcommands.
 ## Step 1 — Install the kit
 
 You need git, the GitHub CLI logged in (`gh auth status`), Python 3.14
-or later and Hermes 0.21.5 or later. Report a missing tool and stop;
-install Hermes only if the operator asks.
+or later and Hermes 0.21.5 or later, which runs the Step 8 `hermes cron`
+driver and the default `hermes-kanban` workers. If the operator picks the
+Vibe runtime in Step 3b, you also need the Mistral Vibe CLI 3.2.0 or
+later. Report a missing tool and stop; install Hermes or Vibe only if the
+operator asks.
 
 If `$KIT/.git` exists, a cron job on this host may run from that
 checkout: keep it at the version it has (`git -C "$KIT" describe --tags`),
@@ -412,13 +418,22 @@ read goes to the operator as a question.
 | `identity.repo_id` | `gh api repos/<owner>/<name> --jq .node_id` (an `R_…` node ID) |
 | `identity.owner`, `identity.name`, `registration.owner` | `gh repo view --json nameWithOwner --jq .nameWithOwner`; keep it as `REPO_NAME`, the skill's `--repo-name` value |
 | `authorization.github_actors` | the operator's GitHub login; `gh api user --jq .login` is a suggestion, not a decision |
-| `runtime.name` | run `factorykit discover-harnesses`: it lists the harness runtimes found on the machine and proposes a `runtime.name` built only from those discovered |
-| `runtime.roles.*.model` | ask the operator; the tested model is in [support-matrix.md](support-matrix.md#tested-pin-set) |
-| `runtime.roles.*.harness` | normally absent; see [harness-selection.md](harness-selection.md) |
+| `runtime.name` | run `"$FK" discover-harnesses` (read-only): it lists the harness runtimes found on the machine and proposes a `runtime.name` built only from those discovered. Exit 1 means no usable harness: report it and stop. When both `hermes-kanban` and `vibe` are usable it proposes `hermes-kanban`; ask the operator which to use |
+| `runtime.roles.*.model` | ask the operator; the tested model is in [support-matrix.md](support-matrix.md#tested-pin-set). Under `vibe` it is a Vibe model alias or id; Vibe resolves the provider and its credentials from its own configuration |
+| `runtime.roles.*.harness` | normally absent; see [harness-selection.md](harness-selection.md). The live driver composes only the `runtime.name` adapter, so any other value refuses with `unsupported-harness` |
 | `skills.approved` | the template's pins, which match the support matrix; readiness compares them with the host |
 | `verification.acceptance_commands` | the command the CI job runs; else the README, `package.json` scripts, `Makefile`, `pyproject.toml`; else propose the stack's default runner (`python3 -m unittest discover -s tests`, `npm test`) and ask |
 | `verification.required_checks.contexts` | the job `name:` values of the CI workflows that run on every pull request, plus `Test guard` (Step 6) and `Gitleaks`, `Semgrep`, `OSV-Scanner` (Step 4) |
 | `endpoint.preview` | `provider: none` unless the operator wants a preview; see [github-pages-preview.md](github-pages-preview.md) |
+
+With `runtime.name: vibe`, also change the candidate's `runtime.tools.allow`
+from `[git, gh, hermes]` to `[git, gh, vibe]`, add no `profile` key to a
+role (Vibe has none, so the driver refuses with `missing-worker-profile`),
+and leave the triage stage off: the Vibe adapter has no triage seam, so an
+enabled triage stage refuses with `unsupported-harness`
+(`test_vibe_runtime_with_triage_stage_enabled_is_refused_at_build`).
+Readiness then checks the `vibe` binary and version instead of Hermes, and
+skips the Hermes skill-pin check.
 
 Run the test command once locally and report whether it passes. A
 failing suite is the operator's to fix before any work is dispatched.
@@ -468,7 +483,7 @@ Edit the candidate:
   acts on nothing, and turning it on later is a manifest change through
   the skill's upgrade branch.
 - Keep every other value from the template unless the operator asks
-  otherwise; [the reference manifest](../examples/reference.factory-kit.yml)
+  otherwise or Step 3b's Vibe note applies; [the reference manifest](../examples/reference.factory-kit.yml)
   explains each field.
 
 Now follow the skill, `$KIT/skills/factory-setup/SKILL.md`, from "Repo
@@ -647,7 +662,9 @@ hermes cron create 'every 1m' --name factory-kit-tick \
 it the tick reads the profile's state, finds no registration and refuses
 with `registration-not-enabled`. Size `cron.script_timeout_seconds` as
 the operations recipe says, and add the preview CLI's folder to
-`FACTORY_KIT_PATH` when the manifest declares a preview.
+`FACTORY_KIT_PATH` when the manifest declares a preview. Under
+`runtime.name: vibe`, add `$(dirname "$(command -v vibe)")` too: without
+`vibe` on that PATH the dispatch gate blocks with `missing-tool`.
 
 ### First issue
 

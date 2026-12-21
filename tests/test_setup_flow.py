@@ -104,7 +104,7 @@ class FullFlowTests(unittest.TestCase):
         self.assertTrue(record["readiness"]["setup_enabled"])
         self.assertEqual(record["supported_versions"][0],
                          "factory-kit/0.1.0")
-        self.assertEqual(VERSION, "0.2.0b1")
+        self.assertEqual(VERSION, "0.2.0b2")
         self.assertEqual(report["version_set"]["kit"], VERSION)
 
         events = self.store.events("setup_checked")

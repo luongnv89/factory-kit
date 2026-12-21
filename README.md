@@ -17,7 +17,7 @@ Use a virtual environment with Python 3.14 or later, and install the CLI from Py
 pip install factorykit
 ```
 
-0.2.0b1 is a beta and the only release so far, so `pip` picks it without `--pre`. To run the latest `main` instead, install from the checkout:
+Only betas have been released so far, so `pip` picks the newest one without `--pre`. PyPI still serves 0.2.0b1; to run 0.2.0b2 or the latest `main`, install from the checkout:
 
 ```bash
 git clone https://github.com/luongnv89/factory-kit.git && cd factory-kit
@@ -25,9 +25,9 @@ python3 -m pip install .
 factorykit --version
 ```
 
-To run without installing, stay in the checkout and replace `factorykit` with `python3 -m factory_kit`. See the [CLI reference](https://github.com/luongnv89/factory-kit/blob/main/docs/cli.md) for commands, options and exit codes.
+Every `python3` command in this README needs Python 3.14 or later; where `python3` is older, use `python3.14` or the virtual environment's `python`. To run without installing, stay in the checkout and replace `factorykit` with `python3 -m factory_kit`. See the [CLI reference](https://github.com/luongnv89/factory-kit/blob/main/docs/cli.md) for commands, options and exit codes.
 
-The live hosted driver also requires git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later.
+The live hosted driver also requires git, the GitHub CLI and [Hermes](https://github.com/NousResearch/hermes-agent) 0.21.5 or later, which runs the `hermes cron` cadence and the default `hermes-kanban` workers. With `runtime.name: vibe`, the [Mistral Vibe CLI](https://github.com/mistralai/mistral-vibe) 3.2.0 or later runs the workers instead; `factorykit discover-harnesses` shows which of the two this machine has.
 
 ## Quick start
 
@@ -45,12 +45,13 @@ Review `plan.json` before applying it. Exit code `0` means the plan can be appli
 From the project you want to set up, give your coding agent this prompt:
 
 ```text
-Set up this project for factory-kit. Follow
+Set up this project for hosted factory-kit automation. Follow the hosted
+section of
 https://raw.githubusercontent.com/luongnv89/factory-kit/main/docs/recipes/agent-setup.md
 step by step, and stop at every operator stop it lists.
 ```
 
-The [agent setup recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/agent-setup.md) works for a new or an existing project. The agent installs the kit, adds the CI and required checks the project lacks, drafts `.factory-kit.yml` from the project's own facts, runs plan, apply and readiness, and finishes with the `hermes cron` driver. It stops for your decision before anything that publishes or grants authority: creating the repository, accepting the plan, changing branch protection and starting the factory.
+The [agent setup recipe](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/agent-setup.md) works for a new or an existing project. The agent installs the kit, adds the CI and required checks the project lacks, picks a worker runtime the machine has with `factorykit discover-harnesses`, drafts `.factory-kit.yml` from the project's own facts, runs plan, apply and readiness, and finishes with the `hermes cron` driver. It stops for your decision before anything that publishes or grants authority: creating the repository, accepting the plan, changing branch protection and starting the factory.
 
 [Set up a repository](https://github.com/luongnv89/factory-kit/#set-up-a-repository) · [Run the driver](https://github.com/luongnv89/factory-kit/#run-the-driver) · [Configuration](https://github.com/luongnv89/factory-kit/#configuration) · [Beta guide](https://github.com/luongnv89/factory-kit/blob/main/docs/beta-testing.md) · [Changelog](https://github.com/luongnv89/factory-kit/blob/main/CHANGELOG.md)
 
@@ -60,6 +61,8 @@ The [agent setup recipe](https://github.com/luongnv89/factory-kit/blob/main/docs
 - Setup changes nothing in your repository until you accept a reviewed plan; CI stays byte-for-byte.
 - No work starts until readiness passes; each missing prerequisite is a named blocker.
 - See every work item's stage, age, attempts and why it is stuck, with `run status`.
+- Watch the flow in a private loopback dashboard with `factorykit serve`; it is read-only unless you pass `--interactive`.
+- Run the workers on Hermes Kanban or the Mistral Vibe CLI; `factorykit discover-harnesses` shows which ones this machine has.
 - Approval requests reach Telegram (optional) with the PR link, head SHA and approve command.
 - Pull requests that delete tests, add skips or lower assertion counts fail `Test guard`.
 
@@ -77,7 +80,7 @@ graph LR
   H -->|you approve| I["Guarded squash merge"]
 ```
 
-Each `tick` reconciles with GitHub, drives in-flight work forward, and dispatches at most one new issue when nothing is in flight. Hermes Kanban workers run the implementation and review roles with the IDD skills `issue-resolver` and `issue-pr-review`; factory-kit owns intake, publication, approval and merge. A schema-2 manifest can add triage and plan stages and approval gates in its `flow:` group, and [docs/ARCHITECTURE.md](https://github.com/luongnv89/factory-kit/blob/main/docs/ARCHITECTURE.md) maps each package.
+Each `tick` reconciles with GitHub, drives in-flight work forward, and dispatches at most one new issue when nothing is in flight. Hermes Kanban workers (or Mistral Vibe CLI processes, with `runtime.name: vibe`) run the implementation and review roles with the IDD skills `issue-resolver` and `issue-pr-review`; factory-kit owns intake, publication, approval and merge. A schema-2 manifest can add triage and plan stages and approval gates in its `flow:` group, and [docs/ARCHITECTURE.md](https://github.com/luongnv89/factory-kit/blob/main/docs/ARCHITECTURE.md) maps each package.
 
 ## Usage
 
@@ -198,7 +201,7 @@ Each project keeps its settings in `.factory-kit.yml` at its root, which `setup 
 
 Editing a policy field such as `authorization` or `endpoint.merge.approval_channels` moves the policy digest: pending approval requests lapse, and the registration needs `setup upgrade`, `setup migrate` and `setup readiness` again ([what a digest change does](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#flow-gates--approve-reject-and-digest-changes-89)).
 
-State lives in `~/.hermes/factory-kit/` for the default profile (`setup-state.json`, `registrations.json`, `intake.db` and the driver's `run.lock`) and in `~/.hermes/profiles/<profile>/factory-kit/` for a named one. Secrets stay references: `env:` names an environment variable, and Telegram messages go through `hermes send`, so factory-kit never reads the bot token. The cron wrapper reads `FACTORY_KIT_CHECKOUT`, `FACTORY_KIT_REPO` and its optional settings from `~/.hermes/scripts/factory-kit-tick.env` ([settings](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#setup)).
+An existing state store is used in place: `~/.hermes/factory-kit/` for the default profile (`setup-state.json`, `registrations.json`, `intake.db` and the driver's `run.lock`) and `~/.hermes/profiles/<profile>/factory-kit/` for a named one. Without one, each Git checkout gets its own state under `$XDG_STATE_HOME/factory-kit/checkouts/`, and `--state-dir` picks a directory explicitly ([state storage](https://github.com/luongnv89/factory-kit/blob/main/docs/cli.md#state-storage)). Secrets stay references: `env:` names an environment variable, and Telegram messages go through `hermes send`, so factory-kit never reads the bot token. The cron wrapper reads `FACTORY_KIT_CHECKOUT`, `FACTORY_KIT_REPO` and its optional settings from `~/.hermes/scripts/factory-kit-tick.env` ([settings](https://github.com/luongnv89/factory-kit/blob/main/docs/recipes/operations.md#setup)).
 
 ## Installation options
 
@@ -250,7 +253,9 @@ python3 -m factory_kit.setup remove --repo /path/to/project \
 
 **Do I need Telegram?** No. Telegram notices are optional: without an allowlisted chat nothing is sent, and approvals go through the operator CLI or a GitHub PR review.
 
-**Is it ready for production?** No. `0.2.0b1` is a beta that runs one task at a time for one repository per operator host, and the internal v1.0 gate is recorded as no-go pending an owner decision.
+**Do I need Hermes?** Not for local observation: `factorykit init --local` and `factorykit serve` need only Git and Python. The hosted factory runs on the `hermes cron` cadence, and its workers run on Hermes (`runtime.name: hermes-kanban`) or on the Mistral Vibe CLI 3.2.0 or later (`runtime.name: vibe`). `factorykit discover-harnesses` lists the runtimes installed on the machine and proposes one.
+
+**Is it ready for production?** No. `0.2.0b2` is a beta that runs one task at a time for one repository per operator host, and the internal v1.0 gate is recorded as no-go pending an owner decision.
 
 ## Contributing
 
