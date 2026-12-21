@@ -40,6 +40,7 @@ from typing import Literal
 from . import findings as _findings
 from . import plan as _plan
 from .harness import HarnessRegistration
+from .local import atomic_json, read_json, safe_name
 from .worker import (
     SUPPORTED_ROLES,
     DispatchContext,
@@ -192,6 +193,44 @@ def _parse_json_with_closer_repair(payload):
         raise WorkerError(
             f"result-block-invalid-json: {str(first_exc)[:120]}"
         ) from first_exc
+
+
+def _safe_attempt_segment(attempt_id) -> bool:
+    """Whether ``attempt_id`` is a single safe path segment — the
+    persisted-result re-read joins it onto the results root (#250).
+    ``safe_name`` keeps only alphanumerics and ``._-``, so equality
+    refuses separators and traversal sequences; the explicit dot
+    names stay refused because ``safe_name`` allows dots."""
+    text = str(attempt_id)
+    return bool(text) and text not in (".", "..") and safe_name(text) == text
+
+
+def _worker_result_from_json(data):
+    """Rebuild a :class:`WorkerResult` from its persisted JSON shape
+    (#250). Fail-closed: any missing or wrongly typed field returns
+    None — a partial result is never handed to the lane."""
+    if not isinstance(data, dict):
+        return None
+    verdict = data.get("verdict")
+    detail = data.get("detail")
+    if not isinstance(verdict, str) or not isinstance(detail, str):
+        return None
+    active = data.get("active_seconds")
+    if active is not None and not _is_number(active):
+        return None
+    usage = data.get("usage")
+    if usage is not None and not isinstance(usage, dict):
+        return None
+    metadata = data.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return None
+    return WorkerResult(
+        verdict=verdict,
+        detail=detail,
+        active_seconds=float(active) if active is not None else None,
+        usage=usage,
+        metadata=metadata,
+    )
 
 
 class VibeWorker(WorkerPort):
@@ -924,7 +963,7 @@ class VibeWorker(WorkerPort):
             metadata=metadata,
             observed_head=observed_head,
         )
-        self._results[handle.attempt_id] = {
+        record = {
             "vibe_pid": handle.runtime_ref,
             "status": "exited",
             "summary": summary,
@@ -933,17 +972,97 @@ class VibeWorker(WorkerPort):
             "role": handle.role,
             "result": result,
         }
+        self._results[handle.attempt_id] = record
+        self._persist_attempt_result(handle, record)
         return result
 
     def result_for(self, attempt_id):
         """Re-read a finished attempt's result — used by the driver's
         post-lane stages after a restart. Cached when this process
-        collected it; an attempt this process did not collect returns
-        None (no persistent re-read yet — tracked in #250)."""
+        collected it; on a miss the attempt's persisted
+        ``<results_dir>/<attempt_id>/result.json`` is read back
+        (#250). An attempt with no readable persisted record returns
+        None — fail-closed; the driver maps None to waiting."""
         cached = self._results.get(attempt_id)
         if cached is not None:
             return dict(cached)
-        return None
+        return self._read_persisted_result(attempt_id)
+
+    def _persist_attempt_result(self, handle, record):
+        """Write the attempt record to ``<output_dir>/result.json`` so
+        a post-restart :meth:`result_for` can rebuild it (#250). Best
+        effort: the in-memory cache stays the primary path, so a write
+        failure is emitted, never raised into ``collect``."""
+        live = self._live.get(handle.attempt_id) or {}
+        output_dir = live.get("output_dir") or ""
+        if not output_dir:
+            return
+        attempt_id = str(handle.attempt_id)
+        if not _safe_attempt_segment(attempt_id):
+            self._emit(f"result persist skipped: unsafe attempt_id {attempt_id!r}")
+            return
+        result = record["result"]
+        payload = {
+            "version": 1,
+            "attempt_id": attempt_id,
+            "record": {
+                "vibe_pid": record.get("vibe_pid"),
+                "status": record.get("status"),
+                "summary": record.get("summary"),
+                "metadata": record.get("metadata"),
+                "observed_head": record.get("observed_head"),
+                "role": record.get("role"),
+                "result": {
+                    "verdict": result.verdict,
+                    "detail": result.detail,
+                    "active_seconds": result.active_seconds,
+                    "usage": result.usage,
+                    "metadata": result.metadata,
+                },
+            },
+        }
+        try:
+            atomic_json(os.path.join(output_dir, "result.json"), payload)
+        except (OSError, TypeError, ValueError) as exc:
+            self._emit(f"result persist failed for {attempt_id}: {str(exc)[:120]}")
+
+    def _read_persisted_result(self, attempt_id):
+        """Rebuild the cached-shape attempt record from the persisted
+        ``result.json`` (#250). Fail-closed: an unconfigured results
+        root, an unsafe id, a path escaping the root, or any absent or
+        malformed field returns None."""
+        if not self._results_dir:
+            return None
+        text = str(attempt_id)
+        if not _safe_attempt_segment(text):
+            return None
+        root = os.path.realpath(self._results_dir)
+        path = os.path.realpath(os.path.join(root, text, "result.json"))
+        if os.path.dirname(path) != os.path.join(root, text):
+            return None
+        payload = read_json(path)
+        if not isinstance(payload, dict):
+            return None
+        if payload.get("version") != 1 or payload.get("attempt_id") != text:
+            return None
+        record = payload.get("record")
+        if not isinstance(record, dict):
+            return None
+        result = _worker_result_from_json(record.get("result"))
+        if result is None:
+            return None
+        metadata = record.get("metadata")
+        observed_head = record.get("observed_head")
+        role = record.get("role")
+        return {
+            "vibe_pid": record.get("vibe_pid"),
+            "status": record.get("status"),
+            "summary": record.get("summary"),
+            "metadata": metadata if isinstance(metadata, dict) else None,
+            "observed_head": observed_head if isinstance(observed_head, str) else None,
+            "role": role if isinstance(role, str) else None,
+            "result": result,
+        }
 
     def terminate(self, handle: SessionHandle) -> Literal["confirmed", "uncertain"]:
         """Fence the worker process. SIGTERM first (Vibe writes its

@@ -686,5 +686,212 @@ class ResultFor(unittest.TestCase):
         self.assertIsNone(worker.result_for("nonexistent"))
 
 
+class ResultForRestart(unittest.TestCase):
+    """#250: after a driver restart, result_for re-reads the persisted
+    result of a previously collected attempt from the attempt's output
+    directory (``<results_dir>/<attempt_id>/result.json``)."""
+
+    def _collect_on(self, worker, results_dir, ctx, *, stdout_text,
+                    role="implementation"):
+        """Seed one finished attempt on ``worker`` and collect it."""
+        output_dir = os.path.join(os.path.abspath(results_dir), ctx.attempt_id)
+        os.makedirs(output_dir, exist_ok=True)
+        stdout_path = os.path.join(output_dir, "stdout.log")
+        with open(stdout_path, "w") as fh:
+            fh.write(stdout_text)
+        worker._live[ctx.attempt_id] = {
+            "ctx": ctx,
+            "process": _FakeProcess(exit_code=0),
+            "branch": "fk/issue-42-g1",
+            "output_dir": output_dir,
+            "stdout_path": stdout_path,
+            "started_epoch": 900.0,
+        }
+        from factory_kit.execution.worker import SessionHandle
+        handle = SessionHandle(
+            session_id=ctx.session_id,
+            attempt_id=ctx.attempt_id,
+            role=role,
+            started_epoch=900.0,
+            runtime_ref="12345",
+        )
+        # _remember reads the worktree head — stub it
+        worker._for_context = lambda c: mock.Mock(
+            prepare=lambda create=False: mock.Mock(head="abc123")
+        )
+        return worker.collect(handle)
+
+    def _worker(self, results_dir):
+        return VibeWorker("/tmp/repo", "owner/repo", sleep=lambda _: None,
+                          clock=lambda: 1000.0, results_dir=results_dir)
+
+    def test_restart_rereads_persisted_result(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        stdout = (
+            "Implemented the fix.\n"
+            f"{RESULT_BEGIN}\n"
+            '{"verdict": "completed", "summary": "fixed — café \\"quoted\\"", '
+            '"metadata": {"head_sha": "abc123"}}\n'
+            f"{RESULT_END}"
+        )
+        ctx = _ctx()
+        worker1 = self._worker(results_dir)
+        self._collect_on(worker1, results_dir, ctx, stdout_text=stdout)
+        # The collecting worker still answers from its cache.
+        self.assertIsNotNone(worker1.result_for(ctx.attempt_id))
+        # A fresh worker over the same results_dir — a driver restart —
+        # re-reads the persisted result.
+        worker2 = self._worker(results_dir)
+        info = worker2.result_for(ctx.attempt_id)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["result"].verdict, "completed")
+        self.assertEqual(info["result"].detail, 'fixed — café "quoted"')
+        self.assertEqual(info["observed_head"], "abc123")
+        self.assertEqual(info["role"], "implementation")
+        self.assertEqual(info["status"], "exited")
+
+    def test_restart_rereads_review_verdict(self):
+        """The issue's scenario: the post-lane review record re-reads
+        the review verdict after a restart."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        stdout = (
+            f"{RESULT_BEGIN}\n"
+            '{"verdict": "approved", "summary": "LGTM", '
+            '"metadata": {"verdict": "approved", "reviewed_sha": "abc123", '
+            '"findings": [], "structured_findings": [], "resolved_findings": []}}\n'
+            f"{RESULT_END}"
+        )
+        ctx = _ctx(role="review")
+        worker1 = self._worker(results_dir)
+        self._collect_on(worker1, results_dir, ctx, stdout_text=stdout,
+                         role="review")
+        worker2 = self._worker(results_dir)
+        info = worker2.result_for(ctx.attempt_id)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["result"].verdict, "approved")
+        self.assertEqual(info["role"], "review")
+        self.assertEqual(info["metadata"]["reviewed_sha"], "abc123")
+        self.assertEqual(info["result"].metadata["verdict"], "approved")
+
+    def _write_result_json(self, results_dir, attempt_id, payload):
+        output_dir = os.path.join(os.path.abspath(results_dir), attempt_id)
+        os.makedirs(output_dir, exist_ok=True)
+        path = os.path.join(output_dir, "result.json")
+        with open(path, "w") as fh:
+            if isinstance(payload, str):
+                fh.write(payload)
+            else:
+                json.dump(payload, fh)
+        return path
+
+    def test_malformed_result_json_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        self._write_result_json(results_dir, "task-1-a01", "{not json")
+        worker = self._worker(results_dir)
+        self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_wrong_shape_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        base = {
+            "version": 1,
+            "attempt_id": "task-1-a01",
+            "record": {
+                "status": "exited",
+                "role": "implementation",
+                "result": {"verdict": "completed", "detail": "fixed"},
+            },
+        }
+        cases = []
+        # version mismatch
+        cases.append({**base, "version": 2})
+        # attempt_id mismatch
+        cases.append({**base, "attempt_id": "task-1-a02"})
+        # record not a dict
+        cases.append({**base, "record": "nope"})
+        # result not a dict
+        cases.append({**base, "record": {**base["record"], "result": "nope"}})
+        # verdict missing
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"detail": "fixed"}}})
+        # verdict wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": 1, "detail": "x"}}})
+        # active_seconds wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "active_seconds": "fast"}}})
+        # usage wrong type
+        cases.append({**base, "record": {**base["record"],
+                                         "result": {"verdict": "completed",
+                                                    "detail": "x",
+                                                    "usage": "many"}}})
+        # top level not a dict
+        cases.append(["not", "a", "dict"])
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self._write_result_json(results_dir, "task-1-a01", payload)
+                worker = self._worker(results_dir)
+                self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_unsafe_attempt_id_returns_none(self):
+        """S7: the attempt id is joined onto the results root — any
+        id that is not a single safe segment is refused, even when a
+        valid payload sits exactly where the unguarded join would
+        read it (the guards are load-bearing, not decoration)."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        worker = self._worker(results_dir)
+
+        def plant(directory, attempt_id):
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, "result.json"), "w") as fh:
+                json.dump({
+                    "version": 1,
+                    "attempt_id": attempt_id,
+                    "record": {
+                        "status": "exited",
+                        "role": "implementation",
+                        "result": {"verdict": "completed", "detail": "x"},
+                    },
+                }, fh)
+
+        # A valid payload outside the root, where "../escape" would read.
+        plant(os.path.join(tmp.name, "escape"), "../escape")
+        # A valid payload under a nested separator id inside the root.
+        plant(os.path.join(os.path.abspath(results_dir), "a", "b"), "a/b")
+        # A valid payload behind a symlink that escapes the root.
+        plant(os.path.join(tmp.name, "elsewhere"), "link")
+        os.makedirs(os.path.abspath(results_dir), exist_ok=True)
+        os.symlink(os.path.join(tmp.name, "elsewhere"),
+                   os.path.join(os.path.abspath(results_dir), "link"))
+        for attempt_id in ("../escape", "a/b", "/absolute", "", ".", "..",
+                           "..\\escape", "link"):
+            with self.subTest(attempt_id=attempt_id):
+                self.assertIsNone(worker.result_for(attempt_id))
+
+    def test_no_results_dir_returns_none(self):
+        """Without a configured results root the output directory is
+        not derivable from the attempt id — fail-closed None."""
+        worker = VibeWorker("/tmp/repo", "owner/repo")
+        self.assertIsNone(worker.result_for("task-1-a01"))
+
+    def test_unknown_attempt_with_results_dir_returns_none(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        worker = self._worker(results_dir)
+        self.assertIsNone(worker.result_for("task-1-a99"))
+
+
 if __name__ == "__main__":
     unittest.main()
