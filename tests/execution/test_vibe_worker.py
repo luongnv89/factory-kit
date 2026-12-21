@@ -890,6 +890,59 @@ class ResultForRestart(unittest.TestCase):
         self.assertEqual(info["result"].verdict, "completed")
         self.assertIsNone(info["result"].active_seconds)
 
+    def test_wrongly_typed_vibe_pid_status_summary_coerce_to_none(self):
+        """#259: vibe_pid, status and summary coerce to None when wrongly
+        typed, the same fail-closed way metadata/observed_head/role
+        already do — a malformed persisted field never reaches a caller
+        in a different shape than the in-memory cache would produce."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        wrong_types = [123, 1.5, True, ["exited"], {"text": "fixed"}]
+        for field in ("vibe_pid", "status", "summary"):
+            for wrong in wrong_types:
+                with self.subTest(field=field, wrong=wrong):
+                    self._write_result_json(results_dir, "task-1-a01", {
+                        "version": 1,
+                        "attempt_id": "task-1-a01",
+                        "record": {
+                            "vibe_pid": "12345",
+                            "status": "exited",
+                            "summary": "fixed",
+                            field: wrong,
+                            "result": {"verdict": "completed",
+                                       "detail": "fixed"},
+                        },
+                    })
+                    worker = _vibe_worker(results_dir)
+                    info = worker.result_for("task-1-a01")
+                    self.assertIsNotNone(info)
+                    self.assertIsNone(info[field])
+                    self.assertEqual(info["result"].verdict, "completed")
+
+    def test_correctly_typed_vibe_pid_status_summary_pass_through(self):
+        """#259: correctly typed vibe_pid/status/summary re-read
+        unchanged — the coercion refuses only the wrongly typed side."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results_dir = os.path.join(tmp.name, "exports")
+        self._write_result_json(results_dir, "task-1-a01", {
+            "version": 1,
+            "attempt_id": "task-1-a01",
+            "record": {
+                "vibe_pid": "12345",
+                "status": "exited",
+                "summary": "fixed — café",
+                "result": {"verdict": "completed", "detail": "fixed"},
+            },
+        })
+        worker = _vibe_worker(results_dir)
+        info = worker.result_for("task-1-a01")
+        self.assertIsNotNone(info)
+        self.assertEqual(info["vibe_pid"], "12345")
+        self.assertEqual(info["status"], "exited")
+        self.assertEqual(info["summary"], "fixed — café")
+
     def test_unsafe_attempt_id_returns_none(self):
         """S7: the attempt id is joined onto the results root — any
         id that is not a single safe segment is refused, even when a
