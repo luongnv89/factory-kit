@@ -79,6 +79,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `debug-statements` pre-commit hook is pinned to `language_version:
   python3.14`: the default Python 3.12 cannot parse the codebase's PEP 758
   parenthesis-free `except` syntax, so the hook failed on every commit (#251).
+- The `unittest-related`, `unittest-affected` and `e2e-cli` pre-push hooks run
+  in a python3.14 virtualenv (`language: python`, `language_version:
+  python3.14`) instead of the system `python3`, so the pre-push stage passes
+  on a machine whose `python3` is older than 3.14, as it does in CI (#252).
 - The Vibe adapter's post-restart result re-read coerces a wrongly typed
   `vibe_pid`, `status` or `summary` record field to `None`, the same
   fail-closed way it already treats the other record fields, so a malformed

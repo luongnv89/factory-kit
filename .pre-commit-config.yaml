@@ -44,13 +44,19 @@ repos:
 
   - repo: local
     hooks:
+      # Each local hook runs in a python3.14 virtualenv, like debug-statements:
+      # its python3 comes first on PATH, so the entry and any python3 a hook
+      # script calls run 3.14 even where the machine's own python3 is older
+      # and cannot import the codebase (#252).
+      #
       # The unittest modules named after the changed files. On pre-push, not
       # on commit: on an 11-file commit it took 12s, past the 10s commit budget
       # (measured 2026-12-11).
       - id: unittest-related
         name: unittest (related to changed files)
         entry: python3 scripts/related-tests.py --tests tests
-        language: system
+        language: python
+        language_version: python3.14
         types: [python]
         require_serial: true
         stages: [pre-push]
@@ -63,7 +69,8 @@ repos:
       - id: unittest-affected
         name: unittest (affected areas)
         entry: python3 scripts/affected-tests.py
-        language: system
+        language: python
+        language_version: python3.14
         pass_filenames: false
         always_run: true
         stages: [pre-push]
@@ -71,7 +78,8 @@ repos:
       - id: e2e-cli
         name: CLI end-to-end tests
         entry: bash scripts/e2e_test.sh
-        language: system
+        language: python
+        language_version: python3.14
         pass_filenames: false
         always_run: true
         stages: [pre-push]
