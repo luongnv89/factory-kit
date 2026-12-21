@@ -111,7 +111,8 @@ PREVIEW_PROVIDER_NONE = "none"
 #: The preview binding an approval request carries under a declared
 #: ``none`` contract — constant, so the request binds "no preview"
 #: itself and a preview row appearing later never matches it.
-NO_PREVIEW_BINDING = hashlib.sha256(b'{"preview":"not-applicable"}').hexdigest()
+NO_PREVIEW_BINDING = hashlib.sha256(
+    b'{"preview":"not-applicable"}').hexdigest()
 
 #: The one merge method selected by Q10.
 SUPPORTED_MERGE_METHODS = ("squash",)
@@ -138,16 +139,14 @@ REQUIRED_DISABLED = (
 #: documented hardening: hermes secrets → Bitwarden/1Password, vault).
 SECRET_REF_SCHEMES = ("env", "hermes-secrets", "bw", "op", "vault")
 _SECRET_REF_RE = re.compile(
-    r"^(env|hermes-secrets|bw|op|vault):[A-Za-z0-9_][A-Za-z0-9_./\-]*$"
-)
+    r"^(env|hermes-secrets|bw|op|vault):[A-Za-z0-9_][A-Za-z0-9_./\-]*$")
 
 #: Literal-secret canaries rejected under ``secrets:`` (CFG08). These mirror
 #: the pre-commit security gate's known-prefix approach plus generic blob
 #: shapes; fixtures/tests build canary strings programmatically so no
 #: real-looking token is ever committed.
 SECRET_CANARY_RES = tuple(
-    re.compile(p)
-    for p in (
+    re.compile(p) for p in (
         r"sk-(proj-)?[A-Za-z0-9_\-]{16,}",
         r"sk_live_[A-Za-z0-9]{16,}",
         r"AKIA[0-9A-Z]{16}",
@@ -158,7 +157,7 @@ SECRET_CANARY_RES = tuple(
         r"glpat-[A-Za-z0-9_\-]{16,}",
         r"AIza[0-9A-Za-z_\-]{30,}",
         r"-{3,}\s*BEGIN\s+[A-Z ]*PRIVATE\s+KEY",
-        r"[A-Fa-f0-9]{40,}",  # raw hex key/token blobs
+        r"[A-Fa-f0-9]{40,}",          # raw hex key/token blobs
         r"[A-Za-z0-9+/]{48,}={0,2}",  # long base64 blobs
     )
 )
@@ -253,11 +252,8 @@ _GROUP_KEYS = {
     "identity": {"repo_id", "owner", "name"},
     "registration": {"owner"},
     "authorization": {
-        "execution_opt_in",
-        "github_actors",
-        "github_roles",
-        "telegram_users",
-        "telegram_chats",
+        "execution_opt_in", "github_actors", "github_roles",
+        "telegram_users", "telegram_chats",
     },
     "runtime": {"name", "roles", "tools", "capabilities"},
     "skills": {"approved", "auto_discover"},
@@ -274,30 +270,18 @@ _SUB_KEYS = {
     "runtime.tools": {"allow", "deny"},
     "runtime.capabilities": {"allow", "deny"},
     "verification.required_checks": {"provider", "contexts", "conclusions"},
-    "verification.test_guard": {
-        "test_globs",
-        "support_globs",
-        "skip_patterns",
-        "assertion_patterns",
-        "definition_patterns",
-    },
+    "verification.test_guard": {"test_globs", "support_globs",
+                                "skip_patterns", "assertion_patterns",
+                                "definition_patterns"},
     "evidence.export": {"aggregate_only", "redact"},
     "evidence.tombstones": {"retain_until_registration_removal"},
-    "endpoint.preview": {
-        "provider",
-        "environment",
-        "visibility",
-        "ttl_hours",
-        "cleanup_minutes",
-        "smoke",
-        "build",
-    },
+    "endpoint.preview": {"provider", "environment", "visibility",
+                         "ttl_hours", "cleanup_minutes", "smoke",
+                         "build"},
     "endpoint.preview.build": {"commands", "output_dir", "base_env"},
     "endpoint.preview.smoke": {"command", "expect", "marker"},
     "endpoint.merge": {
-        "method",
-        "approval_expiry_minutes",
-        "max_smoke_age_minutes",
+        "method", "approval_expiry_minutes", "max_smoke_age_minutes",
         "approval_channels",
     },
     "endpoint.claim": {"label", "status_comment"},
@@ -319,11 +303,11 @@ APPROVAL_CHANNELS = ("telegram", "operator-cli", "github-review")
 #: lands in ``gh`` argv and a URL path, so its shape is a GitHub label
 #: name (at most 50 characters) of plain characters only.
 DEFAULT_CLAIM = {"label": "agent:working", "status_comment": True}
-CLAIM_LABEL_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9:._/ -]{0,48}[A-Za-z0-9:._/-])?")
+CLAIM_LABEL_RE = re.compile(
+    r"[A-Za-z0-9](?:[A-Za-z0-9:._/ -]{0,48}[A-Za-z0-9:._/-])?")
 
 _REVISION_RE = re.compile(
-    r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$"
-)
+    r"^(v?[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.\-]+)?|[0-9a-f]{40})$")
 
 #: ``publication.github_login`` (#144) — a GitHub machine-account login:
 #: letters, digits and single hyphens, at most 39 characters.
@@ -333,18 +317,15 @@ _GITHUB_LOGIN_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 #: (#156): the App's slug (at most 34 characters, so the login fits
 #: GitHub's 39) followed by the literal ``[bot]`` GitHub gives every App
 #: account.
-_GITHUB_APP_LOGIN_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,33}\[bot\]", re.IGNORECASE)
+_GITHUB_APP_LOGIN_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,33}\[bot\]",
+                                  re.IGNORECASE)
 
 #: gh's own ambient token variables. A publication token stored under one
 #: of them would be picked up by every ``gh`` call the controller makes,
 #: the operator's identity reads included, so the two identities would
 #: collapse into one (#144).
-RESERVED_TOKEN_ENV = (
-    "GH_TOKEN",
-    "GITHUB_TOKEN",
-    "GH_ENTERPRISE_TOKEN",
-    "GITHUB_ENTERPRISE_TOKEN",
-)
+RESERVED_TOKEN_ENV = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN",
+                      "GITHUB_ENTERPRISE_TOKEN")
 
 #: ``endpoint.preview.build.base_env`` — a shell-style env name the
 #: controller exports to the declared build commands (e.g. SITE_BASE).
@@ -357,21 +338,20 @@ class ConfigError(Exception):
 
     def __init__(self, problems):
         self.problems = list(problems)
-        summary = "; ".join(f"{p['path']}: {p['message']}" for p in self.problems[:5])
+        summary = "; ".join(
+            f"{p['path']}: {p['message']}" for p in self.problems[:5])
         if len(self.problems) > 5:
             summary += f"; … and {len(self.problems) - 5} more"
-        super().__init__(f"invalid .factory-kit.yml — {summary or 'no detail'}")
+        super().__init__(
+            f"invalid .factory-kit.yml — {summary or 'no detail'}")
 
 
 #: Why a ``flow.extends`` base could not be used (#91): no verified
 #: copy in the state directory's cache, cached bytes that do not hash to
 #: the pinned digest, or a base that is not a valid one-level flow for
 #: this manifest's roles, skills and actors.
-FLOW_BASE_CODES = (
-    "flow-base-missing",
-    "flow-base-digest-mismatch",
-    "flow-base-invalid",
-)
+FLOW_BASE_CODES = ("flow-base-missing", "flow-base-digest-mismatch",
+                   "flow-base-invalid")
 
 
 class FlowBaseError(ConfigError):
@@ -399,7 +379,8 @@ def _is_int(value) -> bool:
 
 def _require_map(problems, node, path):
     if not isinstance(node, dict):
-        _err(problems, path, f"must be a mapping, got {type(node).__name__}")
+        _err(problems, path, f"must be a mapping, got "
+                             f"{type(node).__name__}")
         return None
     return node
 
@@ -425,11 +406,9 @@ def _check_unknown(problems, node, path, known):
     if isinstance(node, dict):
         for key in node:
             if key not in known:
-                _err(
-                    problems,
-                    f"{path}.{key}" if path else key,
-                    f"unknown field — remove it (manifest schema {SCHEMA_VERSION})",
-                )
+                _err(problems, f"{path}.{key}" if path else key,
+                     "unknown field — remove it (manifest schema "
+                     f"{SCHEMA_VERSION})")
 
 
 def _check_bounded(problems, node, path, defaults, bounds):
@@ -438,17 +417,13 @@ def _check_bounded(problems, node, path, defaults, bounds):
         if not _is_int(value):
             _err(problems, f"{path}.{key}", "must be an integer")
         elif not lo <= value <= hi:
-            _err(
-                problems,
-                f"{path}.{key}",
-                f"must be between {lo} and {hi} (got {value})",
-            )
+            _err(problems, f"{path}.{key}",
+                 f"must be between {lo} and {hi} (got {value})")
 
 
 # --------------------------------------------------------------------------
 # Group validators — each appends to ``problems`` and never raises directly.
 # --------------------------------------------------------------------------
-
 
 def _v_identity(problems, node):
     node = _require_map(problems, node, "identity")
@@ -464,7 +439,8 @@ def _v_registration(problems, node):
     node = _require_map(problems, node, "registration")
     if node is None:
         return
-    _check_unknown(problems, node, "registration", _GROUP_KEYS["registration"])
+    _check_unknown(problems, node, "registration",
+                   _GROUP_KEYS["registration"])
     _require_str(problems, node.get("owner"), "registration.owner")
 
 
@@ -472,40 +448,30 @@ def _v_authorization(problems, node):
     node = _require_map(problems, node, "authorization")
     if node is None:
         return
-    _check_unknown(problems, node, "authorization", _GROUP_KEYS["authorization"])
+    _check_unknown(problems, node, "authorization",
+                   _GROUP_KEYS["authorization"])
     opt_in = node.get("execution_opt_in", False)
     if type(opt_in) is not bool:
-        _err(
-            problems,
-            "authorization.execution_opt_in",
-            "must be true or false (deny by default when absent)",
-        )
+        _err(problems, "authorization.execution_opt_in",
+             "must be true or false (deny by default when absent)")
     for key in ("github_actors", "github_roles"):
-        items = _require_list(
-            problems, node.get(key, []), f"authorization.{key}", allow_empty=True
-        )
+        items = _require_list(problems, node.get(key, []),
+                              f"authorization.{key}", allow_empty=True)
         if items:
             for i, item in enumerate(items):
                 if not isinstance(item, str) or not item:
-                    _err(
-                        problems,
-                        f"authorization.{key}[{i}]",
-                        "must be a non-empty string",
-                    )
+                    _err(problems, f"authorization.{key}[{i}]",
+                         "must be a non-empty string")
     # CFG02: Telegram allowlists are numeric IDs only — a username string
     # can never authorize. Empty/absent lists deny everyone (default).
     for key in ("telegram_users", "telegram_chats"):
-        items = _require_list(
-            problems, node.get(key, []), f"authorization.{key}", allow_empty=True
-        )
+        items = _require_list(problems, node.get(key, []),
+                              f"authorization.{key}", allow_empty=True)
         if items:
             for i, item in enumerate(items):
                 if not _is_int(item):
-                    _err(
-                        problems,
-                        f"authorization.{key}[{i}]",
-                        f"must be a numeric Telegram ID, got {item!r}",
-                    )
+                    _err(problems, f"authorization.{key}[{i}]",
+                         f"must be a numeric Telegram ID, got {item!r}")
 
 
 def _v_runtime(problems, node):
@@ -515,78 +481,57 @@ def _v_runtime(problems, node):
     _check_unknown(problems, node, "runtime", _GROUP_KEYS["runtime"])
     name = node.get("name")
     if name not in SUPPORTED_RUNTIMES:
-        _err(
-            problems,
-            "runtime.name",
-            f"unsupported runtime {name!r} — supported: "
-            f"{', '.join(SUPPORTED_RUNTIMES)}",
-        )
+        _err(problems, "runtime.name",
+             f"unsupported runtime {name!r} — supported: "
+             f"{', '.join(SUPPORTED_RUNTIMES)}")
     roles = _require_map(problems, node.get("roles"), "runtime.roles")
     if roles is not None:
         for role in REQUIRED_ROLES + OPTIONAL_ROLES:
             spec = roles.get(role)
             if role in REQUIRED_ROLES and spec is None:
-                _err(
-                    problems,
-                    f"runtime.roles.{role}",
-                    "missing required role — declare an available "
-                    "model per implementation/review role",
-                )
+                _err(problems, f"runtime.roles.{role}",
+                     "missing required role — declare an available "
+                     "model per implementation/review role")
                 continue
             if role not in roles:
                 continue  # an absent optional role; present-but-null fails
             spec = _require_map(problems, spec, f"runtime.roles.{role}")
             if spec is not None:
-                _check_unknown(
-                    problems, spec, f"runtime.roles.{role}", _SUB_KEYS["runtime.roles"]
-                )
-                _require_str(problems, spec.get("model"), f"runtime.roles.{role}.model")
-                if "harness" in spec and spec.get("harness") not in SUPPORTED_RUNTIMES:
-                    _err(
-                        problems,
-                        f"runtime.roles.{role}.harness",
-                        "unsupported harness selection — supported: "
-                        f"{', '.join(SUPPORTED_RUNTIMES)}; remove the "
-                        "key to use runtime.name",
-                    )
+                _check_unknown(problems, spec, f"runtime.roles.{role}",
+                               _SUB_KEYS["runtime.roles"])
+                _require_str(problems, spec.get("model"),
+                             f"runtime.roles.{role}.model")
+                if "harness" in spec and \
+                        spec.get("harness") not in SUPPORTED_RUNTIMES:
+                    _err(problems, f"runtime.roles.{role}.harness",
+                         "unsupported harness selection — supported: "
+                         f"{', '.join(SUPPORTED_RUNTIMES)}; remove the "
+                         "key to use runtime.name")
         for role in roles:
             if role not in REQUIRED_ROLES + OPTIONAL_ROLES:
-                _err(
-                    problems,
-                    f"runtime.roles.{role}",
-                    f"unknown role — supported roles: "
-                    f"{', '.join(REQUIRED_ROLES + OPTIONAL_ROLES)}",
-                )
+                _err(problems, f"runtime.roles.{role}",
+                     f"unknown role — supported roles: "
+                     f"{', '.join(REQUIRED_ROLES + OPTIONAL_ROLES)}")
     for group in ("tools", "capabilities"):
         policy = node.get(group)
         if policy is None:
-            _err(
-                problems,
-                f"runtime.{group}",
-                "missing tool/capability policy — declare allow/deny lists",
-            )
+            _err(problems, f"runtime.{group}",
+                 "missing tool/capability policy — declare allow/deny lists")
             continue
         policy = _require_map(problems, policy, f"runtime.{group}")
         if policy is None:
             continue
-        _check_unknown(
-            problems, policy, f"runtime.{group}", _SUB_KEYS[f"runtime.{group}"]
-        )
+        _check_unknown(problems, policy, f"runtime.{group}",
+                       _SUB_KEYS[f"runtime.{group}"])
         for side in ("allow", "deny"):
-            items = _require_list(
-                problems,
-                policy.get(side, []),
-                f"runtime.{group}.{side}",
-                allow_empty=True,
-            )
+            items = _require_list(problems, policy.get(side, []),
+                                  f"runtime.{group}.{side}",
+                                  allow_empty=True)
             if items:
                 for i, item in enumerate(items):
                     if not isinstance(item, str) or not item:
-                        _err(
-                            problems,
-                            f"runtime.{group}.{side}[{i}]",
-                            "must be a non-empty string",
-                        )
+                        _err(problems, f"runtime.{group}.{side}[{i}]",
+                             "must be a non-empty string")
 
 
 def _v_skills(problems, node):
@@ -595,82 +540,62 @@ def _v_skills(problems, node):
         return
     _check_unknown(problems, node, "skills", _GROUP_KEYS["skills"])
     if node.get("auto_discover", False) is not False:
-        _err(
-            problems,
-            "skills.auto_discover",
-            "must be false — newly discovered skills never execute "
-            "without an approved pin (CFG04)",
-        )
-    approved = _require_map(problems, node.get("approved"), "skills.approved")
+        _err(problems, "skills.auto_discover",
+             "must be false — newly discovered skills never execute "
+             "without an approved pin (CFG04)")
+    approved = _require_map(problems, node.get("approved"),
+                            "skills.approved")
     if approved is None:
         return
     if not approved:
-        _err(
-            problems,
-            "skills.approved",
-            "must name at least one approved skill with an immutable revision",
-        )
+        _err(problems, "skills.approved",
+             "must name at least one approved skill with an immutable "
+             "revision")
     for skill_id, revision in approved.items():
-        if not isinstance(revision, str) or not _REVISION_RE.match(revision.strip()):
-            _err(
-                problems,
-                f"skills.approved.{skill_id}",
-                f"unpinned revision {revision!r} — pin an immutable "
-                "revision (semver or commit SHA), never latest/*",
-            )
+        if not isinstance(revision, str) or \
+                not _REVISION_RE.match(revision.strip()):
+            _err(problems, f"skills.approved.{skill_id}",
+                 f"unpinned revision {revision!r} — pin an immutable "
+                 "revision (semver or commit SHA), never latest/*")
 
 
 def _v_verification(problems, node):
     node = _require_map(problems, node, "verification")
     if node is None:
         return
-    _check_unknown(problems, node, "verification", _GROUP_KEYS["verification"])
-    commands = _require_list(
-        problems, node.get("acceptance_commands"), "verification.acceptance_commands"
-    )
+    _check_unknown(problems, node, "verification",
+                   _GROUP_KEYS["verification"])
+    commands = _require_list(problems, node.get("acceptance_commands"),
+                             "verification.acceptance_commands")
     if commands:
         for i, command in enumerate(commands):
             if not isinstance(command, str) or not command.strip():
-                _err(
-                    problems,
-                    f"verification.acceptance_commands[{i}]",
-                    "must be a non-empty command string",
-                )
-    checks = _require_map(
-        problems, node.get("required_checks"), "verification.required_checks"
-    )
+                _err(problems, f"verification.acceptance_commands[{i}]",
+                     "must be a non-empty command string")
+    checks = _require_map(problems, node.get("required_checks"),
+                          "verification.required_checks")
     if checks is None:
         # CFG05: the contract must exist even when the project declares no
         # protected checks — absence of the whole block is the empty
         # contract and fails.
-        _err(
-            problems,
-            "verification.required_checks",
-            "required — an empty verification contract is rejected even "
-            "with no protected checks",
-        )
+        _err(problems, "verification.required_checks",
+             "required — an empty verification contract is rejected even "
+             "with no protected checks")
         return
-    _check_unknown(
-        problems,
-        checks,
-        "verification.required_checks",
-        _SUB_KEYS["verification.required_checks"],
-    )
-    _require_str(
-        problems, checks.get("provider"), "verification.required_checks.provider"
-    )
+    _check_unknown(problems, checks, "verification.required_checks",
+                   _SUB_KEYS["verification.required_checks"])
+    _require_str(problems, checks.get("provider"),
+                 "verification.required_checks.provider")
     for key in ("contexts", "conclusions"):
         items = _require_list(
-            problems, checks.get(key), f"verification.required_checks.{key}"
-        )
+            problems, checks.get(key),
+            f"verification.required_checks.{key}")
         if items:
             for i, item in enumerate(items):
                 if not isinstance(item, str) or not item:
-                    _err(
-                        problems,
-                        f"verification.required_checks.{key}[{i}]",
-                        "must be a non-empty string",
-                    )
+                    _err(problems,
+                         f"verification.required_checks.{key}[{i}]",
+                         "must be a non-empty string")
     if "test_guard" in node:
         _v_test_guard(problems, node["test_guard"])
 
@@ -683,9 +608,8 @@ def _v_test_guard(problems, node):
     node = _require_map(problems, node, "verification.test_guard")
     if node is None:
         return
-    _check_unknown(
-        problems, node, "verification.test_guard", _SUB_KEYS["verification.test_guard"]
-    )
+    _check_unknown(problems, node, "verification.test_guard",
+                   _SUB_KEYS["verification.test_guard"])
     for key in sorted(_SUB_KEYS["verification.test_guard"] & set(node)):
         path = f"verification.test_guard.{key}"
         items = _require_list(problems, node[key], path)
@@ -700,13 +624,10 @@ def _v_test_guard(problems, node):
                 try:
                     re.compile(item)
                 except re.error as exc:
-                    _err(
-                        problems,
-                        f"{path}[{i}]",
-                        f"not a valid regular expression ({exc}) — "
-                        "single-quote it in YAML so backslashes stay "
-                        "literal",
-                    )
+                    _err(problems, f"{path}[{i}]",
+                         f"not a valid regular expression ({exc}) — "
+                         "single-quote it in YAML so backslashes stay "
+                         "literal")
 
 
 def _v_limits(problems, node):
@@ -722,82 +643,62 @@ def _v_evidence(problems, node):
     if node is None:
         return
     _check_unknown(problems, node, "evidence", _GROUP_KEYS["evidence"])
-    _check_bounded(problems, node, "evidence", DEFAULT_EVIDENCE, _EVIDENCE_BOUNDS)
+    _check_bounded(problems, node, "evidence", DEFAULT_EVIDENCE,
+                   _EVIDENCE_BOUNDS)
     export = node.get("export")
     if export is not None:
         export = _require_map(problems, export, "evidence.export")
         if export is not None:
-            _check_unknown(
-                problems, export, "evidence.export", _SUB_KEYS["evidence.export"]
-            )
+            _check_unknown(problems, export, "evidence.export",
+                           _SUB_KEYS["evidence.export"])
             agg = export.get("aggregate_only", True)
             if agg is not True:
-                _err(
-                    problems,
-                    "evidence.export.aggregate_only",
-                    "must be true — only aggregate pilot results may be "
-                    "exported (§7.1)",
-                )
+                _err(problems, "evidence.export.aggregate_only",
+                     "must be true — only aggregate pilot results may be "
+                     "exported (§7.1)")
             redact = _require_list(
-                problems,
-                export.get("redact", list(REQUIRED_REDACTIONS)),
-                "evidence.export.redact",
-                allow_empty=True,
-            )
+                problems, export.get("redact", list(REQUIRED_REDACTIONS)),
+                "evidence.export.redact", allow_empty=True)
             if redact is not None:
                 missing = set(REQUIRED_REDACTIONS) - set(redact)
                 if missing:
-                    _err(
-                        problems,
-                        "evidence.export.redact",
-                        f"must redact {sorted(missing)} — required "
-                        "redactions can widen, never shrink",
-                    )
+                    _err(problems, "evidence.export.redact",
+                         f"must redact {sorted(missing)} — required "
+                         "redactions can widen, never shrink")
     tomb = node.get("tombstones")
     if tomb is not None:
         tomb = _require_map(problems, tomb, "evidence.tombstones")
         if tomb is not None:
-            _check_unknown(
-                problems, tomb, "evidence.tombstones", _SUB_KEYS["evidence.tombstones"]
-            )
+            _check_unknown(problems, tomb, "evidence.tombstones",
+                           _SUB_KEYS["evidence.tombstones"])
             keep = tomb.get("retain_until_registration_removal", True)
             if keep is not True:
-                _err(
-                    problems,
-                    "evidence.tombstones.retain_until_registration_removal",
-                    "must be true — identity tombstones survive until "
-                    "explicit registration removal (replay resistance)",
-                )
+                _err(problems,
+                     "evidence.tombstones."
+                     "retain_until_registration_removal",
+                     "must be true — identity tombstones survive until "
+                     "explicit registration removal (replay resistance)")
 
 
 def _v_secret_ref(problems, path, value) -> bool:
     """One approved secret-storage reference (CFG08), shared by
     ``secrets`` and ``publication.token``. Whether it passed."""
     if not isinstance(value, str):
-        _err(
-            problems,
-            path,
-            "must be an approved secret-storage reference string "
-            f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>)",
-        )
+        _err(problems, path,
+             "must be an approved secret-storage reference string "
+             f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>)")
         return False
     if _SECRET_REF_RE.match(value):
         return True
     if any(rx.search(value) for rx in SECRET_CANARY_RES):
-        _err(
-            problems,
-            path,
-            "literal secret rejected — store it in approved secret "
-            "storage and reference it as "
-            f"{'|'.join(SECRET_REF_SCHEMES)}:<ref>",
-        )
+        _err(problems, path,
+             "literal secret rejected — store it in approved secret "
+             "storage and reference it as "
+             f"{'|'.join(SECRET_REF_SCHEMES)}:<ref>")
     else:
-        _err(
-            problems,
-            path,
-            "must be an approved secret-storage reference "
-            f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}",
-        )
+        _err(problems, path,
+             "must be an approved secret-storage reference "
+             f"({'|'.join(SECRET_REF_SCHEMES)}:<ref>), got {value!r}")
     return False
 
 
@@ -819,39 +720,33 @@ def _v_publication(problems, node):
     node = _require_map(problems, node, "publication")
     if node is None:
         return
-    _check_unknown(problems, node, "publication", _GROUP_KEYS["publication"])
+    _check_unknown(problems, node, "publication",
+                   _GROUP_KEYS["publication"])
     for key in ("github_login", "token"):
         if key not in node:
             _err(problems, f"publication.{key}", "required")
     if "github_login" in node:
-        login = _require_str(problems, node["github_login"], "publication.github_login")
+        login = _require_str(problems, node["github_login"],
+                             "publication.github_login")
         if login is not None and is_app_login(login):
             if not _GITHUB_APP_LOGIN_RE.fullmatch(login):
-                _err(
-                    problems,
-                    "publication.github_login",
-                    "must be a GitHub App login (the App's slug — "
-                    "letters, digits and hyphens, at most 34 characters "
-                    f"— followed by '[bot]'), got {login!r}",
-                )
+                _err(problems, "publication.github_login",
+                     "must be a GitHub App login (the App's slug — "
+                     "letters, digits and hyphens, at most 34 characters "
+                     f"— followed by '[bot]'), got {login!r}")
         elif login is not None and not _GITHUB_LOGIN_RE.match(login):
-            _err(
-                problems,
-                "publication.github_login",
-                "must be a GitHub login (letters, digits and single "
-                f"hyphens, at most 39 characters), got {login!r}",
-            )
-    if "token" in node and _v_secret_ref(problems, "publication.token", node["token"]):
+            _err(problems, "publication.github_login",
+                 "must be a GitHub login (letters, digits and single "
+                 f"hyphens, at most 39 characters), got {login!r}")
+    if "token" in node and \
+            _v_secret_ref(problems, "publication.token", node["token"]):
         scheme, _, name = node["token"].partition(":")
         if scheme == "env" and name in RESERVED_TOKEN_ENV:
-            _err(
-                problems,
-                "publication.token",
-                f"env:{name} is gh's own ambient token, which every gh "
-                "call would pick up, the operator's included — store "
-                "the publication token in a dedicated variable such as "
-                "env:FACTORY_KIT_PUBLICATION_TOKEN",
-            )
+            _err(problems, "publication.token",
+                 f"env:{name} is gh's own ambient token, which every gh "
+                 "call would pick up, the operator's included — store "
+                 "the publication token in a dedicated variable such as "
+                 "env:FACTORY_KIT_PUBLICATION_TOKEN")
 
 
 def _v_publication_distinct(problems, raw):
@@ -868,18 +763,16 @@ def _v_publication_distinct(problems, raw):
         return
     login = pub.get("github_login")
     actors = authz.get("github_actors", [])
-    if not isinstance(login, str) or not login.strip() or not isinstance(actors, list):
+    if not isinstance(login, str) or not login.strip() or \
+            not isinstance(actors, list):
         return
     key = login.casefold()
     for i, actor in enumerate(actors):
         if isinstance(actor, str) and actor.casefold() == key:
-            _err(
-                problems,
-                "publication.github_login",
-                f"must not be an operator — it matches "
-                f"authorization.github_actors[{i}] ({actor!r}); the "
-                "factory publishes under its own identity",
-            )
+            _err(problems, "publication.github_login",
+                 f"must not be an operator — it matches "
+                 f"authorization.github_actors[{i}] ({actor!r}); the "
+                 "factory publishes under its own identity")
 
 
 def _v_github_review_channel(problems, raw):
@@ -892,18 +785,16 @@ def _v_github_review_channel(problems, raw):
         return
     endpoint = raw.get("endpoint")
     merge = endpoint.get("merge") if isinstance(endpoint, dict) else None
-    channels = merge.get("approval_channels") if isinstance(merge, dict) else None
+    channels = merge.get("approval_channels") \
+        if isinstance(merge, dict) else None
     if not isinstance(channels, list):
         return
     for i, item in enumerate(channels):
         if item == "github-review":
-            _err(
-                problems,
-                f"endpoint.merge.approval_channels[{i}]",
-                "github-review needs a declared publication identity — "
-                "add the publication group so the factory opens PRs as "
-                "its own login and an operator can approve them",
-            )
+            _err(problems, f"endpoint.merge.approval_channels[{i}]",
+                 "github-review needs a declared publication identity — "
+                 "add the publication group so the factory opens PRs as "
+                 "its own login and an operator can approve them")
 
 
 #: ``cli.format`` values — the factorykit CLI's output formats (#175).
@@ -925,11 +816,9 @@ def _v_cli(problems, node):
         if key in node:
             _require_str(problems, node[key], f"cli.{key}")
     if "format" in node and node["format"] not in _CLI_FORMATS:
-        _err(
-            problems,
-            "cli.format",
-            f"must be one of {list(_CLI_FORMATS)}, got {node['format']!r}",
-        )
+        _err(problems, "cli.format",
+             f"must be one of {list(_CLI_FORMATS)}, got "
+             f"{node['format']!r}")
 
 
 def _v_review(problems, node):
@@ -946,49 +835,37 @@ def _v_review(problems, node):
     if "path_rules" in node:
         rules = node["path_rules"]
         if not isinstance(rules, dict):
-            _err(
-                problems,
-                "review.path_rules",
-                "must be a mapping of rule id to {paths, rule}",
-            )
+            _err(problems, "review.path_rules",
+                 "must be a mapping of rule id to {paths, rule}")
             rules = {}
         for rule_id, spec in rules.items():
             path = f"review.path_rules.{rule_id}"
             if not _flow._RULE_ID_RE.match(str(rule_id)):
-                _err(
-                    problems,
-                    path,
-                    "rule id must be lowercase letters, digits, '-' or '_'",
-                )
+                _err(problems, path,
+                     "rule id must be lowercase letters, digits, '-' or "
+                     "'_'")
             if _require_map(problems, spec, path) is None:
                 continue
-            _check_unknown(problems, spec, path, _SUB_KEYS["review.path_rules.<id>"])
+            _check_unknown(problems, spec, path,
+                           _SUB_KEYS["review.path_rules.<id>"])
             for key in ("paths", "rule"):
                 if key not in spec:
                     _err(problems, f"{path}.{key}", "required")
             globs = None
             if "paths" in spec:
-                globs = _require_list(problems, spec["paths"], f"{path}.paths")
+                globs = _require_list(problems, spec["paths"],
+                                      f"{path}.paths")
             for i, pattern in enumerate(globs or ()):
                 problem = _globs.lint_glob(pattern)
                 if problem is not None:
-                    _err(
-                        problems,
-                        f"{path}.paths[{i}]",
-                        f"invalid glob {pattern!r}: {problem}",
-                    )
+                    _err(problems, f"{path}.paths[{i}]",
+                         f"invalid glob {pattern!r}: {problem}")
             if "rule" in spec:
                 _require_str(problems, spec["rule"], f"{path}.rule")
     if "security_notes" in node:
-        for i, note in enumerate(
-            _require_list(
-                problems,
-                node["security_notes"],
-                "review.security_notes",
-                allow_empty=True,
-            )
-            or ()
-        ):
+        for i, note in enumerate(_require_list(
+                problems, node["security_notes"], "review.security_notes",
+                allow_empty=True) or ()):
             _require_str(problems, note, f"review.security_notes[{i}]")
 
 
@@ -998,207 +875,160 @@ def _v_endpoint(problems, node):
         return
     _check_unknown(problems, node, "endpoint", _GROUP_KEYS["endpoint"])
     preview = _require_map(problems, node.get("preview"), "endpoint.preview")
-    if preview is not None and preview.get("provider") == PREVIEW_PROVIDER_NONE:
+    if preview is not None and \
+            preview.get("provider") == PREVIEW_PROVIDER_NONE:
         # A declared no-preview contract carries nothing else — a stray
         # build/smoke/TTL key would suggest a preview that never runs.
-        _check_unknown(
-            problems, preview, "endpoint.preview", _SUB_KEYS["endpoint.preview"]
-        )
+        _check_unknown(problems, preview, "endpoint.preview",
+                       _SUB_KEYS["endpoint.preview"])
         extra = sorted(k for k in preview if k != "provider")
         if extra:
-            _err(
-                problems,
-                "endpoint.preview",
-                f"provider 'none' declares no preview — remove {', '.join(extra)}",
-            )
+            _err(problems, "endpoint.preview",
+                 f"provider 'none' declares no preview — remove "
+                 f"{', '.join(extra)}")
         preview = None
     if preview is not None:
-        _check_unknown(
-            problems, preview, "endpoint.preview", _SUB_KEYS["endpoint.preview"]
-        )
+        _check_unknown(problems, preview, "endpoint.preview",
+                       _SUB_KEYS["endpoint.preview"])
         provider = preview.get("provider")
         if provider not in SUPPORTED_PREVIEW_PROVIDERS:
-            _err(
-                problems,
-                "endpoint.preview.provider",
-                f"unsupported provider {provider!r} — supported: "
-                f"{', '.join(SUPPORTED_PREVIEW_PROVIDERS)}",
-            )
+            _err(problems, "endpoint.preview.provider",
+                 f"unsupported provider {provider!r} — supported: "
+                 f"{', '.join(SUPPORTED_PREVIEW_PROVIDERS)}")
         env = preview.get("environment", "preview")
         if env != "preview":
-            _err(
-                problems,
-                "endpoint.preview.environment",
-                "must be 'preview' — production deployment is disabled "
-                "for the MVP endpoint",
-            )
-        visibility = preview.get("visibility", DEFAULT_PREVIEW["visibility"])
+            _err(problems, "endpoint.preview.environment",
+                 "must be 'preview' — production deployment is disabled "
+                 "for the MVP endpoint")
+        visibility = preview.get(
+            "visibility", DEFAULT_PREVIEW["visibility"])
         if visibility not in PREVIEW_VISIBILITIES:
-            _err(
-                problems,
-                "endpoint.preview.visibility",
-                f"unsupported visibility {visibility!r} — supported: "
-                f"{', '.join(PREVIEW_VISIBILITIES)}",
-            )
-        _check_bounded(
-            problems, preview, "endpoint.preview", DEFAULT_PREVIEW, _PREVIEW_BOUNDS
-        )
+            _err(problems, "endpoint.preview.visibility",
+                 f"unsupported visibility {visibility!r} — supported: "
+                 f"{', '.join(PREVIEW_VISIBILITIES)}")
+        _check_bounded(problems, preview, "endpoint.preview",
+                       DEFAULT_PREVIEW, _PREVIEW_BOUNDS)
         build = preview.get("build")
         if build is not None:
-            build = _require_map(problems, build, "endpoint.preview.build")
+            build = _require_map(problems, build,
+                                 "endpoint.preview.build")
             if build is not None:
-                _check_unknown(
-                    problems,
-                    build,
-                    "endpoint.preview.build",
-                    _SUB_KEYS["endpoint.preview.build"],
-                )
+                _check_unknown(problems, build, "endpoint.preview.build",
+                               _SUB_KEYS["endpoint.preview.build"])
                 commands = _require_list(
-                    problems, build.get("commands"), "endpoint.preview.build.commands"
-                )
+                    problems, build.get("commands"),
+                    "endpoint.preview.build.commands")
                 if commands:
                     for i, command in enumerate(commands):
-                        if not isinstance(command, str) or not command.strip():
-                            _err(
-                                problems,
-                                f"endpoint.preview.build.commands[{i}]",
-                                "must be a non-empty command string",
-                            )
+                        if not isinstance(command, str) or \
+                                not command.strip():
+                            _err(problems,
+                                 f"endpoint.preview.build.commands[{i}]",
+                                 "must be a non-empty command string")
                 output_dir = build.get("output_dir")
-                if not isinstance(output_dir, str) or not output_dir.strip():
-                    _err(
-                        problems,
-                        "endpoint.preview.build.output_dir",
-                        "must be a non-empty relative path",
-                    )
-                elif output_dir.startswith("/") or ".." in output_dir.split("/"):
-                    _err(
-                        problems,
-                        "endpoint.preview.build.output_dir",
-                        "must stay inside the build export — no "
-                        "leading '/' or '..' segments",
-                    )
+                if not isinstance(output_dir, str) or \
+                        not output_dir.strip():
+                    _err(problems, "endpoint.preview.build.output_dir",
+                         "must be a non-empty relative path")
+                elif output_dir.startswith("/") or \
+                        ".." in output_dir.split("/"):
+                    _err(problems, "endpoint.preview.build.output_dir",
+                         "must stay inside the build export — no "
+                         "leading '/' or '..' segments")
                 base_env = build.get("base_env")
-                if not isinstance(base_env, str) or not _BASE_ENV_RE.match(base_env):
-                    _err(
-                        problems,
-                        "endpoint.preview.build.base_env",
-                        "must be an env name matching [A-Z][A-Z0-9_]* (e.g. SITE_BASE)",
-                    )
+                if not isinstance(base_env, str) or \
+                        not _BASE_ENV_RE.match(base_env):
+                    _err(problems, "endpoint.preview.build.base_env",
+                         "must be an env name matching "
+                         "[A-Z][A-Z0-9_]* (e.g. SITE_BASE)")
         if provider == "github-pages" and preview.get("build") is None:
-            _err(
-                problems,
-                "endpoint.preview.build",
-                "required when provider is github-pages — the "
-                "controller builds each preview on the operator host "
-                "and needs the declared commands/output_dir/base_env "
-                "contract",
-            )
+            _err(problems, "endpoint.preview.build",
+                 "required when provider is github-pages — the "
+                 "controller builds each preview on the operator host "
+                 "and needs the declared commands/output_dir/base_env "
+                 "contract")
         # F11/A2: the smoke contract is *required* — a deployment that
         # no configured probe verifies can never produce the meaningful
         # evidence an approval request needs.
-        smoke = _require_map(problems, preview.get("smoke"), "endpoint.preview.smoke")
+        smoke = _require_map(problems, preview.get("smoke"),
+                             "endpoint.preview.smoke")
         if smoke is not None:
-            _check_unknown(
-                problems,
-                smoke,
-                "endpoint.preview.smoke",
-                _SUB_KEYS["endpoint.preview.smoke"],
-            )
-            command = _require_str(
-                problems, smoke.get("command"), "endpoint.preview.smoke.command"
-            )
+            _check_unknown(problems, smoke, "endpoint.preview.smoke",
+                           _SUB_KEYS["endpoint.preview.smoke"])
+            command = _require_str(problems, smoke.get("command"),
+                                   "endpoint.preview.smoke.command")
             if command is not None and "{url}" not in command:
-                _err(
-                    problems,
-                    "endpoint.preview.smoke.command",
-                    "must contain '{url}' — the smoke probe must run "
-                    "against the recorded deployment URL",
-                )
+                _err(problems, "endpoint.preview.smoke.command",
+                     "must contain '{url}' — the smoke probe must run "
+                     "against the recorded deployment URL")
             expect = smoke.get("expect")
             if not isinstance(expect, str) or not expect.strip():
-                _err(
-                    problems,
-                    "endpoint.preview.smoke.expect",
-                    "must be a non-empty string — the expected smoke "
-                    "result the probe output is compared against",
-                )
+                _err(problems, "endpoint.preview.smoke.expect",
+                     "must be a non-empty string — the expected smoke "
+                     "result the probe output is compared against")
             marker = smoke.get("marker")
-            if marker is not None and (
-                not isinstance(marker, str) or not marker.strip()
-            ):
-                _err(
-                    problems,
-                    "endpoint.preview.smoke.marker",
-                    "must be a non-empty string when declared",
-                )
+            if marker is not None and \
+                    (not isinstance(marker, str) or not marker.strip()):
+                _err(problems, "endpoint.preview.smoke.marker",
+                     "must be a non-empty string when declared")
     merge = _require_map(problems, node.get("merge"), "endpoint.merge")
     if merge is not None:
-        _check_unknown(problems, merge, "endpoint.merge", _SUB_KEYS["endpoint.merge"])
+        _check_unknown(problems, merge, "endpoint.merge",
+                       _SUB_KEYS["endpoint.merge"])
         method = merge.get("method")
         if method not in SUPPORTED_MERGE_METHODS:
-            _err(
-                problems,
-                "endpoint.merge.method",
-                f"unsupported method {method!r} — supported: "
-                f"{', '.join(SUPPORTED_MERGE_METHODS)}",
-            )
-        _check_bounded(
-            problems, merge, "endpoint.merge", DEFAULT_ENDPOINT, _ENDPOINT_BOUNDS
-        )
-        channels = merge.get("approval_channels", list(APPROVAL_CHANNELS[:1]))
-        channels = _require_list(problems, channels, "endpoint.merge.approval_channels")
+            _err(problems, "endpoint.merge.method",
+                 f"unsupported method {method!r} — supported: "
+                 f"{', '.join(SUPPORTED_MERGE_METHODS)}")
+        _check_bounded(problems, merge, "endpoint.merge",
+                       DEFAULT_ENDPOINT, _ENDPOINT_BOUNDS)
+        channels = merge.get("approval_channels",
+                             list(APPROVAL_CHANNELS[:1]))
+        channels = _require_list(
+            problems, channels, "endpoint.merge.approval_channels")
         if channels is not None:
             for i, item in enumerate(channels):
                 if item not in APPROVAL_CHANNELS:
-                    _err(
-                        problems,
-                        f"endpoint.merge.approval_channels[{i}]",
-                        f"unsupported channel {item!r} — supported: "
-                        f"{', '.join(APPROVAL_CHANNELS)}",
-                    )
+                    _err(problems,
+                         f"endpoint.merge.approval_channels[{i}]",
+                         f"unsupported channel {item!r} — supported: "
+                         f"{', '.join(APPROVAL_CHANNELS)}")
     claim = node.get("claim")
     if claim is not None:
         claim = _require_map(problems, claim, "endpoint.claim")
     if claim is not None:
-        _check_unknown(problems, claim, "endpoint.claim", _SUB_KEYS["endpoint.claim"])
+        _check_unknown(problems, claim, "endpoint.claim",
+                       _SUB_KEYS["endpoint.claim"])
         label = claim.get("label", DEFAULT_CLAIM["label"])
-        if not isinstance(label, str) or CLAIM_LABEL_RE.fullmatch(label) is None:
-            _err(
-                problems,
-                "endpoint.claim.label",
-                "must be a label name of at most 50 characters: "
-                "letters, digits, ':', '.', '_', '/', '-' and inner "
-                "spaces, starting with a letter or digit",
-            )
+        if not isinstance(label, str) or \
+                CLAIM_LABEL_RE.fullmatch(label) is None:
+            _err(problems, "endpoint.claim.label",
+                 "must be a label name of at most 50 characters: "
+                 "letters, digits, ':', '.', '_', '/', '-' and inner "
+                 "spaces, starting with a letter or digit")
         if type(claim.get("status_comment", True)) is not bool:
-            _err(problems, "endpoint.claim.status_comment", "must be true or false")
+            _err(problems, "endpoint.claim.status_comment",
+                 "must be true or false")
     disabled = node.get("disabled", list(REQUIRED_DISABLED))
-    disabled = _require_list(problems, disabled, "endpoint.disabled", allow_empty=True)
+    disabled = _require_list(problems, disabled, "endpoint.disabled",
+                             allow_empty=True)
     if disabled is not None:
         unknown = [d for d in disabled if d not in REQUIRED_DISABLED]
         missing = [d for d in REQUIRED_DISABLED if d not in disabled]
         if unknown:
-            _err(
-                problems,
-                "endpoint.disabled",
-                f"unknown capabilities {unknown} — the disable list may "
-                f"only name {list(REQUIRED_DISABLED)}",
-            )
+            _err(problems, "endpoint.disabled",
+                 f"unknown capabilities {unknown} — the disable list may "
+                 f"only name {list(REQUIRED_DISABLED)}")
         if missing:
-            _err(
-                problems,
-                "endpoint.disabled",
-                f"must keep {missing} disabled — production deployment, "
-                "package publication and autonomous merge cannot be "
-                "enabled by manifest or worker input",
-            )
+            _err(problems, "endpoint.disabled",
+                 f"must keep {missing} disabled — production deployment, "
+                 "package publication and autonomous merge cannot be "
+                 "enabled by manifest or worker input")
 
 
 # --------------------------------------------------------------------------
 # Public API
 # --------------------------------------------------------------------------
-
 
 def validate(raw, *, flow_base=None):
     """Validate a parsed manifest; return the effective configuration.
@@ -1220,48 +1050,41 @@ def validate(raw, *, flow_base=None):
     """
     problems = []
     if not isinstance(raw, dict):
-        raise ConfigError([{"path": "<root>", "message": "manifest must be a mapping"}])
+        raise ConfigError([{"path": "<root>",
+                            "message": "manifest must be a mapping"}])
     for key in raw:
         if key not in _TOP_LEVEL_KEYS:
-            _err(
-                problems,
-                key,
-                "unknown field — remove it (manifest schema "
-                f"{SCHEMA_VERSION}); factory-owned keys are: "
-                f"{sorted(_TOP_LEVEL_KEYS - {'factory_kit'})}",
-            )
+            _err(problems, key,
+                 "unknown field — remove it (manifest schema "
+                 f"{SCHEMA_VERSION}); factory-owned keys are: "
+                 f"{sorted(_TOP_LEVEL_KEYS - {'factory_kit'})}")
     version = raw.get("factory_kit")
     if version is None:
-        _err(
-            problems,
-            "factory_kit",
-            f"missing schema version — set 'factory_kit: {SCHEMA_VERSION}'",
-        )
-    elif not _is_int(version) or version not in SUPPORTED_SCHEMA_VERSIONS:
-        _err(
-            problems,
-            "factory_kit",
-            f"incompatible schema version {version!r} — supported: "
-            f"{list(SUPPORTED_SCHEMA_VERSIONS)}",
-        )
+        _err(problems, "factory_kit",
+             "missing schema version — set 'factory_kit: "
+             f"{SCHEMA_VERSION}'")
+    elif not _is_int(version) or \
+            version not in SUPPORTED_SCHEMA_VERSIONS:
+        _err(problems, "factory_kit",
+             f"incompatible schema version {version!r} — supported: "
+             f"{list(SUPPORTED_SCHEMA_VERSIONS)}")
     for group, validator in (
-        ("identity", _v_identity),
-        ("registration", _v_registration),
-        ("authorization", _v_authorization),
-        ("runtime", _v_runtime),
-        ("skills", _v_skills),
-        ("verification", _v_verification),
-        ("limits", _v_limits),
-        ("evidence", _v_evidence),
-        ("secrets", _v_secrets),
-        ("endpoint", _v_endpoint),
-    ):
+            ("identity", _v_identity),
+            ("registration", _v_registration),
+            ("authorization", _v_authorization),
+            ("runtime", _v_runtime),
+            ("skills", _v_skills),
+            ("verification", _v_verification),
+            ("limits", _v_limits),
+            ("evidence", _v_evidence),
+            ("secrets", _v_secrets),
+            ("endpoint", _v_endpoint)):
         node = raw.get(group)
         if node is None:
             if group == "limits":
-                node = {}  # fully defaulted group
+                node = {}   # fully defaulted group
             elif group == "secrets":
-                node = {}  # empty secrets section is valid
+                node = {}   # empty secrets section is valid
             else:
                 _err(problems, group, "required configuration group")
                 continue
@@ -1288,15 +1111,14 @@ def validate(raw, *, flow_base=None):
             "approved": dict(raw["skills"]["approved"]),
         },
         "verification": _eff_verification(raw["verification"]),
-        "limits": {
-            k: (raw.get("limits") or {}).get(k, d) for k, d in DEFAULT_LIMITS.items()
-        },
+        "limits": {k: (raw.get("limits") or {}).get(k, d)
+                   for k, d in DEFAULT_LIMITS.items()},
         "evidence": _eff_evidence(raw["evidence"]),
         "secrets": dict(raw.get("secrets") or {}),
         "endpoint": _eff_endpoint(raw["endpoint"]),
         "flow": _flow.effective_flow(
-            flow_node, github_actors=raw["authorization"].get("github_actors", [])
-        ),
+            flow_node,
+            github_actors=raw["authorization"].get("github_actors", [])),
     }
     if provenance is not None:
         effective["flow"]["extends"] = dict(provenance)
@@ -1323,9 +1145,8 @@ def _eff_verification(node):
         "required_checks": dict(node["required_checks"]),
     }
     if "test_guard" in node:
-        out["test_guard"] = {
-            key: list(value) for key, value in node["test_guard"].items()
-        }
+        out["test_guard"] = {key: list(value) for key, value
+                             in node["test_guard"].items()}
     return out
 
 
@@ -1338,20 +1159,16 @@ def _v_claim_label(effective):
     key = label.strip().casefold()
     problems = []
     if key == _tq.OPT_IN_LABEL.casefold():
-        _err(
-            problems,
-            "endpoint.claim.label",
-            f"must not be the opt-in label {_tq.OPT_IN_LABEL!r}",
-        )
-    triage = ((effective.get("flow") or {}).get("stages") or {}).get("triage") or {}
+        _err(problems, "endpoint.claim.label",
+             f"must not be the opt-in label {_tq.OPT_IN_LABEL!r}")
+    triage = ((effective.get("flow") or {}).get("stages") or {}) \
+        .get("triage") or {}
     labels = {**_tq.DEFAULT_LABELS, **(triage.get("labels") or {})}
     for verdict, name in sorted(labels.items()):
         if str(name).strip().casefold() == key:
-            _err(
-                problems,
-                "endpoint.claim.label",
-                f"must not be the triage label for {verdict!r} ({name!r})",
-            )
+            _err(problems, "endpoint.claim.label",
+                 f"must not be the triage label for {verdict!r} "
+                 f"({name!r})")
     if problems:
         raise ConfigError(problems)
 
@@ -1360,7 +1177,8 @@ def claim_settings(effective):
     """The effective ``endpoint.claim`` settings (#83) with the
     defaults filled in — the group is in the effective config only when
     the manifest declares it."""
-    declared = ((effective or {}).get("endpoint") or {}).get("claim") or {}
+    declared = ((effective or {}).get("endpoint") or {}).get("claim") \
+        or {}
     return {**DEFAULT_CLAIM, **declared}
 
 
@@ -1376,35 +1194,26 @@ def _v_flow(problems, raw, version, flow_base):
     if "flow" not in raw:
         return None, None
     if not (_is_int(version) and version >= FLOW_SCHEMA_VERSION):
-        _err(
-            problems,
-            "flow",
-            f"the flow group needs 'factory_kit: {FLOW_SCHEMA_VERSION}' "
-            f"(got {version!r}) — run factory-setup upgrade, or remove "
-            "flow to keep the default flow",
-        )
+        _err(problems, "flow",
+             f"the flow group needs 'factory_kit: {FLOW_SCHEMA_VERSION}' "
+             f"(got {version!r}) — run factory-setup upgrade, or remove "
+             "flow to keep the default flow")
         return None, None
-    runtime = raw.get("runtime") if isinstance(raw.get("runtime"), dict) else {}
-    roles = runtime.get("roles") if isinstance(runtime.get("roles"), dict) else {}
-    skills_group = raw.get("skills") if isinstance(raw.get("skills"), dict) else {}
-    approved = (
-        skills_group.get("approved")
-        if isinstance(skills_group.get("approved"), dict)
-        else {}
-    )
-    authz = (
-        raw.get("authorization") if isinstance(raw.get("authorization"), dict) else {}
-    )
-    actors = (
-        authz.get("github_actors")
-        if isinstance(authz.get("github_actors"), list)
-        else []
-    )
-    bindings = {
-        "roles": set(roles),
-        "skills": set(approved),
-        "github_actors": {a for a in actors if isinstance(a, str) and a},
-    }
+    runtime = raw.get("runtime") if isinstance(raw.get("runtime"),
+                                               dict) else {}
+    roles = runtime.get("roles") if isinstance(runtime.get("roles"),
+                                               dict) else {}
+    skills_group = raw.get("skills") if isinstance(raw.get("skills"),
+                                                   dict) else {}
+    approved = skills_group.get("approved") \
+        if isinstance(skills_group.get("approved"), dict) else {}
+    authz = raw.get("authorization") \
+        if isinstance(raw.get("authorization"), dict) else {}
+    actors = authz.get("github_actors") \
+        if isinstance(authz.get("github_actors"), list) else []
+    bindings = {"roles": set(roles), "skills": set(approved),
+                "github_actors": {a for a in actors
+                                  if isinstance(a, str) and a}}
     node = raw["flow"]
     if isinstance(node, dict) and ("extends" in node or "drop" in node):
         return _resolve_flow(problems, raw, node, flow_base, bindings)
@@ -1424,12 +1233,9 @@ def _resolve_flow(problems, raw, node, flow_base, bindings):
     local = {k: v for k, v in node.items() if k not in ("extends", "drop")}
     drop = _extends.validate_drop(problems, node.get("drop"))
     if "extends" not in node:
-        _err(
-            problems,
-            "flow.drop",
-            "only a flow that extends a base can drop from it — add "
-            "flow.extends or remove flow.drop",
-        )
+        _err(problems, "flow.drop",
+             "only a flow that extends a base can drop from it — add "
+             "flow.extends or remove flow.drop")
         return None, None
     provenance = _extends.validate_provenance(problems, node["extends"])
     if problems:
@@ -1439,48 +1245,27 @@ def _resolve_flow(problems, raw, node, flow_base, bindings):
     if flow_base is not None:
         data = flow_base(provenance["source"], provenance["revision"])
     if data is None:
-        raise FlowBaseError(
-            "flow-base-missing",
-            [
-                {
-                    "path": "flow.extends",
-                    "message": "the pinned base flow is not in this state "
-                    "directory's cache — run factory-setup readiness "
-                    "(or upgrade) to fetch it",
-                }
-            ],
-            repo_id=repo_id,
-        )
+        raise FlowBaseError("flow-base-missing", [{
+            "path": "flow.extends",
+            "message": "the pinned base flow is not in this state "
+                       "directory's cache — run factory-setup readiness "
+                       "(or upgrade) to fetch it"}], repo_id=repo_id)
     if _extends.digest_of(data) != provenance["digest"]:
-        raise FlowBaseError(
-            "flow-base-digest-mismatch",
-            [
-                {
-                    "path": "flow.extends.digest",
-                    "message": "the cached base flow does not hash to the pinned "
-                    "digest — re-run factory-setup readiness to fetch "
-                    "it again, or review the pin",
-                }
-            ],
-            repo_id=repo_id,
-        )
+        raise FlowBaseError("flow-base-digest-mismatch", [{
+            "path": "flow.extends.digest",
+            "message": "the cached base flow does not hash to the pinned "
+                       "digest — re-run factory-setup readiness to fetch "
+                       "it again, or review the pin"}], repo_id=repo_id)
     base_problems = []
     base = _extends.parse_base(base_problems, data)
     if base is not None:
         _flow.validate_flow(base_problems, base, **bindings)
     if base_problems:
-        raise FlowBaseError(
-            "flow-base-invalid",
-            [
-                {
-                    "path": "flow.extends",
-                    "message": f"the base flow fails validation at "
-                    f"{p['path']}: {p['message']}",
-                }
-                for p in base_problems
-            ],
-            repo_id=repo_id,
-        )
+        raise FlowBaseError("flow-base-invalid", [
+            {"path": "flow.extends",
+             "message": f"the base flow fails validation at "
+                        f"{p['path']}: {p['message']}"}
+            for p in base_problems], repo_id=repo_id)
     merged = _extends.merge_flow(problems, base, local, drop)
     _flow.validate_flow(problems, merged, **bindings)
     return merged, provenance
@@ -1500,11 +1285,11 @@ def _eff_runtime(node):
     return {
         "name": node["name"],
         "roles": {role: dict(spec) for role, spec in node["roles"].items()},
-        "tools": {
-            side: list(node["tools"].get(side, [])) for side in ("allow", "deny")
-        },
+        "tools": {side: list(node["tools"].get(side, []))
+                  for side in ("allow", "deny")},
         "capabilities": {
-            side: list(node["capabilities"].get(side, [])) for side in ("allow", "deny")
+            side: list(node["capabilities"].get(side, []))
+            for side in ("allow", "deny")
         },
     }
 
@@ -1518,9 +1303,8 @@ def _eff_evidence(node):
     }
     tomb = node.get("tombstones") or {}
     eff["tombstones"] = {
-        "retain_until_registration_removal": tomb.get(
-            "retain_until_registration_removal", True
-        ),
+        "retain_until_registration_removal":
+            tomb.get("retain_until_registration_removal", True),
     }
     return eff
 
@@ -1532,10 +1316,9 @@ def _eff_review(node):
     out = {}
     for key, value in (node or {}).items():
         if key == "path_rules":
-            out[key] = {
-                rule_id: {"paths": list(spec["paths"]), "rule": spec["rule"]}
-                for rule_id, spec in value.items()
-            }
+            out[key] = {rule_id: {"paths": list(spec["paths"]),
+                                  "rule": spec["rule"]}
+                        for rule_id, spec in value.items()}
         else:
             out[key] = list(value)
     return out
@@ -1548,11 +1331,12 @@ def _eff_preview(preview):
     return {
         "provider": preview["provider"],
         "environment": preview.get("environment", "preview"),
-        "visibility": preview.get("visibility", DEFAULT_PREVIEW["visibility"]),
-        "ttl_hours": preview.get("ttl_hours", DEFAULT_PREVIEW["ttl_hours"]),
+        "visibility": preview.get(
+            "visibility", DEFAULT_PREVIEW["visibility"]),
+        "ttl_hours": preview.get(
+            "ttl_hours", DEFAULT_PREVIEW["ttl_hours"]),
         "cleanup_minutes": preview.get(
-            "cleanup_minutes", DEFAULT_PREVIEW["cleanup_minutes"]
-        ),
+            "cleanup_minutes", DEFAULT_PREVIEW["cleanup_minutes"]),
         "smoke": {
             "command": smoke["command"],
             "expect": smoke["expect"],
@@ -1561,17 +1345,11 @@ def _eff_preview(preview):
         # Set only when the manifest names it (same digest-stability
         # rule as merge.approval_channels — an unconditional key
         # would rekey every pre-build manifest's digests).
-        **(
-            {
-                "build": {
-                    "commands": list(preview["build"]["commands"]),
-                    "output_dir": preview["build"]["output_dir"],
-                    "base_env": preview["build"]["base_env"],
-                }
-            }
-            if preview.get("build") is not None
-            else {}
-        ),
+        **({"build": {
+            "commands": list(preview["build"]["commands"]),
+            "output_dir": preview["build"]["output_dir"],
+            "base_env": preview["build"]["base_env"],
+        }} if preview.get("build") is not None else {}),
     }
 
 
@@ -1582,32 +1360,26 @@ def _eff_endpoint(node):
         "merge": {
             "method": merge["method"],
             "approval_expiry_minutes": merge.get(
-                "approval_expiry_minutes", DEFAULT_ENDPOINT["approval_expiry_minutes"]
-            ),
+                "approval_expiry_minutes",
+                DEFAULT_ENDPOINT["approval_expiry_minutes"]),
             "max_smoke_age_minutes": merge.get(
-                "max_smoke_age_minutes", DEFAULT_ENDPOINT["max_smoke_age_minutes"]
-            ),
+                "max_smoke_age_minutes",
+                DEFAULT_ENDPOINT["max_smoke_age_minutes"]),
             # Set only when the manifest names it — every reader
             # defaults to ["telegram"], and an unconditional key would
             # shift the effective/policy digests of every manifest
             # written before the channel existed.
-            **(
-                {"approval_channels": list(merge["approval_channels"])}
-                if merge.get("approval_channels") is not None
-                else {}
-            ),
+            **({"approval_channels": list(merge["approval_channels"])}
+               if merge.get("approval_channels") is not None else {}),
         },
         "disabled": sorted(
-            set(node.get("disabled", REQUIRED_DISABLED)) | set(REQUIRED_DISABLED)
-        ),
+            set(node.get("disabled", REQUIRED_DISABLED)) |
+            set(REQUIRED_DISABLED)),
         # Set only when the manifest names it (the approval_channels
         # rule): an unconditional key would rekey every manifest
         # written before the claim existed.
-        **(
-            {"claim": {**DEFAULT_CLAIM, **node["claim"]}}
-            if node.get("claim") is not None
-            else {}
-        ),
+        **({"claim": {**DEFAULT_CLAIM, **node["claim"]}}
+           if node.get("claim") is not None else {}),
     }
 
 
@@ -1631,7 +1403,8 @@ def authority_key(identity) -> str:
 
 
 def _canonical(node) -> str:
-    return json.dumps(node, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return json.dumps(node, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True)
 
 
 def preview_required(effective) -> bool:
@@ -1639,7 +1412,8 @@ def preview_required(effective) -> bool:
     approval and merge — ``False`` only when the reviewed manifest
     declares ``endpoint.preview.provider: none``. Fails closed: a
     missing config or contract requires a preview."""
-    preview = ((effective or {}).get("endpoint") or {}).get("preview") or {}
+    preview = ((effective or {}).get("endpoint") or {}).get("preview") \
+        or {}
     return preview.get("provider") != PREVIEW_PROVIDER_NONE
 
 
@@ -1682,7 +1456,8 @@ def effective_digest(effective) -> str:
     Attached to every attempt (CFG-C02): two identical manifests digest
     identically, and any contract change — however small — rekeys it.
     """
-    return hashlib.sha256(_canonical(_digest_surface(effective)).encode()).hexdigest()
+    return hashlib.sha256(
+        _canonical(_digest_surface(effective)).encode()).hexdigest()
 
 
 def policy_digest(effective) -> str:
@@ -1695,19 +1470,15 @@ def policy_digest(effective) -> str:
     a declared publication identity — is inside. The ``cli`` display
     defaults (#175) are not policy and stay outside.
     """
-    surface = {k: v for k, v in _digest_surface(effective).items() if k != "identity"}
+    surface = {k: v for k, v in _digest_surface(effective).items()
+               if k != "identity"}
     surface["identity"] = {"repo_id": effective["identity"]["repo_id"]}
     return hashlib.sha256(_canonical(surface).encode()).hexdigest()
 
 
-def is_execution_authorized(
-    effective,
-    *,
-    github_actor=None,
-    github_role=None,
-    telegram_user=None,
-    telegram_chat=None,
-) -> bool:
+def is_execution_authorized(effective, *, github_actor=None,
+                            github_role=None, telegram_user=None,
+                            telegram_chat=None) -> bool:
     """Deny-by-default authorization check (CFG02).
 
     Returns True only when execution was explicitly opted into AND every
@@ -1775,7 +1546,8 @@ def is_publication_authorized(effective, *, github_actor=None) -> bool:
     if authz.get("execution_opt_in") is not True:
         return False
     pub = publication_identity(effective)
-    if pub is None or not isinstance(github_actor, str) or not github_actor:
+    if pub is None or not isinstance(github_actor, str) or \
+            not github_actor:
         return False
     return github_actor.casefold() == pub["github_login"].casefold()
 
@@ -1789,10 +1561,9 @@ def factory_actors(effective) -> tuple:
     pub = publication_identity(effective)
     if pub is None:
         return ()
-    operators = {
-        actor.casefold()
-        for actor in ((effective.get("authorization") or {}).get("github_actors") or ())
-        if isinstance(actor, str)
-    }
+    operators = {actor.casefold() for actor in
+                 ((effective.get("authorization") or {})
+                  .get("github_actors") or ())
+                 if isinstance(actor, str)}
     login = pub["github_login"]
     return () if login.casefold() in operators else (login,)
