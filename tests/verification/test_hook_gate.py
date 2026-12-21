@@ -245,6 +245,20 @@ class HookGateFixture(unittest.TestCase):
                    for part in text.split("      - id: ")[1:]}
         self.assertIn("language_version: python3.14", stanzas["debug-statements"])
 
+    def test_local_pre_push_hooks_pinned_to_python314(self):
+        # HEAD, not the working tree, for the reason the debug-statements
+        # test above gives. A system hook runs the machine's python3, which
+        # cannot import the 3.14 codebase where it is older (#252).
+        text = subprocess.run(
+            ["git", "-C", str(ROOT), "show", "HEAD:.pre-commit-config.yaml"],
+            check=True, capture_output=True, text=True).stdout
+        stanzas = {part.splitlines()[0]: part.split("\n\n", 1)[0]
+                   for part in text.split("      - id: ")[1:]}
+        for hook in ("unittest-related", "unittest-affected", "e2e-cli"):
+            self.assertIn("language: python\n", stanzas[hook], hook)
+            self.assertIn("language_version: python3.14", stanzas[hook], hook)
+            self.assertNotIn("language: system", stanzas[hook], hook)
+
 
 TEST_MODULE = """import os
 import unittest
