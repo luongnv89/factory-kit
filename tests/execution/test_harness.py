@@ -19,6 +19,7 @@ from factory_kit.execution.harness import (  # noqa: E402
     Termination,
     TriageOutcome,
 )
+from factory_kit.execution.vibe import registration as vibe_registration  # noqa: E402
 from factory_kit.execution.worker import (  # noqa: E402
     DispatchContext,
     SessionHandle,
@@ -487,6 +488,37 @@ class CliHarnessContractTests(unittest.TestCase):
         effective = {"runtime": {"roles": {"implementation": {}, "review": {}}}}
         ports = _validate_harness_contract(effective, registry)
         self.assertIs(ports.adapter, worker)
+        self.assertIsNone(ports.triage)
+
+    def test_vibe_runtime_with_triage_stage_enabled_is_refused(self):
+        """#249 AC1/AC2 — runtime.name: vibe with the triage stage enabled.
+
+        The real Vibe registration binds results+cleanup but no triage seam,
+        so the contract refuses the build with a named unsupported-harness
+        refusal naming the missing triage capability.
+        """
+        registration = vibe_registration("/tmp/repo", "owner/repo", {}, on_poll=None)
+        registry = HarnessRegistry(
+            {"name": "vibe", "roles": {}}, {"vibe": registration}
+        )
+        effective = {
+            "runtime": {"name": "vibe", "roles": {}},
+            "flow": {"stages": {"triage": {"enabled": True}}},
+        }
+        with self.assertRaises(Refusal) as caught:
+            _validate_harness_contract(effective, registry)
+        self.assertEqual(caught.exception.reason, "unsupported-harness")
+        self.assertIn("triage", str(caught.exception))
+
+    def test_vibe_runtime_with_triage_stage_disabled_needs_no_triage_seam(self):
+        """#249 negative case — with the stage disabled the vibe build stands."""
+        registration = vibe_registration("/tmp/repo", "owner/repo", {}, on_poll=None)
+        registry = HarnessRegistry(
+            {"name": "vibe", "roles": {}}, {"vibe": registration}
+        )
+        effective = {"runtime": {"name": "vibe", "roles": {}}}
+        ports = _validate_harness_contract(effective, registry)
+        self.assertIs(ports.adapter, registration.adapter)
         self.assertIsNone(ports.triage)
 
 
