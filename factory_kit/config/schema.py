@@ -91,7 +91,7 @@ DEFAULT_FLOW = _flow.DEFAULT_FLOW
 
 #: The supported worker runtimes. ``hermes-kanban`` is the original
 #: paved path (spike boundary map); ``vibe`` is the Mistral Vibe CLI
-#: headless adapter (#251) — a locally spawned, per-attempt bounded
+#: headless adapter (#248) — a locally spawned, per-attempt bounded
 #: subprocess over the same owned-worktree contract.
 SUPPORTED_RUNTIMES = ("hermes-kanban", "vibe")
 
